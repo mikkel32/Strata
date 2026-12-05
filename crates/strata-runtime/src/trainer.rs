@@ -804,6 +804,212 @@ impl<'a> GpuLmTrainer<'a> {
         Ok(loss)
     }
 
+    /// Run gradient-accumulated forward + backward over `micro_batches`, averaging all parameter
+    /// gradients on GPU (`g = (1 / A) * sum_a g_a`) and returning mean cross-entropy loss.
+    pub fn forward_backward_accumulated(
+        &mut self,
+        micro_batches: &[(&[u32], &[u32])],
+    ) -> Result<f32, RuntimeError> {
+        if micro_batches.is_empty() {
+            return Err(RuntimeError::InvalidArgument(
+                "forward_backward_accumulated requires at least 1 micro-batch".to_owned(),
+            ));
+        }
+        if micro_batches.len() == 1 {
+            let (inp, tgt) = micro_batches[0];
+            return self.forward_backward_batch(inp, tgt);
+        }
+        let s = self.kernels.session;
+        let param_lens: Vec<usize> = self.all_params().iter().map(|p| p.len).collect();
+        let mut acc_bufs = Vec::with_capacity(param_lens.len());
+        for &len in &param_lens {
+            let buf = s.alloc_bytes(len * 4)?;
+            self.kernels.fill_f32(&buf, 0.0, len as u32)?;
+            acc_bufs.push(buf);
+        }
+
+        let mut loss_sum = 0.0_f64;
+        for &(inp, tgt) in micro_batches {
+            let loss = self.forward_backward_batch(inp, tgt)?;
+            loss_sum += f64::from(loss);
+            for (acc, p) in acc_bufs.iter().zip(self.all_params()) {
+                self.kernels.add_inplace_f32(acc, &p.g, p.len as u32)?;
+            }
+        }
+
+        let inv_a = 1.0_f32 / (micro_batches.len() as f32);
+        for (acc, p) in acc_bufs.iter().zip(self.all_params()) {
+            p.g.copy_from_device(acc, p.len * 4)?;
+            self.kernels.scale_inplace_f32(&p.g, p.len as u32, inv_a)?;
+        }
+        Ok((loss_sum / (micro_batches.len() as f64)) as f32)
+    }
+
+    /// Compute the exact global L2 gradient norm on GPU via warp-shuffle reduction (zero host
+    /// gradient transfer!) and clip all gradients in-place when `max_norm > 0.0 && norm > max_norm`.
+    /// Returns the pre-clip global L2 norm.
+    pub fn grad_l2_norm_and_clip(&self, max_norm: f32) -> Result<f32, RuntimeError> {
+        let d_sum_sq = self.kernels.session.alloc_and_upload_f32(&[0.0_f32])?;
+        for p in self.all_params() {
+            self.kernels.l2_sum_sq_f32(&p.g, &d_sum_sq, p.len as u32)?;
+        }
+        let sum_sq = d_sum_sq.copy_to_host_f32(1)?[0];
+        let norm = sum_sq.max(0.0).sqrt();
+        if max_norm > 0.0 && norm.is_finite() && norm > max_norm {
+            let scale = max_norm / (norm + 1e-6);
+            for p in self.all_params() {
+                self.kernels.scale_inplace_f32(&p.g, p.len as u32, scale)?;
+            }
+        }
+        Ok(norm)
+    }
+
+    /// Infer `GpuLmConfig` directly from a `.safetensors` checkpoint's metadata & tensor shapes.
+    pub fn config_from_checkpoint(
+        path: &Path,
+        seq_len: usize,
+        batch_size: usize,
+        use_twobit_tc: bool,
+    ) -> Result<GpuLmConfig, RuntimeError> {
+        let file = read_safetensors(path)?;
+        let emb = file.tensors.get("emb").ok_or_else(|| {
+            RuntimeError::InvalidArgument("checkpoint missing `emb` tensor".to_owned())
+        })?;
+        if emb.shape.len() != 2 {
+            return Err(RuntimeError::InvalidArgument(
+                "checkpoint `emb` must be 2D".to_owned(),
+            ));
+        }
+        let vocab_size = emb.shape[0];
+        let d_model = emb.shape[1];
+        let num_layers = file
+            .metadata
+            .get("num_layers")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or_else(|| {
+                let mut n = 0;
+                while file.tensors.contains_key(&format!("layers.{n}.norm1")) {
+                    n += 1;
+                }
+                n
+            });
+        let num_experts = file
+            .metadata
+            .get("num_experts")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or_else(|| {
+                let mut e = 0;
+                while file
+                    .tensors
+                    .contains_key(&format!("layers.0.experts.{e}.w_g"))
+                {
+                    e += 1;
+                }
+                e
+            });
+        let num_heads = file
+            .metadata
+            .get("num_heads")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(if d_model >= 256 { 4 } else { 2 });
+        let d_expert = file
+            .metadata
+            .get("d_expert")
+            .and_then(|s| s.parse::<usize>().ok())
+            .or_else(|| {
+                file.tensors
+                    .get("layers.0.experts.0.w_g")
+                    .and_then(|t| t.shape.get(1).copied())
+            })
+            .unwrap_or(d_model);
+        Ok(GpuLmConfig {
+            vocab_size,
+            d_model,
+            num_layers,
+            num_heads,
+            num_experts,
+            top_k: 2,
+            d_expert,
+            seq_len,
+            batch_size,
+            use_twobit_tc,
+        })
+    }
+
+    /// Save model weights, full AdamW `(m, v)` optimizer states, step counter, and extra metadata
+    /// into a single HuggingFace-compatible `.safetensors` file (100% compatible with `strata sample`
+    /// and `strata chat`, while enabling bit-exact training `--resume`!).
+    pub fn save_full_checkpoint(
+        &self,
+        path: &Path,
+        extra_meta: &BTreeMap<String, String>,
+    ) -> Result<(), RuntimeError> {
+        let mut tensors = BTreeMap::new();
+        for p in self.all_params() {
+            let vals = p.w.copy_to_host_f32(p.len)?;
+            tensors.insert(
+                p.name.clone(),
+                SafeTensorEntry::from_f32(p.shape.clone(), &vals),
+            );
+            let m_vals = p.m.copy_to_host_f32(p.len)?;
+            tensors.insert(
+                format!("optim.{}.m", p.name),
+                SafeTensorEntry::from_f32(p.shape.clone(), &m_vals),
+            );
+            let v_vals = p.v.copy_to_host_f32(p.len)?;
+            tensors.insert(
+                format!("optim.{}.v", p.name),
+                SafeTensorEntry::from_f32(p.shape.clone(), &v_vals),
+            );
+        }
+        let mut meta = extra_meta.clone();
+        meta.insert("format".to_owned(), "strata-v5.0-full".to_owned());
+        meta.insert("step".to_owned(), self.step.to_string());
+        meta.insert("d_model".to_owned(), self.cfg.d_model.to_string());
+        meta.insert("num_layers".to_owned(), self.cfg.num_layers.to_string());
+        meta.insert("num_heads".to_owned(), self.cfg.num_heads.to_string());
+        meta.insert("num_experts".to_owned(), self.cfg.num_experts.to_string());
+        meta.insert("d_expert".to_owned(), self.cfg.d_expert.to_string());
+        meta.insert("vocab_size".to_owned(), self.cfg.vocab_size.to_string());
+        write_safetensors(path, &tensors, &meta)
+    }
+
+    /// Restore model weights, AdamW `(m, v)` optimizer states (when present), and step counter
+    /// losslessly into GPU VRAM, returning the checkpoint's metadata map.
+    pub fn load_full_checkpoint(
+        &mut self,
+        path: &Path,
+    ) -> Result<BTreeMap<String, String>, RuntimeError> {
+        let file = read_safetensors(path)?;
+        if let Some(st) = file.metadata.get("step")
+            && let Ok(parsed) = st.parse::<u32>()
+        {
+            self.step = parsed;
+        }
+        for p in self.all_params() {
+            let entry = file.tensors.get(&p.name).ok_or_else(|| {
+                RuntimeError::InvalidArgument(format!(
+                    "checkpoint missing required tensor `{}`",
+                    p.name
+                ))
+            })?;
+            if entry.shape != p.shape {
+                return Err(RuntimeError::InvalidArgument(format!(
+                    "checkpoint tensor `{}` shape mismatch: expected {:?}, got {:?}",
+                    p.name, p.shape, entry.shape
+                )));
+            }
+            p.w.copy_from_host_f32(&entry.as_f32_vec()?)?;
+            if let Some(m_ent) = file.tensors.get(&format!("optim.{}.m", p.name)) {
+                p.m.copy_from_host_f32(&m_ent.as_f32_vec()?)?;
+            }
+            if let Some(v_ent) = file.tensors.get(&format!("optim.{}.v", p.name)) {
+                p.v.copy_from_host_f32(&v_ent.as_f32_vec()?)?;
+            }
+        }
+        Ok(file.metadata)
+    }
+
     /// Run an in-place GPU AdamW step across every parameter in persistent VRAM (ZERO host sync).
     pub fn optimizer_step(&mut self, lr: f32, wd: f32) -> Result<(), RuntimeError> {
         self.step = self.step.saturating_add(1);

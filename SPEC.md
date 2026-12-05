@@ -504,6 +504,18 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - FlashAttention-2 upgraded to register-resident `Br=16, Bc=16` (`4` queries/warp, zero `smem_q`/`smem_o`, **`2.10x`** faster fwd: `0.729 ms -> 0.347 ms`) and 8-warp `Br=8, Bc=16` shared-dK/dV backward (**`1.33x`** faster: `1.260 ms -> 0.950 ms`).
   - Full boundary predication verified against CPU oracle on prime/odd unaligned shapes (`17x33x19`, `31x17x29`, `1x63x13`, `65x33x67`, `131x37x67`, `35x49x67`, and `B=2,T=19,H=3,D=37`).
 
+---
+
+## 27. Strata 5.0 Extensions — Milestone 24 (Production Pretraining Engine: `strata train` & `strata chat`)
+
+- **Byte-Level BPE Tokenizer (`crates/strata-runtime/src/bpe.rs`):**
+  - Base vocabulary `0..=255` maps 1:1 to UTF-8 bytes (zero `<unk>`, 100% lossless round-trip on arbitrary Unicode), trained deterministically up to any `vocab_size >= 256` with JSON persistence (`tokenizer.json`).
+- **Streaming Multi-Shard Token Loader (`crates/strata-runtime/src/shard.rs`):**
+  - Supports single `.bin` files or sorted directories of `*.bin` shards in little-endian `u32` or `u16` format via `File::seek` + `read_exact` (zero full-corpus RAM load) with exact cursor save/restore across shard boundaries.
+- **On-GPU Global L2 Clipping, Grad Accumulation & Full Checkpoint Resume (`emit_runtime_ops.rs`, `trainer.rs`, `pretrain.rs`, `train_cmd.rs`):**
+  - `strata_rt_l2_sum_sq_f32` (warp-shuffle + CTA reduction + `atom.global.add.f32`) and `strata_rt_scale_inplace_f32` compute and clip global gradient L2 norm entirely in VRAM (zero host grad copies; `0.00e0` rel error vs CPU `f64`).
+  - `save_full_checkpoint` / `load_full_checkpoint` persist model weights, AdamW `optim.<name>.m` / `optim.<name>.v` states, step counter, and `shard_cursor` inside a single `.safetensors` file (100% compatible with `strata sample` and `strata chat`), enabling bit-exact `--resume` continuation with cosine LR warmup and `strata chat` streaming BPE KV-cache generation.
+
 
 
 

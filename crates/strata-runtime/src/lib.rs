@@ -2,6 +2,7 @@
 
 pub mod autotuner;
 pub mod autotuner_tc;
+pub mod bpe;
 pub mod compiled_trainer;
 pub mod cuda_graph;
 pub mod dataset;
@@ -11,8 +12,10 @@ mod executor_ops;
 mod ffi;
 pub mod gpu_ops;
 mod gpu_ops_nd;
+pub mod pretrain;
 pub mod safetensors;
 pub mod sampler;
+pub mod shard;
 pub mod trainer;
 mod trainer_cpu;
 

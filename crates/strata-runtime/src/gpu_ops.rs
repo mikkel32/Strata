@@ -1523,4 +1523,57 @@ impl<'a> GpuKernelLib<'a> {
         let mean_loss = loss_vec.iter().sum::<f32>() / (n_tok.max(1) as f32);
         Ok((mean_loss, scratch_bytes))
     }
+
+    /// M24 In-place GPU scaling (`buf[i] *= scale`) for gradient accumulation & L2 clipping.
+    pub fn scale_inplace_f32(
+        &self,
+        buf: &DeviceBuffer,
+        n: u32,
+        scale: f32,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 {
+            return Ok(());
+        }
+        let mut pbuf = buf.as_device_ptr();
+        let mut pn = n;
+        let mut ps = scale;
+        let mut params: [*mut c_void; 3] = [
+            (&mut pbuf as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut ps as *mut f32).cast(),
+        ];
+        self.launch(
+            "strata_rt_scale_inplace_f32",
+            (n.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M24 GPU warp-shuffle L2 sum-of-squares accumulation (`out_acc[0] += sum(buf[i]^2)`).
+    pub fn l2_sum_sq_f32(
+        &self,
+        buf: &DeviceBuffer,
+        out_acc: &DeviceBuffer,
+        n: u32,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 {
+            return Ok(());
+        }
+        let mut pbuf = buf.as_device_ptr();
+        let mut pout = out_acc.as_device_ptr();
+        let mut pn = n;
+        let mut params: [*mut c_void; 3] = [
+            (&mut pbuf as *mut u64).cast(),
+            (&mut pout as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+        let blocks = n.div_ceil(256).clamp(1, 1024);
+        self.launch(
+            "strata_rt_l2_sum_sq_f32",
+            (blocks, 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
 }

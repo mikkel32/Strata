@@ -53,6 +53,8 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
     out.push('\n');
     emit_fill_and_axpy(&mut out);
     out.push('\n');
+    emit_grad_clip_ops(&mut out);
+    out.push('\n');
     emit_embed_ops(&mut out);
     out.push('\n');
     emit_adamw_step(&mut out);
@@ -1028,6 +1030,107 @@ fn emit_gemm_ext(out: &mut String) {
         }
         let _ = writeln!(out, "L_GE_SKIP_ROW_{mi}:");
     }
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
+/// M24 On-GPU global gradient norm (`strata_rt_l2_sum_sq_f32`) and in-place scaling
+/// (`strata_rt_scale_inplace_f32`) for zero-host-copy global L2 gradient clipping.
+fn emit_grad_clip_ops(out: &mut String) {
+    let _ = writeln!(
+        out,
+        ".visible .entry strata_rt_scale_inplace_f32(.param .u64 p_buf, .param .u32 p_n, .param .f32 p_scale) {{"
+    );
+    let _ = writeln!(out, "    .reg .pred %p<2>;");
+    let _ = writeln!(out, "    .reg .u32 %r<6>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<4>;");
+    let _ = writeln!(out, "    .reg .f32 %f<4>;");
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_buf];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n];");
+    let _ = writeln!(out, "    ld.param.f32 %f0, [p_scale];");
+    let _ = writeln!(out, "    mov.u32 %r1, %ctaid.x;");
+    let _ = writeln!(out, "    mov.u32 %r2, %ntid.x;");
+    let _ = writeln!(out, "    mov.u32 %r3, %tid.x;");
+    let _ = writeln!(out, "    mad.lo.u32 %r4, %r1, %r2, %r3;");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r4, %r0;");
+    let _ = writeln!(out, "    @%p0 bra L_SC_DONE;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd1, %r4, 4;");
+    let _ = writeln!(out, "    add.u64 %rd2, %rd0, %rd1;");
+    let _ = writeln!(out, "    ld.global.f32 %f1, [%rd2];");
+    let _ = writeln!(out, "    mul.f32 %f2, %f1, %f0;");
+    let _ = writeln!(out, "    st.global.f32 [%rd2], %f2;");
+    let _ = writeln!(out, "L_SC_DONE:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}\n");
+
+    let z0 = ptx_f32_hex(0.0);
+    let _ = writeln!(
+        out,
+        ".visible .entry strata_rt_l2_sum_sq_f32(.param .u64 p_buf, .param .u64 p_out, .param .u32 p_n) {{"
+    );
+    let _ = writeln!(out, "    .reg .pred %p<6>;");
+    let _ = writeln!(out, "    .reg .u32 %r<12>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<6>;");
+    let _ = writeln!(out, "    .reg .f32 %f<8>;");
+    let _ = writeln!(out, "    .shared .align 16 .f32 smem_w[8];");
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_buf];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_out];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n];");
+    let _ = writeln!(out, "    mov.u32 %r1, %ctaid.x;");
+    let _ = writeln!(out, "    mov.u32 %r2, %ntid.x;");
+    let _ = writeln!(out, "    mov.u32 %r3, %tid.x;");
+    let _ = writeln!(out, "    mov.u32 %r4, %nctaid.x;");
+    let _ = writeln!(out, "    mad.lo.u32 %r5, %r1, %r2, %r3;");
+    let _ = writeln!(out, "    mul.lo.u32 %r6, %r4, %r2;");
+    let _ = writeln!(out, "    mov.f32 %f0, {z0};");
+    let _ = writeln!(out, "L_L2_LOOP:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r5, %r0;");
+    let _ = writeln!(out, "    @%p0 bra L_L2_REDUCE;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd2, %r5, 4;");
+    let _ = writeln!(out, "    add.u64 %rd3, %rd0, %rd2;");
+    let _ = writeln!(out, "    ld.global.f32 %f1, [%rd3];");
+    let _ = writeln!(out, "    fma.rn.f32 %f0, %f1, %f1, %f0;");
+    let _ = writeln!(out, "    add.u32 %r5, %r5, %r6;");
+    let _ = writeln!(out, "    bra L_L2_LOOP;");
+    let _ = writeln!(out, "L_L2_REDUCE:");
+    for off in [16_u32, 8, 4, 2, 1] {
+        let _ = writeln!(
+            out,
+            "    shfl.sync.bfly.b32 %f2, %f0, {off}, 31, 0xffffffff;"
+        );
+        let _ = writeln!(out, "    add.f32 %f0, %f0, %f2;");
+    }
+    let _ = writeln!(out, "    shr.u32 %r7, %r3, 5;");
+    let _ = writeln!(out, "    and.b32 %r8, %r3, 31;");
+    let _ = writeln!(out, "    setp.eq.u32 %p1, %r8, 0;");
+    let _ = writeln!(out, "    @!%p1 bra L_L2_AFTER_ST;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r7, 4;");
+    let _ = writeln!(out, "    mov.u64 %rd5, smem_w;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd5, %rd4;");
+    let _ = writeln!(out, "    st.shared.f32 [%rd5], %f0;");
+    let _ = writeln!(out, "L_L2_AFTER_ST:");
+    let _ = writeln!(out, "    bar.sync 0;");
+    let _ = writeln!(out, "    setp.eq.u32 %p2, %r7, 0;");
+    let _ = writeln!(out, "    @!%p2 bra L_L2_DONE;");
+    let _ = writeln!(out, "    mov.f32 %f0, {z0};");
+    let _ = writeln!(out, "    setp.lt.u32 %p3, %r8, 8;");
+    let _ = writeln!(out, "    @!%p3 bra L_L2_W0_RED;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r8, 4;");
+    let _ = writeln!(out, "    mov.u64 %rd5, smem_w;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd5, %rd4;");
+    let _ = writeln!(out, "    ld.shared.f32 %f0, [%rd5];");
+    let _ = writeln!(out, "L_L2_W0_RED:");
+    for off in [4_u32, 2, 1] {
+        let _ = writeln!(
+            out,
+            "    shfl.sync.bfly.b32 %f2, %f0, {off}, 31, 0xffffffff;"
+        );
+        let _ = writeln!(out, "    add.f32 %f0, %f0, %f2;");
+    }
+    let _ = writeln!(out, "    setp.eq.u32 %p4, %r8, 0;");
+    let _ = writeln!(out, "    @!%p4 bra L_L2_DONE;");
+    let _ = writeln!(out, "    atom.global.add.f32 %f3, [%rd1], %f0;");
+    let _ = writeln!(out, "L_L2_DONE:");
     let _ = writeln!(out, "    ret;");
     let _ = writeln!(out, "}}");
 }

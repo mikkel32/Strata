@@ -3,6 +3,7 @@ mod bench;
 mod commands;
 mod run_cmd;
 mod sample_cmd;
+mod train_cmd;
 mod tune_cmd;
 
 use std::env;
@@ -36,6 +37,8 @@ fn main() -> ExitCode {
         "bench" => bench::cmd_bench(&args[1..], use_color()),
         "run" => run_cmd::cmd_run(&args[1..], use_color()),
         "sample" => sample_cmd::cmd_sample(&args[1..]),
+        "train" => train_cmd::cmd_train(&args[1..]),
+        "chat" => train_cmd::cmd_chat(&args[1..]),
         "tune" => tune_cmd::cmd_tune(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`\n");
@@ -48,7 +51,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.4.0 (Strata 4.0 — DAG Fusion, CUDA Graphs, PyTorch Bridge, Chunked CE, Autotuner, Hopper/Blackwell)
+strata 0.5.0 (Strata 5.0 — Pretraining Engine, Distributed NCCL Collectives, TC Autotuner, PyTorch Bridge)
 
 USAGE:
     strata check <file.str>                                           Parse, check, and verify TensorIR
@@ -61,8 +64,12 @@ USAGE:
     strata bench [suite_dir|--arena] [--format markdown|json] [--target ...]
     strata run <file.str> [--fn <name>] [--device auto|cpu|cuda]      Execute on GPU or CPU oracle
                           [--train-fn <fn>] [--vram-cap B] [--data <corpus>] [--steps N] [--save-checkpoint <ckpt>]
+    strata train --data <corpus|shards_dir> [--vocab-size N] [--tokenizer <tok.json>] [--layers N] [--dim D]
+                 [--experts E] [--steps N] [--batch B] [--seq T] [--grad-accum A] [--grad-clip C]
+                 [--lr F] [--warmup W] [--save-checkpoint <ckpt>] [--resume <ckpt>]
+    strata chat <ckpt.safetensors> [--tokenizer <tok.json>] [--prompt <text>] [--tokens N] [--temperature T]
     strata sample <ckpt.safetensors> [--prompt <text>] [--tokens N] [--temperature T] [--top-k K] [--device auto|cuda|cpu]
-    strata tune <file.str> [--fn <name>] [--dims M=...,K=...,N=...] [--iters N] [--cache <path>] [--force]
+    strata tune <file.str> [--kind fp32|tc|t158|jagged_moe] [--dims M=...,K=...,N=...] [--iters N] [--cache <path>]
     strata --help                                                     Show this help message"
     );
 }
