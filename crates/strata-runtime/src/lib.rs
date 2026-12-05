@@ -755,8 +755,13 @@ mod tests {
 
     use crate::{CudaSession, detect_cuda_devices};
 
+    /// Serialize live GPU tests so concurrent `cargo test` threads never contend on the GPU
+    /// during `cuEventElapsedTime` latency measurements.
+    static GPU_BENCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn live_gpu_jit_and_cpu_oracle_parity_when_cuda_available() {
+        let _guard = GPU_BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(devices) = detect_cuda_devices() else {
             // CPU-only environment: graceful capability detection succeeded.
             return;
@@ -1078,6 +1083,7 @@ mod tests {
 
     #[test]
     fn live_gpu_m8_hpc_gemm_and_tensor_core_speedup_and_parity() {
+        let _guard = GPU_BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(devices) = detect_cuda_devices() else {
             return;
         };
@@ -1359,6 +1365,7 @@ mod tests {
 
     #[test]
     fn live_gpu_m9_t158_all_layouts_parity_and_beat_dense_memory_bound() {
+        let _guard = GPU_BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(devices) = detect_cuda_devices() else {
             return;
         };
@@ -1900,5 +1907,414 @@ mod tests {
             .compile_ptx_for_target(illegal_bf16_on_sm75, strata_codegen_ptx::PtxTarget::Sm75)
             .expect_err("real NVIDIA ptxas MUST reject bf16 mma on sm_75");
         eprintln!("M13 NEGATIVE ptxas PROOF (expected rejection): {neg_err}");
+    }
+
+    #[test]
+    fn live_gpu_m14_crown_jewel_jagged_t158_mma_and_flash_attn2() {
+        let _guard = GPU_BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(devices) = detect_cuda_devices() else {
+            return;
+        };
+        let Some(dev) = devices.first() else {
+            return;
+        };
+        let Some(ptx_target) = dev.best_ptx_target() else {
+            return;
+        };
+        let session = CudaSession::new(dev.ordinal).expect("open CUDA session");
+
+        // 1. Prove BOTH Crown Jewel (`strata_rt_jagged_t158_tc`) AND FlashAttention-2 (`fwd`/`bwd`)
+        //    compile cleanly under REAL NVIDIA ptxas with 0 spills across sm_75, sm_80, AND sm_90!
+        for target in [
+            strata_codegen_ptx::PtxTarget::Sm75,
+            strata_codegen_ptx::PtxTarget::Sm80,
+            strata_codegen_ptx::PtxTarget::Sm90,
+        ] {
+            let rt_ptx = strata_codegen_ptx::emit_runtime_ops_ptx(target).expect("rt PTX");
+            let (cubin, info_log) = session
+                .compile_ptx_for_target_with_log(&rt_ptx, target)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "M14 REAL NVIDIA ptxas REJECTED runtime PTX on {}: {e}",
+                        target.sm_str()
+                    )
+                });
+            assert_eq!(&cubin[0..4], b"\x7fELF");
+            assert!(
+                !info_log.contains("bytes spill stores")
+                    || info_log.contains("0 bytes spill stores"),
+                "M14 ptxas detected register spills on {}:\n{info_log}",
+                target.sm_str()
+            );
+            // Verify zero `div.` or `rem.` inside `strata_rt_jagged_t158_tc`!
+            let jt_start = rt_ptx
+                .find(".visible .entry strata_rt_jagged_t158_tc(")
+                .expect("jagged_t158_tc entry");
+            let jt_body = &rt_ptx[jt_start..];
+            let jt_end = jt_body.find("\n}\n").expect("jagged_t158_tc end");
+            for line in jt_body[..jt_end].lines() {
+                let code = line.split("//").next().unwrap_or("").trim();
+                assert!(
+                    !code.starts_with("div.") && !code.starts_with("rem."),
+                    "M14 Crown Jewel must have ZERO div/rem, found `{code}` on {}",
+                    target.sm_str()
+                );
+            }
+        }
+
+        let klib = crate::gpu_ops::GpuKernelLib::load(&session).expect("load runtime GPU kernels");
+
+        // 2. Crown Jewel Jagged+t1.58+MMA Numerical Parity (skewed CSR + empty expert + unaligned dims!)
+        for (counts, d_in, d_out) in [
+            (vec![19_u32, 7, 11, 0], 37_u32, 43_u32),
+            (vec![64_u32, 32, 16, 0, 12, 4, 0, 0], 64_u32, 128_u32),
+        ] {
+            let num_experts = counts.len() as u32;
+            let mut offsets = vec![0_u32; counts.len() + 1];
+            let mut max_toks = 0_u32;
+            for (e, &c) in counts.iter().enumerate() {
+                offsets[e + 1] = offsets[e] + c;
+                max_toks = max_toks.max(c);
+            }
+            let total_routed = *offsets.last().expect("offsets") as usize;
+            let x_f32: Vec<f32> = (0..total_routed * d_in as usize)
+                .map(|i| (((i * 29 + 11) % 19) as f32 - 9.0) * 0.125)
+                .collect();
+            let x_u16: Vec<u16> = if ptx_target.supports_cp_async() {
+                x_f32
+                    .iter()
+                    .map(|&v| strata_types::Bf16::from_f32(v).to_bits())
+                    .collect()
+            } else {
+                x_f32.iter().map(|&v| crate::f32_to_f16_bits(v)).collect()
+            };
+
+            let mut w_trits_per_exp = Vec::with_capacity(counts.len());
+            let mut w_twobit_all = Vec::new();
+            for e in 0..counts.len() {
+                let trits: Vec<i8> = (0..(d_in * d_out) as usize)
+                    .map(|i| match (i * 13 + e * 7 + 3) % 3 {
+                        0 => -1,
+                        1 => 0,
+                        _ => 1,
+                    })
+                    .collect();
+                let packed =
+                    PackedT158::pack_with_layout(&trits, strata_types::TernaryLayout::TwoBitFast)
+                        .expect("pack twobit");
+                w_twobit_all.extend_from_slice(packed.storage_bytes_slice().expect("bytes"));
+                w_trits_per_exp.push(trits);
+            }
+
+            // Golden CPU reference
+            let mut ref_out = vec![0.0_f32; total_routed * d_out as usize];
+            for e in 0..counts.len() {
+                let s0 = offsets[e] as usize;
+                let s1 = offsets[e + 1] as usize;
+                for row in s0..s1 {
+                    for n in 0..d_out as usize {
+                        let mut acc = 0.0_f32;
+                        for kk in 0..d_in as usize {
+                            acc += x_f32[row * d_in as usize + kk]
+                                * f32::from(w_trits_per_exp[e][kk * d_out as usize + n]);
+                        }
+                        ref_out[row * d_out as usize + n] = acc;
+                    }
+                }
+            }
+
+            let d_x = session.alloc_and_upload_u16(&x_u16).expect("d_x");
+            let d_off = session.alloc_and_upload_u32(&offsets).expect("d_off");
+            let d_w = session.alloc_and_upload_u8(&w_twobit_all).expect("d_w");
+            let d_out_buf = session
+                .alloc_bytes(total_routed * d_out as usize * 4)
+                .expect("d_out");
+            let _ = klib
+                .jagged_t158_tc(
+                    &d_x,
+                    &d_off,
+                    &d_w,
+                    &d_out_buf,
+                    d_in,
+                    d_out,
+                    max_toks,
+                    num_experts,
+                )
+                .expect("launch jagged_t158_tc");
+            let got = d_out_buf
+                .copy_to_host_f32(total_routed * d_out as usize)
+                .expect("dtoh");
+            let mut max_err = 0.0_f32;
+            for (idx, (&g, &r)) in got.iter().zip(&ref_out).enumerate() {
+                let err = (g - r).abs();
+                if err > max_err {
+                    max_err = err;
+                }
+                assert!(
+                    err <= 1e-2,
+                    "M14 Crown Jewel mismatch ({d_in}x{d_out})[{idx}]: got={g}, ref={r}, err={err}"
+                );
+            }
+            eprintln!(
+                "M14 CROWN JEWEL PARITY OK (E={num_experts}, D={d_in}, H={d_out}, routed={total_routed}): max_err={max_err:.6}"
+            );
+        }
+
+        // 3. Crown Jewel LIVE RTX 2070 SUPER Benchmark on Suite C (T=1024, D=1024, H=2048, E=16 Zipf + empty expert 15)!
+        let (t_tok, d_in, d_out, num_exp) = (1024_u32, 1024_u32, 2048_u32, 16_u32);
+        let zipf_counts: [u32; 16] = [
+            512, 320, 224, 192, 160, 128, 128, 96, 64, 64, 64, 32, 32, 16, 16, 0,
+        ];
+        let mut offsets = vec![0_u32; 17];
+        let mut max_e_toks = 0_u32;
+        for (e, &c) in zipf_counts.iter().enumerate() {
+            offsets[e + 1] = offsets[e] + c;
+            max_e_toks = max_e_toks.max(c);
+        }
+        let total_routed = offsets[16] as usize; // 2048 = 2 * 1024 (top-2)
+        let half_val = if ptx_target.supports_cp_async() {
+            strata_types::Bf16::from_f32(0.125).to_bits()
+        } else {
+            crate::f32_to_f16_bits(0.125)
+        };
+        let d_x = session
+            .alloc_and_upload_u16(&vec![half_val; total_routed * d_in as usize])
+            .expect("d_x bench");
+        let d_off = session.alloc_and_upload_u32(&offsets).expect("d_off bench");
+        // Packed TwoBitFast weights: 16 * 1024 * 2048 / 4 = 8 MiB (vs 128 MiB FP32 = 16x smaller!)
+        let w_bytes_len = (num_exp as usize) * ((d_in as usize) * (d_out as usize) / 4);
+        let d_w = session
+            .alloc_and_upload_u8(&vec![0x55_u8; w_bytes_len])
+            .expect("d_w bench");
+        let d_out_buf = session
+            .alloc_bytes(total_routed * d_out as usize * 4)
+            .expect("d_out bench");
+        for _ in 0..5 {
+            let _ = klib
+                .jagged_t158_tc(
+                    &d_x, &d_off, &d_w, &d_out_buf, d_in, d_out, max_e_toks, num_exp,
+                )
+                .expect("warmup");
+        }
+        let mut jt_us = Vec::with_capacity(25);
+        for _ in 0..25 {
+            jt_us.push(
+                klib.jagged_t158_tc(
+                    &d_x, &d_off, &d_w, &d_out_buf, d_in, d_out, max_e_toks, num_exp,
+                )
+                .expect("bench"),
+            );
+        }
+        jt_us.sort_by(|a, b| a.total_cmp(b));
+        let med_us = jt_us[jt_us.len() / 2];
+        let med_ms = med_us / 1000.0;
+        let flops = 2.0 * (total_routed as f64) * f64::from(d_in) * f64::from(d_out);
+        let tflops = flops / (med_us * 1e-6) / 1e12;
+        let speedup_vs_m11 = 2138.0 / med_us;
+        let speedup_vs_v1 = 9157.0 / med_us;
+        eprintln!(
+            "M14 LIVE GPU CROWN JEWEL (T={t_tok} top-2, D={d_in}, H={d_out}, E={num_exp}, 8 MiB w_t158): {med_ms:.3} ms ({tflops:.2} TFLOP/s) | {speedup_vs_m11:.2}x vs M11 FP32 MoE (2.138 ms) | {speedup_vs_v1:.2}x vs v1.0 (9.157 ms)"
+        );
+        assert!(
+            med_ms < 1.0,
+            "M14 Crown Jewel must crush 2.138 ms down to sub-millisecond (< 1.0 ms), got {med_ms:.3} ms"
+        );
+
+        // 4. SRAM-Tiled FlashAttention-2 Forward & Single-Pass LSE-Recomputed Backward Parity!
+        for (bsz, seq, heads, hdim) in [(2_usize, 40_usize, 4_usize, 32_usize), (2, 64, 4, 64)] {
+            let n = bsz * seq * heads * hdim;
+            let d_model = heads * hdim;
+            let scale = 1.0 / (hdim as f32).sqrt();
+            let q: Vec<f32> = (0..n)
+                .map(|i| (((i * 17 + 5) % 23) as f32 - 11.0) * 0.08)
+                .collect();
+            let k: Vec<f32> = (0..n)
+                .map(|i| (((i * 31 + 3) % 19) as f32 - 9.0) * 0.08)
+                .collect();
+            let v: Vec<f32> = (0..n)
+                .map(|i| (((i * 13 + 7) % 29) as f32 - 14.0) * 0.08)
+                .collect();
+            let dout: Vec<f32> = (0..n)
+                .map(|i| (((i * 19 + 1) % 17) as f32 - 8.0) * 0.1)
+                .collect();
+
+            // Independent exact CPU reference (f64 accumulation)
+            let mut ref_out = vec![0.0_f32; n];
+            let mut ref_dq = vec![0.0_f32; n];
+            let mut ref_dk = vec![0.0_f32; n];
+            let mut ref_dv = vec![0.0_f32; n];
+            for b in 0..bsz {
+                for h in 0..heads {
+                    for i in 0..seq {
+                        let q_off = (b * seq + i) * d_model + h * hdim;
+                        let mut scores = vec![0.0_f64; i + 1];
+                        let mut max_s = f64::NEG_INFINITY;
+                        for (j, s_slot) in scores.iter_mut().enumerate() {
+                            let k_off = (b * seq + j) * d_model + h * hdim;
+                            let mut dot = 0.0_f64;
+                            for dd in 0..hdim {
+                                dot += f64::from(q[q_off + dd]) * f64::from(k[k_off + dd]);
+                            }
+                            let s = dot * f64::from(scale);
+                            *s_slot = s;
+                            if s > max_s {
+                                max_s = s;
+                            }
+                        }
+                        let mut probs = vec![0.0_f64; i + 1];
+                        let mut sum_p = 0.0_f64;
+                        for (j, &s) in scores.iter().enumerate() {
+                            let e = (s - max_s).exp();
+                            probs[j] = e;
+                            sum_p += e;
+                        }
+                        for p in &mut probs {
+                            *p /= sum_p;
+                        }
+                        for dd in 0..hdim {
+                            let mut acc = 0.0_f64;
+                            for (j, &p) in probs.iter().enumerate() {
+                                let v_off = (b * seq + j) * d_model + h * hdim;
+                                acc += p * f64::from(v[v_off + dd]);
+                            }
+                            ref_out[q_off + dd] = acc as f32;
+                        }
+                        let mut d_i = 0.0_f64;
+                        for dd in 0..hdim {
+                            d_i += f64::from(dout[q_off + dd]) * f64::from(ref_out[q_off + dd]);
+                        }
+                        for (j, &p) in probs.iter().enumerate() {
+                            let kv_off = (b * seq + j) * d_model + h * hdim;
+                            let mut dp = 0.0_f64;
+                            for dd in 0..hdim {
+                                dp += f64::from(dout[q_off + dd]) * f64::from(v[kv_off + dd]);
+                            }
+                            let ds = p * (dp - d_i) * f64::from(scale);
+                            for dd in 0..hdim {
+                                ref_dq[q_off + dd] += (ds * f64::from(k[kv_off + dd])) as f32;
+                                ref_dk[kv_off + dd] += (ds * f64::from(q[q_off + dd])) as f32;
+                                ref_dv[kv_off + dd] += (p * f64::from(dout[q_off + dd])) as f32;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let d_q = session.alloc_and_upload_f32(&q).expect("d_q");
+            let d_k = session.alloc_and_upload_f32(&k).expect("d_k");
+            let d_v = session.alloc_and_upload_f32(&v).expect("d_v");
+            let d_dout = session.alloc_and_upload_f32(&dout).expect("d_dout");
+            let d_o = session.alloc_bytes(n * 4).expect("d_o");
+            let d_lse = session.alloc_bytes(bsz * heads * seq * 4).expect("d_lse");
+            let d_dq = session.alloc_bytes(n * 4).expect("d_dq");
+            let d_dk = session.alloc_bytes(n * 4).expect("d_dk");
+            let d_dv = session.alloc_bytes(n * 4).expect("d_dv");
+            klib.fill_f32(&d_dk, 0.0, n as u32).expect("zero dk");
+            klib.fill_f32(&d_dv, 0.0, n as u32).expect("zero dv");
+
+            let _ = klib
+                .flash_attn_fwd(
+                    &d_q,
+                    &d_k,
+                    &d_v,
+                    &d_o,
+                    &d_lse,
+                    bsz as u32,
+                    seq as u32,
+                    heads as u32,
+                    hdim as u32,
+                    scale,
+                )
+                .expect("flash_attn_fwd");
+            let _ = klib
+                .flash_attn_bwd(
+                    &d_q,
+                    &d_k,
+                    &d_v,
+                    &d_o,
+                    &d_dout,
+                    &d_lse,
+                    &d_dq,
+                    &d_dk,
+                    &d_dv,
+                    bsz as u32,
+                    seq as u32,
+                    heads as u32,
+                    hdim as u32,
+                    scale,
+                )
+                .expect("flash_attn_bwd");
+
+            let got_o = d_o.copy_to_host_f32(n).expect("o");
+            let got_dq = d_dq.copy_to_host_f32(n).expect("dq");
+            let got_dk = d_dk.copy_to_host_f32(n).expect("dk");
+            let got_dv = d_dv.copy_to_host_f32(n).expect("dv");
+            let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0_f32, f32::max)
+            };
+            let eo = max_diff(&got_o, &ref_out);
+            let edq = max_diff(&got_dq, &ref_dq);
+            let edk = max_diff(&got_dk, &ref_dk);
+            let edv = max_diff(&got_dv, &ref_dv);
+            eprintln!(
+                "M14 FLASH-ATTN-2 PARITY OK (B={bsz}, T={seq}, H={heads}, D={hdim}): out={eo:.2e} dq={edq:.2e} dk={edk:.2e} dv={edv:.2e}"
+            );
+            assert!(eo <= 1e-4, "flash_attn_fwd out err {eo}");
+            assert!(edq <= 1e-4, "flash_attn_bwd dq err {edq}");
+            assert!(edk <= 1e-4, "flash_attn_bwd dk err {edk}");
+            assert!(edv <= 1e-4, "flash_attn_bwd dv err {edv}");
+        }
+
+        // 5. Live RTX 2070 SUPER FlashAttention-2 Benchmark at (B=8, T=256, H=4, hdim=64)
+        let (bsz, seq, heads, hdim) = (8_u32, 256_u32, 4_u32, 64_u32);
+        let n = (bsz * seq * heads * hdim) as usize;
+        let scale = 1.0 / (hdim as f32).sqrt();
+        let d_q = session.alloc_and_upload_f32(&vec![0.1_f32; n]).expect("q");
+        let d_k = session.alloc_and_upload_f32(&vec![0.1_f32; n]).expect("k");
+        let d_v = session.alloc_and_upload_f32(&vec![0.1_f32; n]).expect("v");
+        let d_o = session.alloc_bytes(n * 4).expect("o");
+        let d_dout = session
+            .alloc_and_upload_f32(&vec![0.05_f32; n])
+            .expect("dout");
+        let d_lse = session
+            .alloc_bytes((bsz * heads * seq) as usize * 4)
+            .expect("lse");
+        let d_dq = session.alloc_bytes(n * 4).expect("dq");
+        let d_dk = session.alloc_bytes(n * 4).expect("dk");
+        let d_dv = session.alloc_bytes(n * 4).expect("dv");
+        for _ in 0..3 {
+            let _ =
+                klib.flash_attn_fwd(&d_q, &d_k, &d_v, &d_o, &d_lse, bsz, seq, heads, hdim, scale);
+            let _ = klib.flash_attn_bwd(
+                &d_q, &d_k, &d_v, &d_o, &d_dout, &d_lse, &d_dq, &d_dk, &d_dv, bsz, seq, heads,
+                hdim, scale,
+            );
+        }
+        let mut fwd_us = Vec::with_capacity(20);
+        let mut bwd_us = Vec::with_capacity(20);
+        for _ in 0..20 {
+            fwd_us.push(
+                klib.flash_attn_fwd(&d_q, &d_k, &d_v, &d_o, &d_lse, bsz, seq, heads, hdim, scale)
+                    .expect("fwd"),
+            );
+            bwd_us.push(
+                klib.flash_attn_bwd(
+                    &d_q, &d_k, &d_v, &d_o, &d_dout, &d_lse, &d_dq, &d_dk, &d_dv, bsz, seq, heads,
+                    hdim, scale,
+                )
+                .expect("bwd"),
+            );
+        }
+        fwd_us.sort_by(|a, b| a.total_cmp(b));
+        bwd_us.sort_by(|a, b| a.total_cmp(b));
+        eprintln!(
+            "M14 LIVE GPU FLASH-ATTN-2 (B={bsz}, T={seq}, H={heads}, D={hdim}, 0 O(T^2) HBM, LSE={} KiB): fwd={:.3} ms | bwd={:.3} ms",
+            (bsz * heads * seq * 4) / 1024,
+            fwd_us[fwd_us.len() / 2] / 1000.0,
+            bwd_us[bwd_us.len() / 2] / 1000.0
+        );
     }
 }

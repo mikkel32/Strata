@@ -1,4 +1,6 @@
+mod emit_flash_attn;
 mod emit_gemm;
+mod emit_jagged_t158_mma;
 mod emit_megakernel;
 mod emit_mma;
 mod emit_runtime_nn;
@@ -144,6 +146,13 @@ pub fn emit_module_ptx(
                 &mut out,
             );
             out.push('\n');
+            emit_jagged_t158_mma::emit_jagged_t158_mma_entry(
+                &format!("{}_jagged_t158_tc", func.name),
+                moe_activation,
+                target,
+                &mut out,
+            );
+            out.push('\n');
             emitted_any = true;
         } else if let Some(rk) = reduce_kind {
             emit_special::emit_warp_reduce_entry(
@@ -266,7 +275,10 @@ mod tests {
             let ptx = emit_module_ptx(&module, target, &BTreeMap::new()).expect("emit PTX");
             assert!(verify_ptx(&ptx, target).is_ok());
             assert!(ptx.contains(".visible .entry moe_fwd_jagged_moe"));
+            assert!(ptx.contains(".visible .entry moe_fwd_jagged_t158_tc"));
             assert!(ptx.contains("param_offsets"));
+            assert!(ptx.contains("param_w_twobit"));
+            assert!(ptx.contains("lop3.b32"));
             assert!(ptx.contains(".visible .entry row_sum_warp_reduce_sum"));
             assert!(ptx.contains("shfl.sync.bfly.b32"));
         }
@@ -392,6 +404,9 @@ mod tests {
                 "strata_rt_gemm_tc(",
                 "strata_rt_t158(",
                 "strata_rt_t158_twobit(",
+                "strata_rt_jagged_t158_tc(",
+                "strata_rt_flash_attn_fwd(",
+                "strata_rt_flash_attn_bwd(",
                 "strata_rt_transpose_f32(",
                 "strata_rt_f32_to_half(",
                 "strata_rt_quantize_t158_twobit(",

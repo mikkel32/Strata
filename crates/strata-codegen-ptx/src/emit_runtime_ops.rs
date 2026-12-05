@@ -5,7 +5,9 @@ use strata_ir::{
 };
 use strata_types::{DType, DimExpr, Shape};
 
+use crate::emit_flash_attn::emit_flash_attn_kernels;
 use crate::emit_gemm::{emit_tiled_gemm_entry, emit_unary_in_reg, ptx_f32_hex};
+use crate::emit_jagged_t158_mma::emit_jagged_t158_mma_entry;
 use crate::emit_runtime_nn::emit_runtime_nn_kernels;
 use crate::target::{PtxError, PtxTarget};
 use crate::verify::verify_ptx;
@@ -31,6 +33,10 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_tiled_gemm_entry(&t158_kernel, target, &mut out);
     out.push('\n');
 
+    // 2b. M14 Crown Jewel: Fused Jagged CSR + t1.58 TwoBitFast + ldmatrix.x4 + mma.sync MoE.
+    emit_jagged_t158_mma_entry("strata_rt_jagged_t158_tc", None, target, &mut out);
+    out.push('\n');
+
     // 3. Core GPU tensor primitives (transpose, cast, quantize, elementwise, embed, AdamW, reduce).
     emit_transpose_f32(&mut out);
     out.push('\n');
@@ -51,6 +57,10 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
 
     // 4. Fused NN & MoE kernels (RMSNorm, causal attention, SwiGLU, Top-2 MoE, Cross-Entropy, reductions).
     emit_runtime_nn_kernels(&mut out);
+    out.push('\n');
+
+    // 5. M14 SRAM-Tiled FlashAttention-2 Forward & Single-Pass LSE-Recomputed Backward (0 O(T^2) HBM).
+    emit_flash_attn_kernels(&mut out);
 
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)

@@ -397,6 +397,17 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - `strata-runtime` wraps NVIDIA's Driver Linker API (`cuLinkCreate_v2`, `cuLinkAddData_v2`, `cuLinkComplete`, `cuLinkDestroy`) via `CudaSession::compile_ptx_for_target_with_log(ptx, target)` and `strata emit-ptx --verify-cubin`.
 - Compiles Strata's `sm_75` (Turing), `sm_80` (Ampere `bf16` `mma.sync.m16n8k16` + `cp.async`), and `sm_90` (Hopper) PTX through NVIDIA's real in-driver `ptxas` compiler into verified ELF64 CUBINs with `0` stack and `0` local-memory spills, enforced automatically in `tests/suite.rs`, `strata-runtime`, and `tools/gate.py`.
 
+---
+
+## 19. Strata 3.0 Extensions — Milestone 14 (Crown Jewel `Jagged+t1.58+MMA` & SRAM-Tiled FlashAttention-2)
+
+- **Crown Jewel Fused `Jagged CSR + t1.58 TwoBitFast + ldmatrix.x4 + mma.sync` MoE (`emit_jagged_t158_mma.rs`):**
+  - Emits `<name>_jagged_t158_tc` (and runtime `strata_rt_jagged_t158_tc`) fusing zero-padding CSR expert slicing with uniform whole-CTA early exit, `2-bit` `TwoBitFast` weights (`16x` less weight HBM than FP32, `8x` less than FP16/BF16), branchless `lop3.b32 0xFE` register unpacking (zero `div`/`rem`), `ldmatrix.x4` + `mma.sync` Tensor Core `2x2` outer-product reuse (`32x64x32`, `5 KiB` double-buffered XOR-swizzled SRAM, `cp.async` on `sm_80`/`sm_90`), and fused in-register activation + `st.global.v2.f32`.
+  - Real NVIDIA `ptxas` verified: `64` regs (`sm_80`), `56` regs (`sm_90`), `0` stack, `0` local-memory spills.
+- **SRAM-Tiled FlashAttention-2 Forward & Single-Pass Recomputed Backward (`emit_flash_attn.rs`):**
+  - `strata_rt_flash_attn_fwd` (`Br=4, Bc=16`, `block=(32,4,1)`, `10 KiB` SRAM): 4-warp cooperative `K`/`V` SRAM tiling (`4x` KV HBM reduction), single-pass online softmax, zero `O(T^2)` HBM, saving only `O(T)` `LSE`.
+  - `strata_rt_flash_attn_bwd` (`11 KiB` SRAM): single-pass recomputation of `p_ij = exp(q.k * scale - lse_i)` from `O(T)` `LSE` outputting exact `dq`, `dk`, `dv` (`<= 1e-4` vs `f64` oracle), wired directly into `GpuLmTrainer` for `hdim <= 64`.
+
 
 
 

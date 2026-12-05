@@ -141,6 +141,166 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// M14 Crown Jewel: Fused Zero-Padding CSR `Jagged` MoE + `t1.58 TwoBitFast` (`lop3.b32`,
+    /// zero `div`/`rem`) + `ldmatrix.x4` + `mma.sync` Tensor Core kernel.
+    /// Returns GPU kernel execution time in microseconds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn jagged_t158_tc(
+        &self,
+        x_half: &DeviceBuffer,
+        offsets: &DeviceBuffer,
+        w_twobit: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        d_in: u32,
+        d_out: u32,
+        max_expert_tokens: u32,
+        num_experts: u32,
+    ) -> Result<f64, RuntimeError> {
+        if max_expert_tokens == 0 || num_experts == 0 || d_out == 0 {
+            return Ok(0.0);
+        }
+        let (mut px, mut poff, mut pw, mut po) = (
+            x_half.as_device_ptr(),
+            offsets.as_device_ptr(),
+            w_twobit.as_device_ptr(),
+            out_f32.as_device_ptr(),
+        );
+        let (mut pdin, mut pdout) = (d_in, d_out);
+        let mut params: [*mut c_void; 6] = [
+            (&mut px as *mut u64).cast(),
+            (&mut poff as *mut u64).cast(),
+            (&mut pw as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut pdin as *mut u32).cast(),
+            (&mut pdout as *mut u32).cast(),
+        ];
+        let timing = self.session.launch_kernel_timed(
+            &self.module,
+            "strata_rt_jagged_t158_tc",
+            (
+                d_out.div_ceil(64),
+                max_expert_tokens.div_ceil(32),
+                num_experts,
+            ),
+            (128, 1, 1),
+            0,
+            &mut params,
+        )?;
+        Ok(timing.elapsed_us)
+    }
+
+    /// M14 SRAM-Tiled FlashAttention-2 Forward (`Br=4, Bc=16`, `0 O(T^2)` HBM, saves `O(T)` `lse`).
+    /// Returns GPU kernel execution time in microseconds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attn_fwd(
+        &self,
+        q: &DeviceBuffer,
+        k: &DeviceBuffer,
+        v: &DeviceBuffer,
+        out: &DeviceBuffer,
+        lse: &DeviceBuffer,
+        batch: u32,
+        seq: u32,
+        heads: u32,
+        hdim: u32,
+        scale: f32,
+    ) -> Result<f64, RuntimeError> {
+        if batch == 0 || seq == 0 || heads == 0 {
+            return Ok(0.0);
+        }
+        let (mut pq, mut pk, mut pv, mut po, mut plse) = (
+            q.as_device_ptr(),
+            k.as_device_ptr(),
+            v.as_device_ptr(),
+            out.as_device_ptr(),
+            lse.as_device_ptr(),
+        );
+        let (mut pb, mut ps, mut ph, mut phd, mut psc) = (batch, seq, heads, hdim, scale);
+        let mut params: [*mut c_void; 10] = [
+            (&mut pq as *mut u64).cast(),
+            (&mut pk as *mut u64).cast(),
+            (&mut pv as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut plse as *mut u64).cast(),
+            (&mut pb as *mut u32).cast(),
+            (&mut ps as *mut u32).cast(),
+            (&mut ph as *mut u32).cast(),
+            (&mut phd as *mut u32).cast(),
+            (&mut psc as *mut f32).cast(),
+        ];
+        let timing = self.session.launch_kernel_timed(
+            &self.module,
+            "strata_rt_flash_attn_fwd",
+            (seq.div_ceil(4), batch * heads, 1),
+            (32, 4, 1),
+            0,
+            &mut params,
+        )?;
+        Ok(timing.elapsed_us)
+    }
+
+    /// M14 SRAM-Tiled FlashAttention-2 Single-Pass LSE-Recomputed Backward (`Br=4, Bc=16`, `0 O(T^2)` HBM).
+    /// Returns GPU kernel execution time in microseconds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attn_bwd(
+        &self,
+        q: &DeviceBuffer,
+        k: &DeviceBuffer,
+        v: &DeviceBuffer,
+        out: &DeviceBuffer,
+        dout: &DeviceBuffer,
+        lse: &DeviceBuffer,
+        dq: &DeviceBuffer,
+        dk: &DeviceBuffer,
+        dv: &DeviceBuffer,
+        batch: u32,
+        seq: u32,
+        heads: u32,
+        hdim: u32,
+        scale: f32,
+    ) -> Result<f64, RuntimeError> {
+        if batch == 0 || seq == 0 || heads == 0 {
+            return Ok(0.0);
+        }
+        let (mut pq, mut pk, mut pv, mut po, mut pdo, mut plse, mut pdq, mut pdk, mut pdv) = (
+            q.as_device_ptr(),
+            k.as_device_ptr(),
+            v.as_device_ptr(),
+            out.as_device_ptr(),
+            dout.as_device_ptr(),
+            lse.as_device_ptr(),
+            dq.as_device_ptr(),
+            dk.as_device_ptr(),
+            dv.as_device_ptr(),
+        );
+        let (mut pb, mut ps, mut ph, mut phd, mut psc) = (batch, seq, heads, hdim, scale);
+        let mut params: [*mut c_void; 14] = [
+            (&mut pq as *mut u64).cast(),
+            (&mut pk as *mut u64).cast(),
+            (&mut pv as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut pdo as *mut u64).cast(),
+            (&mut plse as *mut u64).cast(),
+            (&mut pdq as *mut u64).cast(),
+            (&mut pdk as *mut u64).cast(),
+            (&mut pdv as *mut u64).cast(),
+            (&mut pb as *mut u32).cast(),
+            (&mut ps as *mut u32).cast(),
+            (&mut ph as *mut u32).cast(),
+            (&mut phd as *mut u32).cast(),
+            (&mut psc as *mut f32).cast(),
+        ];
+        let timing = self.session.launch_kernel_timed(
+            &self.module,
+            "strata_rt_flash_attn_bwd",
+            (seq.div_ceil(4), batch * heads, 1),
+            (32, 4, 1),
+            0,
+            &mut params,
+        )?;
+        Ok(timing.elapsed_us)
+    }
+
     pub fn transpose_f32(
         &self,
         src: &DeviceBuffer,

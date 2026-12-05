@@ -339,6 +339,7 @@ impl<'a> GpuLmTrainer<'a> {
             k_buf: DeviceBuffer,
             v_buf: DeviceBuffer,
             attn: DeviceBuffer,
+            attn_lse: Option<DeviceBuffer>,
             h1: DeviceBuffer,
             n2: DeviceBuffer,
             rrms2: DeviceBuffer,
@@ -363,17 +364,35 @@ impl<'a> GpuLmTrainer<'a> {
             k.gemm_f32(&n1, &layer.w_v.w, &v_buf, bt as u32, d as u32, d as u32)?;
 
             let attn = s.alloc_bytes(bt * d * 4)?;
-            k.causal_attn_fwd(
-                &q,
-                &k_buf,
-                &v_buf,
-                &attn,
-                bsz as u32,
-                seq as u32,
-                heads as u32,
-                hdim as u32,
-                scale,
-            )?;
+            let attn_lse = if hdim <= 64 {
+                let lse = s.alloc_bytes(bsz * heads * seq * 4)?;
+                let _ = k.flash_attn_fwd(
+                    &q,
+                    &k_buf,
+                    &v_buf,
+                    &attn,
+                    &lse,
+                    bsz as u32,
+                    seq as u32,
+                    heads as u32,
+                    hdim as u32,
+                    scale,
+                )?;
+                Some(lse)
+            } else {
+                k.causal_attn_fwd(
+                    &q,
+                    &k_buf,
+                    &v_buf,
+                    &attn,
+                    bsz as u32,
+                    seq as u32,
+                    heads as u32,
+                    hdim as u32,
+                    scale,
+                )?;
+                None
+            };
 
             let o = s.alloc_bytes(bt * d * 4)?;
             k.gemm_f32(&attn, &layer.w_o.w, &o, bt as u32, d as u32, d as u32)?;
@@ -513,6 +532,7 @@ impl<'a> GpuLmTrainer<'a> {
                 k_buf,
                 v_buf,
                 attn,
+                attn_lse,
                 h1,
                 n2,
                 rrms2,
@@ -706,21 +726,40 @@ impl<'a> GpuLmTrainer<'a> {
             let dv = s.alloc_bytes(bt * d * 4)?;
             k.fill_f32(&dk, 0.0, (bt * d) as u32)?;
             k.fill_f32(&dv, 0.0, (bt * d) as u32)?;
-            k.causal_attn_bwd(
-                &act.q,
-                &act.k_buf,
-                &act.v_buf,
-                &act.attn,
-                &dattn,
-                &dq,
-                &dk,
-                &dv,
-                bsz as u32,
-                seq as u32,
-                heads as u32,
-                hdim as u32,
-                scale,
-            )?;
+            if let Some(lse) = &act.attn_lse {
+                let _ = k.flash_attn_bwd(
+                    &act.q,
+                    &act.k_buf,
+                    &act.v_buf,
+                    &act.attn,
+                    &dattn,
+                    lse,
+                    &dq,
+                    &dk,
+                    &dv,
+                    bsz as u32,
+                    seq as u32,
+                    heads as u32,
+                    hdim as u32,
+                    scale,
+                )?;
+            } else {
+                k.causal_attn_bwd(
+                    &act.q,
+                    &act.k_buf,
+                    &act.v_buf,
+                    &act.attn,
+                    &dattn,
+                    &dq,
+                    &dk,
+                    &dv,
+                    bsz as u32,
+                    seq as u32,
+                    heads as u32,
+                    hdim as u32,
+                    scale,
+                )?;
+            }
 
             let n1_t = s.alloc_bytes(d * bt * 4)?;
             k.transpose_f32(&act.n1, &n1_t, bt as u32, d as u32)?;
