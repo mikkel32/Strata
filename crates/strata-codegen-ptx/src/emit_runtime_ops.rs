@@ -5,6 +5,7 @@ use strata_ir::{
 };
 use strata_types::{DType, DimExpr, Shape};
 
+use crate::emit_chunked_ce::emit_chunked_ce_kernels;
 use crate::emit_flash_attn::emit_flash_attn_kernels;
 use crate::emit_gemm::{emit_tiled_gemm_entry, emit_unary_in_reg, ptx_f32_hex};
 use crate::emit_jagged_t158_mma::emit_jagged_t158_mma_entry;
@@ -59,6 +60,8 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_adamw_graph_ops(&mut out);
     out.push('\n');
     emit_gemm_ext(&mut out);
+    out.push('\n');
+    emit_chunked_ce_kernels(&mut out);
     out.push('\n');
 
     // 4. Fused NN & MoE kernels (RMSNorm, causal attention, SwiGLU, Top-2 MoE, Cross-Entropy, reductions).
@@ -809,7 +812,8 @@ fn emit_adamw_graph_ops(out: &mut String) {
     let _ = writeln!(out, "}}");
 }
 
-/// M18 Fused 2D Transposed-Input + Accumulate-Epilogue GEMM (`strata_rt_gemm_ext`).
+/// M18/M20 Shared-Memory-Tiled (`16x16`) Fused 2D Transposed-Input + Accumulate-Epilogue GEMM
+/// (`strata_rt_gemm_ext`): 16x fewer HBM reads, handles arbitrary non-multiple-of-16 `(M, K, N)`.
 ///
 /// `flags` bitmask:
 /// - bit 0 (`1`): `trans_a` (`A` has shape `[K, M]`, reads `A[k * M + row]`)
@@ -829,10 +833,12 @@ fn emit_gemm_ext(out: &mut String) {
     let _ = writeln!(out, "    .param .u32 p_flags");
     let _ = writeln!(out, ")");
     let _ = writeln!(out, "{{");
-    let _ = writeln!(out, "    .reg .pred %p<8>;");
-    let _ = writeln!(out, "    .reg .u32 %r<24>;");
-    let _ = writeln!(out, "    .reg .u64 %rd<12>;");
-    let _ = writeln!(out, "    .reg .f32 %f<6>;");
+    let _ = writeln!(out, "    .reg .pred %p<12>;");
+    let _ = writeln!(out, "    .reg .u32 %r<32>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<16>;");
+    let _ = writeln!(out, "    .reg .f32 %f<8>;");
+    let _ = writeln!(out, "    .shared .align 16 .f32 smem_a[256];");
+    let _ = writeln!(out, "    .shared .align 16 .f32 smem_b[256];");
     let _ = writeln!(out, "    ld.param.u64 %rd0, [p_a];");
     let _ = writeln!(out, "    ld.param.u64 %rd1, [p_b];");
     let _ = writeln!(out, "    ld.param.u64 %rd2, [p_c];");
@@ -842,17 +848,15 @@ fn emit_gemm_ext(out: &mut String) {
     let _ = writeln!(out, "    ld.param.u32 %r2, [p_n];");
     let _ = writeln!(out, "    ld.param.u32 %r3, [p_flags];");
     let _ = writeln!(out, "    mov.u32 %r4, %ctaid.x;");
-    let _ = writeln!(out, "    mov.u32 %r5, %ntid.x;");
-    let _ = writeln!(out, "    mov.u32 %r6, %tid.x;");
-    let _ = writeln!(out, "    mad.lo.u32 %r7, %r4, %r5, %r6;"); // col
+    let _ = writeln!(out, "    mov.u32 %r5, %tid.x;"); // tx 0..15
+    let _ = writeln!(out, "    shl.b32 %r6, %r4, 4;");
+    let _ = writeln!(out, "    add.u32 %r7, %r6, %r5;"); // col
     let _ = writeln!(out, "    mov.u32 %r8, %ctaid.y;");
-    let _ = writeln!(out, "    mov.u32 %r9, %ntid.y;");
-    let _ = writeln!(out, "    mov.u32 %r10, %tid.y;");
-    let _ = writeln!(out, "    mad.lo.u32 %r11, %r8, %r9, %r10;"); // row
-    let _ = writeln!(out, "    setp.ge.u32 %p0, %r11, %r0;");
-    let _ = writeln!(out, "    setp.ge.u32 %p1, %r7, %r2;");
-    let _ = writeln!(out, "    or.pred %p0, %p0, %p1;");
-    let _ = writeln!(out, "    @%p0 bra L_GE_EXIT;");
+    let _ = writeln!(out, "    mov.u32 %r9, %tid.y;"); // ty 0..15
+    let _ = writeln!(out, "    shl.b32 %r10, %r8, 4;");
+    let _ = writeln!(out, "    add.u32 %r11, %r10, %r9;"); // row
+    let _ = writeln!(out, "    setp.lt.u32 %p0, %r11, %r0;"); // row < M
+    let _ = writeln!(out, "    setp.lt.u32 %p1, %r7, %r2;"); // col < N
     let _ = writeln!(out, "    and.b32 %r12, %r3, 1;");
     let _ = writeln!(out, "    setp.ne.u32 %p2, %r12, 0;"); // trans_a
     let _ = writeln!(out, "    and.b32 %r13, %r3, 2;");
@@ -861,29 +865,71 @@ fn emit_gemm_ext(out: &mut String) {
     let _ = writeln!(out, "    setp.ne.u32 %p4, %r14, 0;"); // has_acc
     let _ = writeln!(out, "    and.b32 %r15, %r3, 8;");
     let _ = writeln!(out, "    setp.ne.u32 %p5, %r15, 0;"); // round_bf16
+    let _ = writeln!(out, "    mov.u64 %rd11, smem_a;");
+    let _ = writeln!(out, "    mov.u64 %rd12, smem_b;");
+    let _ = writeln!(out, "    shl.b32 %r24, %r9, 4;"); // ty * 16
+    let _ = writeln!(out, "    add.u32 %r25, %r24, %r5;"); // ty * 16 + tx
+    let _ = writeln!(out, "    mul.wide.u32 %rd13, %r25, 4;");
+    let _ = writeln!(out, "    add.u64 %rd14, %rd11, %rd13;"); // &smem_a[ty, tx]
+    let _ = writeln!(out, "    add.u64 %rd15, %rd12, %rd13;"); // &smem_b[ty, tx]
     let _ = writeln!(out, "    mov.f32 %f0, {zero_hex};");
-    let _ = writeln!(out, "    mov.u32 %r16, 0;"); // k
-    let _ = writeln!(out, "L_GE_KLOOP:");
+    let _ = writeln!(out, "    mov.u32 %r16, 0;"); // k0 = 0, 16, ...
+    let _ = writeln!(out, "L_GE_KTILE:");
     let _ = writeln!(out, "    setp.ge.u32 %p6, %r16, %r1;");
     let _ = writeln!(out, "    @%p6 bra L_GE_EPILOGUE;");
-    // A index: trans_a ? (k * M + row) : (row * K + k)
-    let _ = writeln!(out, "    mad.lo.u32 %r17, %r11, %r1, %r16;");
-    let _ = writeln!(out, "    mad.lo.u32 %r18, %r16, %r0, %r11;");
+    // Stage smem_a[ty, tx] = A[row, k0 + tx] (or transposed)
+    let _ = writeln!(out, "    add.u32 %r26, %r16, %r5;"); // ka = k0 + tx
+    let _ = writeln!(out, "    setp.lt.u32 %p7, %r26, %r1;");
+    let _ = writeln!(out, "    and.pred %p8, %p0, %p7;");
+    let _ = writeln!(out, "    mov.f32 %f1, {zero_hex};");
+    let _ = writeln!(out, "    @!%p8 bra L_GE_SKIP_A;");
+    let _ = writeln!(out, "    mad.lo.u32 %r17, %r11, %r1, %r26;");
+    let _ = writeln!(out, "    mad.lo.u32 %r18, %r26, %r0, %r11;");
     let _ = writeln!(out, "    selp.u32 %r17, %r18, %r17, %p2;");
-    // B index: trans_b ? (col * K + k) : (k * N + col)
-    let _ = writeln!(out, "    mad.lo.u32 %r19, %r16, %r2, %r7;");
-    let _ = writeln!(out, "    mad.lo.u32 %r20, %r7, %r1, %r16;");
-    let _ = writeln!(out, "    selp.u32 %r19, %r20, %r19, %p3;");
     let _ = writeln!(out, "    mul.wide.u32 %rd4, %r17, 4;");
-    let _ = writeln!(out, "    mul.wide.u32 %rd5, %r19, 4;");
     let _ = writeln!(out, "    add.u64 %rd6, %rd0, %rd4;");
-    let _ = writeln!(out, "    add.u64 %rd7, %rd1, %rd5;");
     let _ = writeln!(out, "    ld.global.f32 %f1, [%rd6];");
+    let _ = writeln!(out, "L_GE_SKIP_A:");
+    let _ = writeln!(out, "    st.shared.f32 [%rd14], %f1;");
+    // Stage smem_b[ty, tx] = B[k0 + ty, col] (or transposed)
+    let _ = writeln!(out, "    add.u32 %r27, %r16, %r9;"); // kb = k0 + ty
+    let _ = writeln!(out, "    setp.lt.u32 %p9, %r27, %r1;");
+    let _ = writeln!(out, "    and.pred %p10, %p1, %p9;");
+    let _ = writeln!(out, "    mov.f32 %f2, {zero_hex};");
+    let _ = writeln!(out, "    @!%p10 bra L_GE_SKIP_B;");
+    let _ = writeln!(out, "    mad.lo.u32 %r19, %r27, %r2, %r7;");
+    let _ = writeln!(out, "    mad.lo.u32 %r20, %r7, %r1, %r27;");
+    let _ = writeln!(out, "    selp.u32 %r19, %r20, %r19, %p3;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd5, %r19, 4;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd1, %rd5;");
     let _ = writeln!(out, "    ld.global.f32 %f2, [%rd7];");
+    let _ = writeln!(out, "L_GE_SKIP_B:");
+    let _ = writeln!(out, "    st.shared.f32 [%rd15], %f2;");
+    let _ = writeln!(out, "    bar.sync 0;");
+    // 16-step inner FMA loop purely out of SRAM!
+    let _ = writeln!(out, "    mov.u32 %r28, 0;");
+    let _ = writeln!(out, "L_GE_INNER:");
+    let _ = writeln!(out, "    setp.ge.u32 %p11, %r28, 16;");
+    let _ = writeln!(out, "    @%p11 bra L_GE_INNER_DONE;");
+    let _ = writeln!(out, "    add.u32 %r29, %r24, %r28;"); // ty*16 + kk
+    let _ = writeln!(out, "    shl.b32 %r30, %r28, 4;");
+    let _ = writeln!(out, "    add.u32 %r30, %r30, %r5;"); // kk*16 + tx
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r29, 4;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd5, %r30, 4;");
+    let _ = writeln!(out, "    add.u64 %rd6, %rd11, %rd4;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd12, %rd5;");
+    let _ = writeln!(out, "    ld.shared.f32 %f1, [%rd6];");
+    let _ = writeln!(out, "    ld.shared.f32 %f2, [%rd7];");
     let _ = writeln!(out, "    fma.rn.f32 %f0, %f1, %f2, %f0;");
-    let _ = writeln!(out, "    add.u32 %r16, %r16, 1;");
-    let _ = writeln!(out, "    bra L_GE_KLOOP;");
+    let _ = writeln!(out, "    add.u32 %r28, %r28, 1;");
+    let _ = writeln!(out, "    bra L_GE_INNER;");
+    let _ = writeln!(out, "L_GE_INNER_DONE:");
+    let _ = writeln!(out, "    bar.sync 0;");
+    let _ = writeln!(out, "    add.u32 %r16, %r16, 16;");
+    let _ = writeln!(out, "    bra L_GE_KTILE;");
     let _ = writeln!(out, "L_GE_EPILOGUE:");
+    let _ = writeln!(out, "    and.pred %p8, %p0, %p1;");
+    let _ = writeln!(out, "    @!%p8 bra L_GE_EXIT;");
     let _ = writeln!(out, "    mad.lo.u32 %r21, %r11, %r2, %r7;");
     let _ = writeln!(out, "    mul.wide.u32 %rd8, %r21, 4;");
     let _ = writeln!(out, "    @!%p4 bra L_GE_NO_ACC;");

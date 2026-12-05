@@ -3,6 +3,7 @@ mod bench;
 mod commands;
 mod run_cmd;
 mod sample_cmd;
+mod tune_cmd;
 
 use std::env;
 use std::fs;
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
         "bench" => bench::cmd_bench(&args[1..], use_color()),
         "run" => run_cmd::cmd_run(&args[1..], use_color()),
         "sample" => sample_cmd::cmd_sample(&args[1..]),
+        "tune" => tune_cmd::cmd_tune(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`\n");
             print_usage();
@@ -60,6 +62,7 @@ USAGE:
     strata run <file.str> [--fn <name>] [--device auto|cpu|cuda]      Execute on GPU or CPU oracle
                           [--train-fn <fn>] [--vram-cap B] [--data <corpus>] [--steps N] [--save-checkpoint <ckpt>]
     strata sample <ckpt.safetensors> [--prompt <text>] [--tokens N] [--temperature T] [--top-k K] [--device auto|cuda|cpu]
+    strata tune <file.str> [--fn <name>] [--dims M=...,K=...,N=...] [--iters N] [--cache <path>] [--force]
     strata --help                                                     Show this help message"
     );
 }

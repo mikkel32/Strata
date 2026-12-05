@@ -22,6 +22,7 @@ pub const CUDA_SUCCESS: CuResult = 0;
 pub const CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT: c_int = 16;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: c_int = 76;
+pub const CU_JIT_MAX_REGISTERS: c_int = 0;
 pub const CU_JIT_INFO_LOG_BUFFER: c_int = 3;
 pub const CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES: c_int = 4;
 pub const CU_JIT_ERROR_LOG_BUFFER: c_int = 5;

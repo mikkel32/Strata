@@ -1,3 +1,4 @@
+pub mod autotune;
 pub mod fuse_gpu;
 pub mod passes;
 mod rewrite;
@@ -5,6 +6,11 @@ pub mod sched_lower;
 pub mod tiling;
 
 use strata_ir::{IrBuildError, Module, verify};
+
+pub use autotune::{
+    ScheduleCache, ScheduleCacheKey, TuneCandidate, TunedScheduleEntry,
+    generate_gemm_tune_candidates,
+};
 
 pub use fuse_gpu::{
     BlockFusionPlan, ExecStep, FunctionFusionPlan, FusedElemCluster, FusedGemmCluster, FusedInput,

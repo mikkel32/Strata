@@ -1,3 +1,4 @@
+mod emit_chunked_ce;
 mod emit_flash_attn;
 mod emit_fused;
 mod emit_gemm;
@@ -11,6 +12,7 @@ mod emit_runtime_ops;
 mod emit_special;
 mod emit_t158;
 mod emit_t158_sparse;
+mod emit_tunable_gemm;
 pub mod target;
 pub mod verify;
 
@@ -27,6 +29,7 @@ use strata_types::ReduceKind;
 pub use emit_fused::emit_fused_plans_ptx;
 pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_megakernel_ptx};
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
+pub use emit_tunable_gemm::emit_tunable_gemm_ptx;
 pub use target::{PtxError, PtxTarget, PtxVerifyError};
 pub use verify::verify_ptx;
 

@@ -130,8 +130,8 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 - [x] `python/strata_torch/` package (`ctypes` zero-copy CUDA bridge + `torch.library.custom_op` with `@register_fake` & `@register_autograd`) verified live on RTX 2070 SUPER via `python/strata_torch/test_strata_torch.py` (`FlashAttn-2` `5.37e-8`, `compile(.str)` `1.19e-7`, `t158_linear` `dX` `1.43e-6`, `Jagged t1.58 MoE` `1.53e-3`).
 
 ### Milestone 20 — Fused Chunked Linear Cross-Entropy & Live Silicon Autotuner
-- [ ] Fused chunked linear cross-entropy (`emit_chunked_ce.rs` + `std/nn.str`) with `0 [B*T, V]` HBM materialization, `<= 1e-4` parity, and `>= 3.5x` peak VRAM reduction live at `V=32768` & `V=65536`.
-- [ ] Live hardware autotuner (`crates/strata-opt/src/autotune.rs` + `strata-runtime/src/autotuner.rs` + `strata tune`) pruning spilling configs via `cuLink*`, benchmarking via `cuEventElapsedTime`, persisting to `.strata-cache/schedules.json`.
+- [x] Fused chunked linear cross-entropy (`emit_chunked_ce.rs` + `std/nn.str::chunked_cross_entropy`) with `0 [B*T, V]` HBM materialization, live RTX 2070 SUPER parity (`loss 1.60e-6`, `dH 3.34e-9`, `dW 2.25e-9`), and `3.85x` (`V=32768`) / `3.92x` (`V=65536`) total peak VRAM reduction (`190x`/`380x` scratch reduction).
+- [x] Live hardware autotuner (`crates/strata-opt/src/autotune.rs` + `emit_tunable_gemm.rs` + `strata-runtime/src/autotuner.rs` + `strata tune`) pruning spilling configs via real `cuLink*`, benchmarking zero-spill survivors via `cuEventElapsedTime` (`t64x64x32_r4x4_xor`, `63 regs`, `0 B` spill, `149.5 us` / `1.80 TFLOP/s` at `512^3`), persisting to `.strata-cache/schedules.json` with verified cache hit.
 
 ### Milestone 21 — Hopper `sm_90a` (`wgmma` + TMA) & Blackwell `sm_100a` (`tcgen05` + `TMEM` + `mxf4`/`nvf4`)
 - [ ] `TMEM` memory tier + `mxf4`/`nvf4` support in `strata-types`/`strata-ir`/`strata-roofline` (architecture-gated diagnostics).

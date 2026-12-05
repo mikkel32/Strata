@@ -121,3 +121,34 @@ fn cross_entropy<T, V>(
     let loss = reduce_mean(tok_nll, 0);
     return store_hbm(store_sram(loss));
 }
+
+// Memory-Optimal Vocab-Chunked Linear Cross-Entropy (`0 [T, V]` logits materialization in HBM).
+// Streams vocab slices of size `C` using exact online log-sum-exp rescaling and target logit dot-product.
+fn chunked_cross_entropy<T, D, V, C>(
+    hidden_hbm: Tensor<f32, [T, D], HBM>,
+    lm_head_hbm: Tensor<f32, [V, D], HBM>,
+    targets_hbm: Tensor<f32, [T, V], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    let h = load_reg(load_sram(hidden_hbm));
+    let w = load_reg(load_sram(lm_head_hbm));
+    let targets = load_reg(load_sram(targets_hbm));
+    let m_init = fill<f32, [T, 1], REG>(-1000000000.0);
+    let s_init = fill<f32, [T, 1], REG>(0.0);
+    let t_init = fill<f32, [T, 1], REG>(0.0);
+    let (m_final, s_final, tgt_final) = for v0 in 0..V step C init(m_acc = m_init, s_acc = s_init, tgt_acc = t_init) {
+        let wc = slice(w, 0, v0, C);
+        let tc = slice(targets, 1, v0, C);
+        let zc = matmul(h, transpose(wc));
+        let chunk_max = reduce_max(zc, 1);
+        let m_new = reduce_max(concat(m_acc, chunk_max, 1), 1);
+        let alpha = exp(sub(m_acc, m_new));
+        let p = exp(sub(zc, broadcast<[T, C]>(m_new)));
+        let s_new = add(mul(s_acc, alpha), reduce_sum(p, 1));
+        let tgt_new = add(tgt_acc, reduce_sum(mul(tc, zc), 1));
+        yield (m_new, s_new, tgt_new);
+    };
+    let lse = add(m_final, log(s_final));
+    let tok_nll = sub(lse, tgt_final);
+    let loss = reduce_mean(tok_nll, 0);
+    return store_hbm(store_sram(loss));
+}

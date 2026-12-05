@@ -1346,4 +1346,181 @@ impl<'a> GpuKernelLib<'a> {
             &mut params,
         )
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gemm_ext_ptrs(
+        &self,
+        a_ptr: u64,
+        b_ptr: u64,
+        c_ptr: u64,
+        acc_ptr: u64,
+        m: u32,
+        k: u32,
+        n: u32,
+        flags: u32,
+    ) -> Result<(), RuntimeError> {
+        let (mut pa, mut pb, mut pc, mut pacc) = (a_ptr, b_ptr, c_ptr, acc_ptr);
+        let (mut pm, mut pk, mut pn, mut pf) = (m, k, n, flags);
+        let mut params: [*mut c_void; 8] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pb as *mut u64).cast(),
+            (&mut pc as *mut u64).cast(),
+            (&mut pacc as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pf as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_gemm_ext",
+            (n.div_ceil(16), m.div_ceil(16), 1),
+            (16, 16, 1),
+            &mut params,
+        )
+    }
+
+    /// Milestone 20 Fused Chunked Linear Cross-Entropy Forward + Backward (`0 [N, V]` HBM!).
+    ///
+    /// Computes exact scalar mean cross-entropy loss plus exact `dH [N, D]` and `dW [V, D]`
+    /// by streaming vocab slices of size `chunk_v` through a single fixed `O(N * chunk_v)` scratch
+    /// buffer (`Z_chunk`), never materializing the `[N, V]` logits matrix in HBM.
+    /// Returns `(loss, scratch_bytes_allocated)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn chunked_linear_ce_fwd_bwd(
+        &self,
+        h_nd: &DeviceBuffer,
+        w_vd: &DeviceBuffer,
+        targets_u32: &DeviceBuffer,
+        dh_nd: &DeviceBuffer,
+        dw_vd: &DeviceBuffer,
+        n_tok: u32,
+        d_model: u32,
+        vocab: u32,
+        chunk_v: u32,
+    ) -> Result<(f32, u64), RuntimeError> {
+        let s = self.session;
+        let cv = chunk_v.max(1).min(vocab);
+        let z_bytes = (n_tok as usize) * (cv as usize) * 4;
+        let row_bytes = (n_tok as usize) * 4;
+        let z_chunk = s.alloc_bytes(z_bytes)?;
+        let row_max = s.alloc_bytes(row_bytes)?;
+        let row_sum = s.alloc_bytes(row_bytes)?;
+        let tgt_logit = s.alloc_bytes(row_bytes)?;
+        let lse = s.alloc_bytes(row_bytes)?;
+        let tok_loss = s.alloc_bytes(row_bytes)?;
+        let scratch_bytes = (z_bytes + 5 * row_bytes) as u64;
+
+        self.fill_f32(&row_max, -1e30_f32, n_tok)?;
+        self.fill_f32(&row_sum, 0.0, n_tok)?;
+        self.fill_f32(&tgt_logit, 0.0, n_tok)?;
+
+        let h_ptr = h_nd.as_device_ptr();
+        let w_base = w_vd.as_device_ptr();
+        let dw_base = dw_vd.as_device_ptr();
+        let z_ptr = z_chunk.as_device_ptr();
+        let dh_ptr = dh_nd.as_device_ptr();
+
+        // Pass 1: streaming online-LSE forward over vocab chunks `[v0, v0 + cur_c)`
+        let mut v0 = 0_u32;
+        while v0 < vocab {
+            let cur_c = cv.min(vocab - v0);
+            let w_chunk_ptr = w_base + (v0 as u64) * (d_model as u64) * 4;
+            // Z_chunk [N, cur_c] = H [N, D] @ W_chunk^T [D, cur_c] (flags=2 -> trans_b)
+            self.gemm_ext_ptrs(h_ptr, w_chunk_ptr, z_ptr, 0, n_tok, d_model, cur_c, 2)?;
+            let (mut pz, mut ptgt, mut pmax, mut psum, mut ptlog) = (
+                z_ptr,
+                targets_u32.as_device_ptr(),
+                row_max.as_device_ptr(),
+                row_sum.as_device_ptr(),
+                tgt_logit.as_device_ptr(),
+            );
+            let (mut pn, mut pc, mut pv0) = (n_tok, cur_c, v0);
+            let mut params: [*mut c_void; 8] = [
+                (&mut pz as *mut u64).cast(),
+                (&mut ptgt as *mut u64).cast(),
+                (&mut pmax as *mut u64).cast(),
+                (&mut psum as *mut u64).cast(),
+                (&mut ptlog as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut pv0 as *mut u32).cast(),
+            ];
+            self.launch(
+                "strata_rt_chunked_ce_lse_update",
+                (n_tok, 1, 1),
+                (32, 1, 1),
+                &mut params,
+            )?;
+            v0 += cur_c;
+        }
+
+        // Finalize `lse` & per-token NLL
+        {
+            let (mut pmax, mut psum, mut ptlog, mut plse, mut ptloss) = (
+                row_max.as_device_ptr(),
+                row_sum.as_device_ptr(),
+                tgt_logit.as_device_ptr(),
+                lse.as_device_ptr(),
+                tok_loss.as_device_ptr(),
+            );
+            let mut pn = n_tok;
+            let mut params: [*mut c_void; 6] = [
+                (&mut pmax as *mut u64).cast(),
+                (&mut psum as *mut u64).cast(),
+                (&mut ptlog as *mut u64).cast(),
+                (&mut plse as *mut u64).cast(),
+                (&mut ptloss as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+            ];
+            self.launch(
+                "strata_rt_chunked_ce_finalize",
+                (n_tok.div_ceil(256), 1, 1),
+                (256, 1, 1),
+                &mut params,
+            )?;
+        }
+
+        // Pass 2: streaming gradient accumulation backward (reusing `z_chunk` IN-PLACE!)
+        self.fill_f32(dh_nd, 0.0, n_tok * d_model)?;
+        let inv_n = 1.0_f32 / (n_tok.max(1) as f32);
+        let mut v0 = 0_u32;
+        while v0 < vocab {
+            let cur_c = cv.min(vocab - v0);
+            let w_chunk_ptr = w_base + (v0 as u64) * (d_model as u64) * 4;
+            let dw_chunk_ptr = dw_base + (v0 as u64) * (d_model as u64) * 4;
+            // Recompute Z_chunk [N, cur_c] = H @ W_chunk^T
+            self.gemm_ext_ptrs(h_ptr, w_chunk_ptr, z_ptr, 0, n_tok, d_model, cur_c, 2)?;
+            // In-place dZ_chunk = (exp(Z - lse) - one_hot) / N
+            {
+                let (mut pz, mut plse, mut ptgt) =
+                    (z_ptr, lse.as_device_ptr(), targets_u32.as_device_ptr());
+                let (mut pn, mut pc, mut pv0, mut pinv) = (n_tok, cur_c, v0, inv_n);
+                let mut params: [*mut c_void; 7] = [
+                    (&mut pz as *mut u64).cast(),
+                    (&mut plse as *mut u64).cast(),
+                    (&mut ptgt as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                    (&mut pv0 as *mut u32).cast(),
+                    (&mut pinv as *mut f32).cast(),
+                ];
+                let total = n_tok.saturating_mul(cur_c);
+                self.launch(
+                    "strata_rt_chunked_ce_grad_inplace",
+                    (total.div_ceil(256), 1, 1),
+                    (256, 1, 1),
+                    &mut params,
+                )?;
+            }
+            // Accumulate dH [N, D] += dZ_chunk [N, cur_c] @ W_chunk [cur_c, D] (flags=4 -> has_acc)
+            self.gemm_ext_ptrs(z_ptr, w_chunk_ptr, dh_ptr, dh_ptr, n_tok, cur_c, d_model, 4)?;
+            // Write dW_chunk [cur_c, D] = dZ_chunk^T [cur_c, N] @ H [N, D] (flags=1 -> trans_a)
+            self.gemm_ext_ptrs(z_ptr, h_ptr, dw_chunk_ptr, 0, cur_c, n_tok, d_model, 1)?;
+            v0 += cur_c;
+        }
+
+        let loss_vec = tok_loss.copy_to_host_f32(n_tok as usize)?;
+        let mean_loss = loss_vec.iter().sum::<f32>() / (n_tok.max(1) as f32);
+        Ok((mean_loss, scratch_bytes))
+    }
 }

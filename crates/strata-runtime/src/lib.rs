@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod autotuner;
 pub mod compiled_trainer;
 pub mod cuda_graph;
 pub mod dataset;
@@ -30,9 +31,9 @@ use crate::ffi::{
     CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
     CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, CU_JIT_ERROR_LOG_BUFFER,
     CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_INFO_LOG_BUFFER, CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
-    CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_TARGET, CU_TARGET_COMPUTE_75,
-    CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90, CUDA_SUCCESS, CuContext, CuDevice, CuEvent,
-    CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
+    CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_MAX_REGISTERS, CU_JIT_TARGET,
+    CU_TARGET_COMPUTE_75, CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90, CUDA_SUCCESS, CuContext,
+    CuDevice, CuEvent, CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,11 +448,53 @@ impl CudaSession {
         })
     }
 
+    /// Load a precompiled ELF64 SASS CUBIN image directly onto the active GPU via `cuModuleLoadDataEx`.
+    pub fn load_cubin(&self, cubin: &[u8]) -> Result<LoadedModule, RuntimeError> {
+        let mut error_log = vec![0_u8; 8192];
+        let mut options = [CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES];
+        let mut option_values: [*mut c_void; 2] = [
+            error_log.as_mut_ptr().cast::<c_void>(),
+            ptr::without_provenance_mut(error_log.len()),
+        ];
+        let mut module: CuModule = ptr::null_mut();
+        let code = unsafe {
+            (self.inner.api.cu_module_load_data_ex)(
+                &mut module,
+                cubin.as_ptr().cast::<c_void>(),
+                options.len() as u32,
+                options.as_mut_ptr(),
+                option_values.as_mut_ptr(),
+            )
+        };
+        if code != CUDA_SUCCESS {
+            let log = CStr::from_bytes_until_nul(&error_log).map_or_else(
+                |_| "<non-utf8 CUBIN log>".to_owned(),
+                |c| c.to_string_lossy().into_owned(),
+            );
+            return Err(RuntimeError::PtxJitFailed { code, log });
+        }
+        Ok(LoadedModule {
+            session: Rc::clone(&self.inner),
+            module,
+        })
+    }
+
     /// Output returned by NVIDIA's real in-driver `ptxas` compiler (`cuLinkComplete`).
     pub fn compile_ptx_for_target_with_log(
         &self,
         ptx_source: &str,
         target: PtxTarget,
+    ) -> Result<(Vec<u8>, String), RuntimeError> {
+        self.compile_ptx_for_target_with_opts(ptx_source, target, None)
+    }
+
+    /// Compile PTX via NVIDIA's real in-driver `ptxas` (`cuLink*`) with an optional register cap
+    /// (`CU_JIT_MAX_REGISTERS`), returning the ELF64 CUBIN and verbose `ptxas` info log.
+    pub fn compile_ptx_for_target_with_opts(
+        &self,
+        ptx_source: &str,
+        target: PtxTarget,
+        max_registers: Option<u32>,
     ) -> Result<(Vec<u8>, String), RuntimeError> {
         let cu_target = match target {
             PtxTarget::Sm75 => CU_TARGET_COMPUTE_75,
@@ -460,7 +503,7 @@ impl CudaSession {
         };
         let mut info_log = vec![0_u8; 32768];
         let mut error_log = vec![0_u8; 16384];
-        let mut options = [
+        let mut options = vec![
             CU_JIT_TARGET,
             CU_JIT_INFO_LOG_BUFFER,
             CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
@@ -468,7 +511,7 @@ impl CudaSession {
             CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
             CU_JIT_LOG_VERBOSE,
         ];
-        let mut option_values: [*mut c_void; 6] = [
+        let mut option_values: Vec<*mut c_void> = vec![
             ptr::without_provenance_mut(cu_target),
             info_log.as_mut_ptr().cast::<c_void>(),
             ptr::without_provenance_mut(info_log.len()),
@@ -476,6 +519,12 @@ impl CudaSession {
             ptr::without_provenance_mut(error_log.len()),
             ptr::without_provenance_mut(1),
         ];
+        if let Some(cap) = max_registers
+            && cap > 0
+        {
+            options.push(CU_JIT_MAX_REGISTERS);
+            option_values.push(ptr::without_provenance_mut(cap as usize));
+        }
         let mut link_state: CuLinkState = ptr::null_mut();
         let create_code = unsafe {
             (self.inner.api.cu_link_create)(

@@ -463,6 +463,17 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Drop-In Python/PyTorch Package (`python/strata_torch/`):**
   - Provides zero-copy `ctypes` CUDA bindings (`CudaBuffer`, `CompiledStrataModule`, `compile`, `*_ptrs`) plus `torch.library.custom_op` registrations (`strata::t158_linear`, `strata::jagged_t158_moe`, `strata::flash_attention`) with `@register_fake` (meta-tensor shape inference for `torch.compile`) and `@register_autograd` (exact STE and LSE-recomputed FlashAttention-2 backward passes).
 
+---
+
+## 25. Strata 4.0 Extensions — Milestone 20 (Fused Chunked Linear Cross-Entropy & Live Silicon Autotuner)
+
+- **Fused Chunked Linear Cross-Entropy (`crates/strata-codegen-ptx/src/emit_chunked_ce.rs` & `std/nn.str::chunked_cross_entropy`):**
+  - Streams vocab slices `C` through a single fixed `O(N * C)` HBM scratch buffer (`2.02 MiB` at `N=1024, C=512` regardless of `V`) using online log-sum-exp (`strata_rt_chunked_ce_lse_update` + `strata_rt_chunked_ce_finalize`), in-place chunk gradient transformation (`strata_rt_chunked_ce_grad_inplace`), and 16×16 shared-memory-tiled `strata_rt_gemm_ext` for streaming `dH += dZ @ W_chunk` and `dW_chunk = dZ^T @ H` with **zero `[B*T, V]` logits allocation**.
+  - Verified live on RTX 2070 SUPER: `loss_err = 1.60e-6`, `dH_err = 3.34e-9`, `dW_err = 2.25e-9`, `3.85×` (`V=32768`) and `3.92×` (`V=65536`) total peak VRAM reduction (`190×` / `380×` logits scratch reduction), `0` spills across `sm_75`/`sm_80`/`sm_90`.
+- **Live Hardware Autotuner & Persistent Schedule Cache (`crates/strata-opt/src/autotune.rs`, `emit_tunable_gemm.rs`, `strata-runtime/src/autotuner.rs`, `strata tune`):**
+  - Emits parameterized register-tiled GEMM PTX (`TuneCandidate`), compiles each schedule via real NVIDIA `cuLink*` with optional `CU_JIT_MAX_REGISTERS`, parses real `ptxas` register/spill logs, prunes any schedule with local-memory/stack spills, verifies numerical parity on silicon, benchmarks survivors via hardware `cuEventElapsedTime`, and persists winning schedules to `.strata-cache/schedules.json`.
+
+
 
 
 
