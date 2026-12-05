@@ -209,6 +209,93 @@ class StrataLib:
         ]
         c.strata_py_flash_attn_tc_bwd.restype = _C_I32
 
+        c.strata_py_pack_bitcos_blocked.argtypes = [
+            ctypes.c_void_p,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            _C_SIZE,
+            ctypes.POINTER(_C_SIZE),
+        ]
+        c.strata_py_pack_bitcos_blocked.restype = _C_I32
+
+        c.strata_py_jagged_bitcos_moe_fwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_jagged_bitcos_moe_fwd.restype = _C_I32
+
+        c.strata_py_jagged_bitcos_moe_bwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_jagged_bitcos_moe_bwd.restype = _C_I32
+
+        c.strata_py_gated_recurrence_fwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_gated_recurrence_fwd.restype = _C_I32
+
+        c.strata_py_gated_recurrence_bwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_gated_recurrence_bwd.restype = _C_I32
+
         c.strata_py_compile_str.argtypes = [_C_CHAR_P, _C_SIZE, ctypes.POINTER(_C_U64)]
         c.strata_py_compile_str.restype = _C_I32
 

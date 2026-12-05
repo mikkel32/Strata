@@ -24,6 +24,8 @@ PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` +
 | Suite B | Ternary `t1.58 TwoBitFast` TC | `512x4096x4096` | 0.868 | 19.79 | 54.7% (Compute) | **16.00** | dense `0.627 ms` / int8 `0.897 ms` | Beats PyTorch int8, `2.75×` less VRAM |
 | Suite C | **Jagged CSR Top-2 MoE FP32 (Zipf)** | `T=1024,D=1024,H=2048,E=16` | **2.129** | **4.03** | 44.5% (Compute) | 152.00 | `6.341 ms` | **Strata `2.98×` faster** |
 | Suite C | **Crown Jewel `Jagged+t1.58+MMA` TC (Zipf)** | `T=1024,D=1024,H=2048,E=16` | **0.502** | **17.12** | 47.3% (Compute) | **28.00** | `2.296 ms` (`3.74 TFLOP/s`) | **Strata `4.57×` faster (`16×` smaller weights)** |
+| Suite C | **Sub-1.58-Bit `BitcosSparse` MoE (50%/70% sp, M28)** | `T=1024,D=1024,H=2048,E=16` | **0.643** | **13.36** | 36.9% (Compute) | **6.06 / 5.26 W** | `1.101 ms` (PyTorch FP16 `64 MiB W`) | **Strata `1.71×` faster, `1.516 / 1.316 bpw` (`10.6×–12.2×` smaller W)** |
+| Suite E | **Fused SRAM Gated Linear Recurrence (TC/F32, M28)** | `B=8,T=1024,H=8,D=64` | **0.301 / 17.90** | — | — | **32.0 chunks** | `178.4 / 1637.9 ms` (`1057 MiB`) | **Strata `592×` TC Fwd / `91.5×` Bwd faster, `33×` less VRAM, `gradcheck` OK** |
 | Suite D | Persistent `@step` Megakernel (0 host sync) | `params=4194304 (40 CTAs)` | 0.735 | 0.08 | 35.7% (BW) | 64.00 | N/A | 1 persistent launch |
 | Suite D | 4L D=256 E=8 Top-2 `t1.58` MoE Full Step | `B=8,T=64 (18545 tok/s)` | 27.608 | 0.30 | 1.0% (BW) | 452.07 | `1.964 ms` (dense PyTorch ref) | Full sparse 8E `t1.58` STE step |
 | Suite E | FlashAttention-2 Fwd (`Br=16 Bc=16`, FP32) | `B=8,T=256,H=4,D=64` | 0.346 | 0.78 | 8.6% (Compute) | 8.03 | `0.170 ms` (FP32 SDPA) | FP32 oracle baseline (`0` $T^2$ HBM) |

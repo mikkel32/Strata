@@ -8,7 +8,9 @@ use strata_types::{DType, DimExpr, Shape};
 use crate::emit_chunked_ce::emit_chunked_ce_kernels;
 use crate::emit_flash_attn::emit_flash_attn_kernels;
 use crate::emit_flash_attn_tc::emit_flash_attn_tc_kernels;
+use crate::emit_gated_recurrence::emit_gated_recurrence_kernels;
 use crate::emit_gemm::{emit_tiled_gemm_entry, emit_unary_in_reg, ptx_f32_hex};
+use crate::emit_jagged_bitcos_mma::emit_jagged_bitcos_kernels;
 use crate::emit_jagged_t158_mma::emit_jagged_t158_mma_entry;
 use crate::emit_runtime_moe::emit_runtime_moe_kernels;
 use crate::emit_runtime_nd::emit_runtime_nd_kernels;
@@ -39,6 +41,14 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
 
     // 2b. M14 Crown Jewel: Fused Jagged CSR + t1.58 TwoBitFast + ldmatrix.x4 + mma.sync MoE.
     emit_jagged_t158_mma_entry("strata_rt_jagged_t158_tc", None, target, &mut out);
+    out.push('\n');
+
+    // 2c. M28 Sub-1.58-Bit BitcosSparse + Jagged CSR + TensorCore MMA MoE (Fwd & STE Bwd dX).
+    emit_jagged_bitcos_kernels(target, &mut out);
+    out.push('\n');
+
+    // 2d. M28 Fused SRAM Chunked Gated Linear Recurrence (TC mma.sync Fwd + Exact FP32 Fwd/Bwd).
+    emit_gated_recurrence_kernels(target, &mut out);
     out.push('\n');
 
     // 3. Core GPU tensor primitives (transpose, cast, quantize, elementwise, embed, AdamW, reduce).

@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use strata_ir::{Module, lower_program};
+use strata_runtime::bitcos::BitcosBlockedMoE;
 use strata_runtime::executor::run_compiled_f32_zero_copy;
 use strata_runtime::gpu_ops::GpuKernelLib;
 use strata_runtime::{CompiledFusedModule, CuStream, CudaSession};
@@ -665,6 +666,309 @@ pub unsafe extern "C" fn strata_py_flash_attn_tc_bwd(
             causal != 0,
             window,
             layout_bthd != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Pack `[num_experts, d_in, d_out]` `i8` ternary trits (`-1, 0, +1`) into M28 Tile-Blocked
+/// `<1.58 bpw` `BitcosSparse` arrays (`nz_masks`, `tile_offsets`, `sign_words`).
+///
+/// # Safety
+/// Caller buffers must have sufficient capacity: `out_nz` (`E*(d_in/32)*(d_out/64)*64` u32s),
+/// `out_tile_off` (`E*(d_in/32)*(d_out/64)+1` u32s), `out_signs` (`max_sign_words` u32s).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_pack_bitcos_blocked(
+    trits_i8: *const i8,
+    num_experts: u32,
+    d_in: u32,
+    d_out: u32,
+    out_nz: *mut u32,
+    out_tile_off: *mut u32,
+    out_signs: *mut u32,
+    max_sign_words: usize,
+    out_sign_words_written: *mut usize,
+) -> i32 {
+    clear_error();
+    if trits_i8.is_null()
+        || out_nz.is_null()
+        || out_tile_off.is_null()
+        || out_signs.is_null()
+        || out_sign_words_written.is_null()
+    {
+        return set_error("null pointer passed to strata_py_pack_bitcos_blocked");
+    }
+    let total = (num_experts as usize) * (d_in as usize) * (d_out as usize);
+    let trits = unsafe { std::slice::from_raw_parts(trits_i8, total) };
+    let packed = match BitcosBlockedMoE::pack_from_trits(
+        trits,
+        num_experts as usize,
+        d_in as usize,
+        d_out as usize,
+    ) {
+        Ok(p) => p,
+        Err(e) => return set_error(e.to_string()),
+    };
+    if packed.sign_words.len() > max_sign_words {
+        return set_error(format!(
+            "sign_words buffer too small: need {}, got {max_sign_words}",
+            packed.sign_words.len()
+        ));
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(packed.nz_masks.as_ptr(), out_nz, packed.nz_masks.len());
+        ptr::copy_nonoverlapping(
+            packed.tile_offsets.as_ptr(),
+            out_tile_off,
+            packed.tile_offsets.len(),
+        );
+        ptr::copy_nonoverlapping(
+            packed.sign_words.as_ptr(),
+            out_signs,
+            packed.sign_words.len(),
+        );
+        *out_sign_words_written = packed.sign_words.len();
+    }
+    0
+}
+
+/// Execute M28 Sub-1.58-Bit `BitcosSparse + Jagged CSR + mma.sync` MoE Forward zero-copy on `stream`.
+///
+/// # Safety
+/// All GPU pointers must be valid for their declared shapes and `stream` valid or 0.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_jagged_bitcos_moe_fwd(
+    x_half: u64,
+    offsets_u32: u64,
+    nz_masks_u32: u64,
+    tile_offsets_u32: u64,
+    sign_words_u32: u64,
+    out_f32: u64,
+    total_routed: u32,
+    d_in: u32,
+    d_out: u32,
+    max_expert_tokens: u32,
+    num_experts: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let num_tiles = (num_experts as usize) * ((d_in / 32) as usize) * ((d_out / 64) as usize);
+        let bx =
+            unsafe { s.borrow_device_ptr(x_half, (total_routed as usize) * (d_in as usize) * 2) };
+        let boff = unsafe { s.borrow_device_ptr(offsets_u32, ((num_experts + 1) as usize) * 4) };
+        let bnz = unsafe { s.borrow_device_ptr(nz_masks_u32, num_tiles * 64 * 4) };
+        let bto = unsafe { s.borrow_device_ptr(tile_offsets_u32, (num_tiles + 1) * 4) };
+        let bsgn = unsafe { s.borrow_device_ptr(sign_words_u32, num_tiles * 65 * 4) };
+        let bo =
+            unsafe { s.borrow_device_ptr(out_f32, (total_routed as usize) * (d_out as usize) * 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.jagged_bitcos_tc_async(
+            &bx,
+            &boff,
+            &bnz,
+            &bto,
+            &bsgn,
+            &bo,
+            d_in,
+            d_out,
+            max_expert_tokens,
+            num_experts,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute M28 Sub-1.58-Bit `BitcosSparse` Jagged MoE STE Backward (`dX` + optional `dW`) on `stream`.
+///
+/// # Safety
+/// All GPU pointers must be valid for their declared shapes (`dw_f32` may be 0 to skip `dW`).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_jagged_bitcos_moe_bwd(
+    x_f32: u64,
+    dy_f32: u64,
+    dy_half: u64,
+    offsets_u32: u64,
+    nz_masks_u32: u64,
+    tile_offsets_u32: u64,
+    sign_words_u32: u64,
+    dx_f32: u64,
+    dw_f32: u64,
+    total_routed: u32,
+    d_in: u32,
+    d_out: u32,
+    max_expert_tokens: u32,
+    num_experts: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let num_tiles = (num_experts as usize) * ((d_in / 32) as usize) * ((d_out / 64) as usize);
+        let bdyh =
+            unsafe { s.borrow_device_ptr(dy_half, (total_routed as usize) * (d_out as usize) * 2) };
+        let boff = unsafe { s.borrow_device_ptr(offsets_u32, ((num_experts + 1) as usize) * 4) };
+        let bnz = unsafe { s.borrow_device_ptr(nz_masks_u32, num_tiles * 64 * 4) };
+        let bto = unsafe { s.borrow_device_ptr(tile_offsets_u32, (num_tiles + 1) * 4) };
+        let bsgn = unsafe { s.borrow_device_ptr(sign_words_u32, num_tiles * 65 * 4) };
+        let bdx =
+            unsafe { s.borrow_device_ptr(dx_f32, (total_routed as usize) * (d_in as usize) * 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let mut res = st.kernels.jagged_bitcos_bwd_dx_async(
+            &bdyh,
+            &boff,
+            &bnz,
+            &bto,
+            &bsgn,
+            &bdx,
+            d_in,
+            d_out,
+            max_expert_tokens,
+            num_experts,
+        );
+        if res.is_ok() && dw_f32 != 0 && x_f32 != 0 && dy_f32 != 0 {
+            let bx = unsafe {
+                s.borrow_device_ptr(x_f32, (total_routed as usize) * (d_in as usize) * 4)
+            };
+            let bdy = unsafe {
+                s.borrow_device_ptr(dy_f32, (total_routed as usize) * (d_out as usize) * 4)
+            };
+            let bdw = unsafe {
+                s.borrow_device_ptr(
+                    dw_f32,
+                    (num_experts as usize) * (d_in as usize) * (d_out as usize) * 4,
+                )
+            };
+            res = st
+                .kernels
+                .grouped_mm_grad_w(&bx, &bdy, &boff, &bdw, d_in, d_out, num_experts);
+        }
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute M28 Fused SRAM Chunked Gated Linear Recurrence Forward (`C=32, D=64`) zero-copy on `stream`.
+///
+/// # Safety
+/// `q`, `k`, `v`, `y` are `[B, H, T, 64]` f32; `g` is `[B, H, T]` f32; `h0`/`h_final` optional `[B,H,64,64]` f32 (or 0);
+/// `h_chunks` optional `[B, H, ceil(T/32), 64, 64]` f32 (or 0).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_gated_recurrence_fwd(
+    q_f32: u64,
+    k_f32: u64,
+    v_f32: u64,
+    g_f32: u64,
+    h0_f32: u64,
+    y_f32: u64,
+    h_chunks_f32: u64,
+    h_final_f32: u64,
+    batch: u32,
+    heads: u32,
+    seq: u32,
+    hdim: u32,
+    use_tc: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let q_bytes = (batch as usize) * (heads as usize) * (seq as usize) * (hdim as usize) * 4;
+        let g_bytes = (batch as usize) * (heads as usize) * (seq as usize) * 4;
+        let bq = unsafe { s.borrow_device_ptr(q_f32, q_bytes) };
+        let bk = unsafe { s.borrow_device_ptr(k_f32, q_bytes) };
+        let bv = unsafe { s.borrow_device_ptr(v_f32, q_bytes) };
+        let bg = unsafe { s.borrow_device_ptr(g_f32, g_bytes) };
+        let by = unsafe { s.borrow_device_ptr(y_f32, q_bytes) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.gated_recurrence_fwd_async(
+            &bq,
+            &bk,
+            &bv,
+            &bg,
+            h0_f32,
+            &by,
+            h_chunks_f32,
+            h_final_f32,
+            batch,
+            heads,
+            seq,
+            hdim,
+            use_tc != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute M28 Fused SRAM Chunked Gated Linear Recurrence Exact Recomputed Backward (`C=32, D=64`) zero-copy.
+///
+/// # Safety
+/// All required buffers must be valid f32 GPU pointers; `dh_final_f32` and `dh0_f32` may be 0.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_gated_recurrence_bwd(
+    q_f32: u64,
+    k_f32: u64,
+    v_f32: u64,
+    g_f32: u64,
+    h_chunks_f32: u64,
+    dy_f32: u64,
+    dh_final_f32: u64,
+    dq_f32: u64,
+    dk_f32: u64,
+    dv_f32: u64,
+    dg_f32: u64,
+    dh0_f32: u64,
+    batch: u32,
+    heads: u32,
+    seq: u32,
+    hdim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let q_bytes = (batch as usize) * (heads as usize) * (seq as usize) * (hdim as usize) * 4;
+        let g_bytes = (batch as usize) * (heads as usize) * (seq as usize) * 4;
+        let chunks = seq.div_ceil(32) as usize;
+        let hc_bytes =
+            (batch as usize) * (heads as usize) * chunks * (hdim as usize) * (hdim as usize) * 4;
+        let bq = unsafe { s.borrow_device_ptr(q_f32, q_bytes) };
+        let bk = unsafe { s.borrow_device_ptr(k_f32, q_bytes) };
+        let bv = unsafe { s.borrow_device_ptr(v_f32, q_bytes) };
+        let bg = unsafe { s.borrow_device_ptr(g_f32, g_bytes) };
+        let bhc = unsafe { s.borrow_device_ptr(h_chunks_f32, hc_bytes) };
+        let bdy = unsafe { s.borrow_device_ptr(dy_f32, q_bytes) };
+        let bdq = unsafe { s.borrow_device_ptr(dq_f32, q_bytes) };
+        let bdk = unsafe { s.borrow_device_ptr(dk_f32, q_bytes) };
+        let bdv = unsafe { s.borrow_device_ptr(dv_f32, q_bytes) };
+        let bdg = unsafe { s.borrow_device_ptr(dg_f32, g_bytes) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.gated_recurrence_bwd_async(
+            &bq,
+            &bk,
+            &bv,
+            &bg,
+            &bhc,
+            &bdy,
+            dh_final_f32,
+            &bdq,
+            &bdk,
+            &bdv,
+            &bdg,
+            dh0_f32,
+            batch,
+            heads,
+            seq,
+            hdim,
         );
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())

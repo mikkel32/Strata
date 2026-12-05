@@ -61,6 +61,24 @@ impl DimExpr {
             }
         }
 
+        // Cancel `(X - d) + c -> X + (c - d)` when `c >= d` (e.g. `(T - 1) + 1 -> T`).
+        let mut simplified = Vec::with_capacity(terms.len());
+        for t in terms {
+            if let Self::Sub(num, sub) = &t
+                && let Self::Const(d) = sub.as_ref()
+                && const_acc >= *d
+            {
+                const_acc -= *d;
+                match num.as_ref() {
+                    Self::Const(nc) => const_acc = const_acc.saturating_add(*nc),
+                    other => simplified.push(other.clone()),
+                }
+            } else {
+                simplified.push(t);
+            }
+        }
+        let mut terms = simplified;
+
         if const_acc > 0 {
             terms.push(Self::Const(const_acc));
         }

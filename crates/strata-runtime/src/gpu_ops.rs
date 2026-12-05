@@ -1538,6 +1538,243 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// M28 Sub-1.58-Bit `BitcosSparse` + `Jagged` CSR + `mma.sync` MoE Forward (zero `div`/`rem`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn jagged_bitcos_tc_async(
+        &self,
+        x_half: &DeviceBuffer,
+        offsets: &DeviceBuffer,
+        nz_masks: &DeviceBuffer,
+        tile_offsets: &DeviceBuffer,
+        sign_words: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        d_in: u32,
+        d_out: u32,
+        max_expert_tokens: u32,
+        num_experts: u32,
+    ) -> Result<(), RuntimeError> {
+        if max_expert_tokens == 0 || num_experts == 0 || d_out == 0 {
+            return Ok(());
+        }
+        if !d_in.is_multiple_of(32) || !d_out.is_multiple_of(64) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "jagged_bitcos_tc requires d_in ({d_in}) % 32 == 0 and d_out ({d_out}) % 64 == 0"
+            )));
+        }
+        let (mut px, mut poff, mut pnz, mut pto, mut psgn, mut po) = (
+            x_half.as_device_ptr(),
+            offsets.as_device_ptr(),
+            nz_masks.as_device_ptr(),
+            tile_offsets.as_device_ptr(),
+            sign_words.as_device_ptr(),
+            out_f32.as_device_ptr(),
+        );
+        let (mut pdin, mut pdout) = (d_in, d_out);
+        let mut params: [*mut c_void; 8] = [
+            (&mut px as *mut u64).cast(),
+            (&mut poff as *mut u64).cast(),
+            (&mut pnz as *mut u64).cast(),
+            (&mut pto as *mut u64).cast(),
+            (&mut psgn as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut pdin as *mut u32).cast(),
+            (&mut pdout as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_jagged_bitcos_tc",
+            (d_out / 64, max_expert_tokens.div_ceil(32), num_experts),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M28 Sub-1.58-Bit `BitcosSparse` Jagged MoE STE Backward `dX = dY @ W^T` (zero dense HBM).
+    #[allow(clippy::too_many_arguments)]
+    pub fn jagged_bitcos_bwd_dx_async(
+        &self,
+        dy_half: &DeviceBuffer,
+        offsets: &DeviceBuffer,
+        nz_masks: &DeviceBuffer,
+        tile_offsets: &DeviceBuffer,
+        sign_words: &DeviceBuffer,
+        dx_f32: &DeviceBuffer,
+        d_in: u32,
+        d_out: u32,
+        max_expert_tokens: u32,
+        num_experts: u32,
+    ) -> Result<(), RuntimeError> {
+        if max_expert_tokens == 0 || num_experts == 0 || d_in == 0 {
+            return Ok(());
+        }
+        if !d_in.is_multiple_of(32) || !d_out.is_multiple_of(64) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "jagged_bitcos_bwd_dx requires d_in ({d_in}) % 32 == 0 and d_out ({d_out}) % 64 == 0"
+            )));
+        }
+        let (mut pdy, mut poff, mut pnz, mut pto, mut psgn, mut pdx) = (
+            dy_half.as_device_ptr(),
+            offsets.as_device_ptr(),
+            nz_masks.as_device_ptr(),
+            tile_offsets.as_device_ptr(),
+            sign_words.as_device_ptr(),
+            dx_f32.as_device_ptr(),
+        );
+        let (mut pdin, mut pdout) = (d_in, d_out);
+        let mut params: [*mut c_void; 8] = [
+            (&mut pdy as *mut u64).cast(),
+            (&mut poff as *mut u64).cast(),
+            (&mut pnz as *mut u64).cast(),
+            (&mut pto as *mut u64).cast(),
+            (&mut psgn as *mut u64).cast(),
+            (&mut pdx as *mut u64).cast(),
+            (&mut pdin as *mut u32).cast(),
+            (&mut pdout as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_jagged_bitcos_bwd_dx",
+            (d_in / 32, max_expert_tokens.div_ceil(32), num_experts),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M28 Fused SRAM Chunked Gated Linear Recurrence Forward (`C=32, D=64`).
+    /// When `use_tc == true`, uses 4x Tensor Core `mma.sync` per chunk; when `false`, uses exact FP32 SRAM tiling.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gated_recurrence_fwd_async(
+        &self,
+        q_f32: &DeviceBuffer,
+        k_f32: &DeviceBuffer,
+        v_f32: &DeviceBuffer,
+        g_f32: &DeviceBuffer,
+        h0_ptr: u64,
+        y_f32: &DeviceBuffer,
+        h_chunks_ptr: u64,
+        h_final_ptr: u64,
+        batch: u32,
+        heads: u32,
+        seq: u32,
+        hdim: u32,
+        use_tc: bool,
+    ) -> Result<(), RuntimeError> {
+        if batch == 0 || heads == 0 || seq == 0 {
+            return Ok(());
+        }
+        if hdim != 64 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "gated_recurrence requires hdim == 64, got {hdim}"
+            )));
+        }
+        let (mut pq, mut pk, mut pv, mut pg, mut ph0, mut py, mut phc, mut phf) = (
+            q_f32.as_device_ptr(),
+            k_f32.as_device_ptr(),
+            v_f32.as_device_ptr(),
+            g_f32.as_device_ptr(),
+            h0_ptr,
+            y_f32.as_device_ptr(),
+            h_chunks_ptr,
+            h_final_ptr,
+        );
+        let mut pseq = seq;
+        let mut params: [*mut c_void; 9] = [
+            (&mut pq as *mut u64).cast(),
+            (&mut pk as *mut u64).cast(),
+            (&mut pv as *mut u64).cast(),
+            (&mut pg as *mut u64).cast(),
+            (&mut ph0 as *mut u64).cast(),
+            (&mut py as *mut u64).cast(),
+            (&mut phc as *mut u64).cast(),
+            (&mut phf as *mut u64).cast(),
+            (&mut pseq as *mut u32).cast(),
+        ];
+        let sym = if use_tc {
+            "strata_rt_gated_recurrence_tc_fwd"
+        } else {
+            "strata_rt_gated_recurrence_f32_fwd"
+        };
+        self.launch(sym, (batch * heads, 1, 1), (128, 1, 1), &mut params)
+    }
+
+    /// M28 Fused SRAM Chunked Gated Linear Recurrence Exact Recomputed Backward (`C=32, D=64`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn gated_recurrence_bwd_async(
+        &self,
+        q_f32: &DeviceBuffer,
+        k_f32: &DeviceBuffer,
+        v_f32: &DeviceBuffer,
+        g_f32: &DeviceBuffer,
+        h_chunks_f32: &DeviceBuffer,
+        dy_f32: &DeviceBuffer,
+        dh_final_ptr: u64,
+        dq_f32: &DeviceBuffer,
+        dk_f32: &DeviceBuffer,
+        dv_f32: &DeviceBuffer,
+        dg_f32: &DeviceBuffer,
+        dh0_ptr: u64,
+        batch: u32,
+        heads: u32,
+        seq: u32,
+        hdim: u32,
+    ) -> Result<(), RuntimeError> {
+        if batch == 0 || heads == 0 || seq == 0 {
+            return Ok(());
+        }
+        if hdim != 64 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "gated_recurrence_bwd requires hdim == 64, got {hdim}"
+            )));
+        }
+        let (
+            mut pq,
+            mut pk,
+            mut pv,
+            mut pg,
+            mut phc,
+            mut pdy,
+            mut pdhf,
+            mut pdq,
+            mut pdk,
+            mut pdv,
+            mut pdg,
+            mut pdh0,
+        ) = (
+            q_f32.as_device_ptr(),
+            k_f32.as_device_ptr(),
+            v_f32.as_device_ptr(),
+            g_f32.as_device_ptr(),
+            h_chunks_f32.as_device_ptr(),
+            dy_f32.as_device_ptr(),
+            dh_final_ptr,
+            dq_f32.as_device_ptr(),
+            dk_f32.as_device_ptr(),
+            dv_f32.as_device_ptr(),
+            dg_f32.as_device_ptr(),
+            dh0_ptr,
+        );
+        let mut pseq = seq;
+        let mut params: [*mut c_void; 13] = [
+            (&mut pq as *mut u64).cast(),
+            (&mut pk as *mut u64).cast(),
+            (&mut pv as *mut u64).cast(),
+            (&mut pg as *mut u64).cast(),
+            (&mut phc as *mut u64).cast(),
+            (&mut pdy as *mut u64).cast(),
+            (&mut pdhf as *mut u64).cast(),
+            (&mut pdq as *mut u64).cast(),
+            (&mut pdk as *mut u64).cast(),
+            (&mut pdv as *mut u64).cast(),
+            (&mut pdg as *mut u64).cast(),
+            (&mut pdh0 as *mut u64).cast(),
+            (&mut pseq as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_gated_recurrence_f32_bwd",
+            (batch * heads, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn gemm_ext_ptrs(
         &self,

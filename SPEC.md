@@ -555,6 +555,20 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Exposed via `strata-runtime::gpu_ops`, `strata-py` (`strata_py_flash_attn_tc_fwd`/`bwd`), and PyTorch `@torch.library.custom_op("strata::flash_attention_tc_fwd"|"bwd")`.
   - Live RTX 2070 SUPER (`sm_75`) vs PyTorch 2.6 FP16 SDPA on identical tensors: beats PyTorch on ALL 4 shapes (`1.19×–2.21×` faster fwd, `1.43×–1.97×` faster bwd; FP64 parity `<= 3.0e-4` across MHA, GQA+unaligned `T=197`+window, `BTHD`, and `D=128`).
 
+---
+
+## 31. Strata 6.0 Extensions — Milestone 28 (Sub-1.58-Bit `BitcosSparse` TC MoE & Fused SRAM Gated Linear Recurrence)
+
+- **Tile-Blocked Sub-1.58-Bit `BitcosSparse` + `Jagged` CSR + `mma.sync` MoE (`emit_jagged_bitcos_mma.rs`, `strata-runtime/src/bitcos.rs`):**
+  - Per `32(K) x 64(N)` tile (`2,048` weights): `64` `u32` column non-zero masks (`1.000 bpw`), `1` `u32` tile bit offset (`0.0156 bpw`), and densely packed 1-bit signs (`(1 - sparsity) bpw`). Measured GPU storage: **`1.5157 bpw`** (`6.06 MiB`) at 50% zero sparsity and **`1.3156 bpw`** (`5.26 MiB`) at 70% zero sparsity (strictly `< 1.58 bpw`, `10.6×–12.2×` smaller than FP16).
+  - `strata_rt_jagged_bitcos_tc` (Forward) & `strata_rt_jagged_bitcos_bwd_dx` (STE Backward `dX`, zero dense weight HBM): 64-col `popc.b32` + warp-shuffle prefix scan + branchless `bfi.b32` half unpack straight into `mma.sync` with ZERO `div`/`rem` and `0` spills across `sm_75`/`sm_80`/`sm_90` (`73`/`87`/`58` regs).
+  - Live RTX 2070 SUPER proof (`E=16, D=1024, H=2048, T=1024` Zipfian): `0.00e0` bit-exact parity fwd & bwd `dX`, `0.643 ms` (`1.71×` faster than PyTorch 2.6 FP16 MoE `1.101 ms`).
+- **Fused SRAM Chunked Gated Linear Recurrence (`emit_gated_recurrence.rs`, `std/nn.str::gated_recurrence`, `strata-types/src/shape.rs`):**
+  - Computes `h_t = g_t * h_{t-1} + k_t v_t^T`, `y_t = q_t^T h_t` (`C=32, D=64`) keeping `H_c [64x64]` permanently in 32 FP32 registers/thread with zero `O(T * D^2)` HBM states (`O(T/32)` chunk checkpoints = `33×` less VRAM).
+  - Three zero-spill kernels across `sm_75`/`sm_80`/`sm_90`: `strata_rt_gated_recurrence_tc_fwd` (4× Tensor Core `mma.sync` per chunk, `20.1 KiB` SRAM), `strata_rt_gated_recurrence_f32_fwd` (`32.1 KiB` SRAM), and `strata_rt_gated_recurrence_f32_bwd` (single-pass reverse-chunk exact recomputed backward for `dQ, dK, dV, dG, dH0`).
+  - Added `(X - d) + c -> X + (c - d)` symbolic shape simplification in `DimExpr::sum` enabling pure-Strata `std::nn::gated_recurrence<T, D>` (`1.86e-9` CPU parity + verified VJP).
+  - Live RTX 2070 SUPER vs PyTorch 2.6 (`B=8, H=8, D=64`): `T=512` TC Fwd `0.172 ms` (**`517.6×` faster** than `89.05 ms`), Bwd `8.988 ms` (**`62.3×` faster** than `559.76 ms`, `16 MiB` vs `529 MiB`); `T=1024` TC Fwd `0.301 ms` (**`592.0×` faster** than `178.36 ms`), Bwd `17.898 ms` (**`91.5×` faster** than `1637.9 ms`, `32 MiB` vs `1057 MiB`); live `torch.autograd.gradcheck` PASSED on CUDA (`1.49e-7`–`5.96e-7` autograd parity).
+
 
 
 

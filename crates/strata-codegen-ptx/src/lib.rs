@@ -3,7 +3,9 @@ mod emit_flash_attn;
 mod emit_flash_attn_tc;
 mod emit_flash_attn_tc_bwd;
 mod emit_fused;
+mod emit_gated_recurrence;
 mod emit_gemm;
+mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;
 mod emit_megakernel;
 mod emit_mma;
@@ -32,6 +34,8 @@ use strata_types::{MemoryTier, ReduceKind, ValueType};
 
 pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
 pub use emit_fused::emit_fused_plans_ptx;
+pub use emit_gated_recurrence::emit_gated_recurrence_only_ptx;
+pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
 pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_megakernel_ptx};
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use emit_sm90::emit_hopper_sm90a_ptx;
@@ -457,6 +461,11 @@ mod tests {
                 "strata_rt_t158(",
                 "strata_rt_t158_twobit(",
                 "strata_rt_jagged_t158_tc(",
+                "strata_rt_jagged_bitcos_tc(",
+                "strata_rt_jagged_bitcos_bwd_dx(",
+                "strata_rt_gated_recurrence_tc_fwd(",
+                "strata_rt_gated_recurrence_f32_fwd(",
+                "strata_rt_gated_recurrence_f32_bwd(",
                 "strata_rt_flash_attn_fwd(",
                 "strata_rt_flash_attn_bwd(",
                 "strata_rt_flash_attn_tc_fwd_d64(",

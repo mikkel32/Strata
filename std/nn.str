@@ -152,3 +152,35 @@ fn chunked_cross_entropy<T, D, V, C>(
     let loss = reduce_mean(tok_nll, 0);
     return store_hbm(store_sram(loss));
 }
+
+// Fused Gated Linear Recurrence (Mamba-2 / GLA / DeltaNet state-space primitive):
+//   h_t = g_t * h_{t-1} + k_t * v_t^T,   y_t = q_t^T * h_t
+// Pure Strata symbolically differentiable recurrence keeping state H [D, D] in registers/SRAM.
+fn gated_recurrence<T, D>(
+    q_hbm: Tensor<f32, [T, D], HBM>,
+    k_hbm: Tensor<f32, [T, D], HBM>,
+    v_hbm: Tensor<f32, [T, D], HBM>,
+    g_hbm: Tensor<f32, [T, 1], HBM>,
+    h0_hbm: Tensor<f32, [D, D], HBM>,
+) -> Tensor<f32, [T, D], HBM> {
+    let q = load_reg(load_sram(q_hbm));
+    let k = load_reg(load_sram(k_hbm));
+    let v = load_reg(load_sram(v_hbm));
+    let g = load_reg(load_sram(g_hbm));
+    let h_init = load_reg(load_sram(h0_hbm));
+    let y_init = fill<f32, [T, D], REG>(0.0);
+    let (h_final, y_out) = for t in 0..T step 1 init(h_acc = h_init, y_acc = y_init) {
+        let qt = slice(q, 0, t, 1);
+        let kt = slice(k, 0, t, 1);
+        let vt = slice(v, 0, t, 1);
+        let gt = slice(g, 0, t, 1);
+        let h_dec = mul(h_acc, broadcast<[D, D]>(gt));
+        let kv = matmul(transpose(kt), vt);
+        let h_new = add(h_dec, kv);
+        let yt = matmul(qt, h_new);
+        let y_shift = slice(y_acc, 0, 1, T - 1);
+        let y_next = concat(y_shift, yt, 0);
+        yield (h_new, y_next);
+    };
+    return store_hbm(store_sram(y_out));
+}

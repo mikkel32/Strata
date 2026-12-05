@@ -2,6 +2,7 @@
 
 pub mod autotuner;
 pub mod autotuner_tc;
+pub mod bitcos;
 pub mod bpe;
 pub mod compiled_trainer;
 pub mod cuda_graph;

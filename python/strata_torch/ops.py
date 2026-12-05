@@ -331,6 +331,195 @@ def flash_attn_tc_bwd_ptrs(
     )
 
 
+def pack_bitcos_blocked_np(
+    trits_i8: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Pack `[E, D_in, D_out]` int8 trits (`-1,0,+1`) into `<1.58 bpw` Tile-Blocked BitcosSparse."""
+    arr = np.ascontiguousarray(trits_i8, dtype=np.int8)
+    assert arr.ndim == 3, f"expected 3D [E, D_in, D_out], got {arr.shape}"
+    e, d_in, d_out = int(arr.shape[0]), int(arr.shape[1]), int(arr.shape[2])
+    num_tiles = e * (d_in // 32) * (d_out // 64)
+    nz_masks = np.empty((num_tiles * 64,), dtype=np.uint32)
+    tile_offsets = np.empty((num_tiles + 1,), dtype=np.uint32)
+    max_signs = (e * d_in * d_out + 31) // 32 + 2
+    sign_buf = np.empty((max_signs,), dtype=np.uint32)
+    written = ctypes.c_size_t(0)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_pack_bitcos_blocked(
+            arr.ctypes.data,
+            e,
+            d_in,
+            d_out,
+            nz_masks.ctypes.data,
+            tile_offsets.ctypes.data,
+            sign_buf.ctypes.data,
+            max_signs,
+            ctypes.byref(written),
+        ),
+        "strata_py_pack_bitcos_blocked",
+    )
+    sign_words = np.ascontiguousarray(sign_buf[: int(written.value)])
+    bpw = ((nz_masks.nbytes + tile_offsets.nbytes + sign_words.nbytes) * 8.0) / float(arr.size)
+    return nz_masks, tile_offsets, sign_words, bpw
+
+
+def jagged_bitcos_moe_fwd_ptrs(
+    x_half: int,
+    offsets_u32: int,
+    nz_masks_u32: int,
+    tile_offsets_u32: int,
+    sign_words_u32: int,
+    out_f32: int,
+    total_routed: int,
+    d_in: int,
+    d_out: int,
+    max_expert_tokens: int,
+    num_experts: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_jagged_bitcos_moe_fwd(
+            x_half,
+            offsets_u32,
+            nz_masks_u32,
+            tile_offsets_u32,
+            sign_words_u32,
+            out_f32,
+            total_routed,
+            d_in,
+            d_out,
+            max_expert_tokens,
+            num_experts,
+            stream,
+        ),
+        "strata_py_jagged_bitcos_moe_fwd",
+    )
+
+
+def jagged_bitcos_moe_bwd_ptrs(
+    x_f32: int,
+    dy_f32: int,
+    dy_half: int,
+    offsets_u32: int,
+    nz_masks_u32: int,
+    tile_offsets_u32: int,
+    sign_words_u32: int,
+    dx_f32: int,
+    dw_f32: int,
+    total_routed: int,
+    d_in: int,
+    d_out: int,
+    max_expert_tokens: int,
+    num_experts: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_jagged_bitcos_moe_bwd(
+            x_f32,
+            dy_f32,
+            dy_half,
+            offsets_u32,
+            nz_masks_u32,
+            tile_offsets_u32,
+            sign_words_u32,
+            dx_f32,
+            dw_f32,
+            total_routed,
+            d_in,
+            d_out,
+            max_expert_tokens,
+            num_experts,
+            stream,
+        ),
+        "strata_py_jagged_bitcos_moe_bwd",
+    )
+
+
+def gated_recurrence_fwd_ptrs(
+    q_f32: int,
+    k_f32: int,
+    v_f32: int,
+    g_f32: int,
+    h0_f32: int,
+    y_f32: int,
+    h_chunks_f32: int,
+    h_final_f32: int,
+    batch: int,
+    heads: int,
+    seq: int,
+    hdim: int,
+    use_tc: bool = True,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_gated_recurrence_fwd(
+            q_f32,
+            k_f32,
+            v_f32,
+            g_f32,
+            h0_f32,
+            y_f32,
+            h_chunks_f32,
+            h_final_f32,
+            batch,
+            heads,
+            seq,
+            hdim,
+            1 if use_tc else 0,
+            stream,
+        ),
+        "strata_py_gated_recurrence_fwd",
+    )
+
+
+def gated_recurrence_bwd_ptrs(
+    q_f32: int,
+    k_f32: int,
+    v_f32: int,
+    g_f32: int,
+    h_chunks_f32: int,
+    dy_f32: int,
+    dh_final_f32: int,
+    dq_f32: int,
+    dk_f32: int,
+    dv_f32: int,
+    dg_f32: int,
+    dh0_f32: int,
+    batch: int,
+    heads: int,
+    seq: int,
+    hdim: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_gated_recurrence_bwd(
+            q_f32,
+            k_f32,
+            v_f32,
+            g_f32,
+            h_chunks_f32,
+            dy_f32,
+            dh_final_f32,
+            dq_f32,
+            dk_f32,
+            dv_f32,
+            dg_f32,
+            dh0_f32,
+            batch,
+            heads,
+            seq,
+            hdim,
+            stream,
+        ),
+        "strata_py_gated_recurrence_bwd",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Optional Drop-In PyTorch `torch.library.custom_op` + `@register_fake` + `@register_autograd`
 # ---------------------------------------------------------------------------
@@ -789,5 +978,309 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
             q, k, v, sc, causal, window, layout_bthd
         )
         return out
+
+    # ---- M28: Sub-1.58-Bit BitcosSparse Jagged TC MoE ----
+    @torch.library.custom_op("strata::jagged_bitcos_moe", mutates_args=())
+    def _torch_jagged_bitcos_moe(
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        nz_masks_i32: torch.Tensor,
+        tile_offsets_i32: torch.Tensor,
+        sign_words_i32: torch.Tensor,
+        d_out: int,
+        max_expert_tokens: int,
+    ) -> torch.Tensor:
+        if not x_routed.is_cuda:
+            raise StrataRuntimeError("strata::jagged_bitcos_moe requires CUDA tensors")
+        hdtype = _tc_half_dtype(x_routed.device)
+        xh = _ensure_tc_half(x_routed, hdtype)
+        off_c = offsets_i32.contiguous()
+        nz_c = nz_masks_i32.contiguous()
+        to_c = tile_offsets_i32.contiguous()
+        sg_c = sign_words_i32.contiguous()
+        total_routed, d_in = int(xh.shape[0]), int(xh.shape[1])
+        num_experts = int(off_c.shape[0]) - 1
+        out = torch.empty((total_routed, d_out), dtype=torch.float32, device=xh.device)
+        jagged_bitcos_moe_fwd_ptrs(
+            xh.data_ptr(),
+            off_c.data_ptr(),
+            nz_c.data_ptr(),
+            to_c.data_ptr(),
+            sg_c.data_ptr(),
+            out.data_ptr(),
+            total_routed,
+            d_in,
+            d_out,
+            max_expert_tokens,
+            num_experts,
+            _cur_stream(xh),
+        )
+        return out
+
+    @_torch_jagged_bitcos_moe.register_fake
+    def _(
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        nz_masks_i32: torch.Tensor,
+        tile_offsets_i32: torch.Tensor,
+        sign_words_i32: torch.Tensor,
+        d_out: int,
+        max_expert_tokens: int,
+    ) -> torch.Tensor:
+        return x_routed.new_empty((x_routed.shape[0], d_out), dtype=torch.float32)
+
+    @torch.library.custom_op("strata::jagged_bitcos_moe_bwd", mutates_args=())
+    def _torch_jagged_bitcos_moe_bwd(
+        dy: torch.Tensor,
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        nz_masks_i32: torch.Tensor,
+        tile_offsets_i32: torch.Tensor,
+        sign_words_i32: torch.Tensor,
+        max_expert_tokens: int,
+        compute_dw: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        hdtype = _tc_half_dtype(dy.device)
+        dy_f32 = dy.contiguous().float()
+        dy_h = _ensure_tc_half(dy, hdtype)
+        x_f32 = x_routed.contiguous().float()
+        off_c = offsets_i32.contiguous()
+        nz_c = nz_masks_i32.contiguous()
+        to_c = tile_offsets_i32.contiguous()
+        sg_c = sign_words_i32.contiguous()
+        total_routed, d_in = int(x_f32.shape[0]), int(x_f32.shape[1])
+        d_out = int(dy_f32.shape[1])
+        num_experts = int(off_c.shape[0]) - 1
+        dx = torch.empty((total_routed, d_in), dtype=torch.float32, device=dy.device)
+        dw = (
+            torch.empty((num_experts, d_in, d_out), dtype=torch.float32, device=dy.device)
+            if compute_dw
+            else torch.empty((0,), dtype=torch.float32, device=dy.device)
+        )
+        jagged_bitcos_moe_bwd_ptrs(
+            x_f32.data_ptr(),
+            dy_f32.data_ptr(),
+            dy_h.data_ptr(),
+            off_c.data_ptr(),
+            nz_c.data_ptr(),
+            to_c.data_ptr(),
+            sg_c.data_ptr(),
+            dx.data_ptr(),
+            dw.data_ptr() if compute_dw else 0,
+            total_routed,
+            d_in,
+            d_out,
+            max_expert_tokens,
+            num_experts,
+            _cur_stream(dy_f32),
+        )
+        return dx.to(x_routed.dtype), dw
+
+    @_torch_jagged_bitcos_moe_bwd.register_fake
+    def _(
+        dy: torch.Tensor,
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        nz_masks_i32: torch.Tensor,
+        tile_offsets_i32: torch.Tensor,
+        sign_words_i32: torch.Tensor,
+        max_expert_tokens: int,
+        compute_dw: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        num_experts = offsets_i32.shape[0] - 1
+        dw = (
+            dy.new_empty((num_experts, x_routed.shape[1], dy.shape[1]), dtype=torch.float32)
+            if compute_dw
+            else dy.new_empty((0,), dtype=torch.float32)
+        )
+        return torch.empty_like(x_routed), dw
+
+    def _bitcos_setup_ctx(ctx: object, inputs: tuple, _output: torch.Tensor) -> None:
+        x_routed, off, nz, to, sg, _d_out, max_tok = inputs
+        ctx.save_for_backward(x_routed, off, nz, to, sg)  # type: ignore[attr-defined]
+        ctx.max_tok = max_tok  # type: ignore[attr-defined]
+
+    def _bitcos_backward(
+        ctx: object, grad_out: torch.Tensor
+    ) -> tuple[torch.Tensor, None, None, None, None, None, None]:
+        x_routed, off, nz, to, sg = ctx.saved_tensors  # type: ignore[attr-defined]
+        dx, _ = torch.ops.strata.jagged_bitcos_moe_bwd(
+            grad_out, x_routed, off, nz, to, sg, ctx.max_tok, False  # type: ignore[attr-defined]
+        )
+        return dx, None, None, None, None, None, None
+
+    _torch_jagged_bitcos_moe.register_autograd(_bitcos_backward, setup_context=_bitcos_setup_ctx)
+
+    def jagged_bitcos_moe(
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        nz_masks_i32: torch.Tensor,
+        tile_offsets_i32: torch.Tensor,
+        sign_words_i32: torch.Tensor,
+        d_out: int,
+        max_expert_tokens: int,
+    ) -> torch.Tensor:
+        return torch.ops.strata.jagged_bitcos_moe(
+            x_routed, offsets_i32, nz_masks_i32, tile_offsets_i32, sign_words_i32, d_out, max_expert_tokens
+        )
+
+    # ---- M28: Fused SRAM Chunked Gated Linear Recurrence ----
+    @torch.library.custom_op("strata::gated_recurrence_fwd", mutates_args=())
+    def _torch_gated_rec_fwd(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        h0: torch.Tensor,
+        use_tc: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if not q.is_cuda:
+            raise StrataRuntimeError("strata::gated_recurrence requires CUDA tensors")
+        qc = q.contiguous().float()
+        kc = k.contiguous().float()
+        vc = v.contiguous().float()
+        gc = g.contiguous().float()
+        h0c = h0.contiguous().float()
+        b, h, t, d = int(qc.shape[0]), int(qc.shape[1]), int(qc.shape[2]), int(qc.shape[3])
+        chunks = (t + 31) // 32
+        y = torch.empty((b, h, t, d), dtype=torch.float32, device=qc.device)
+        h_chunks = torch.empty((b, h, chunks, d, d), dtype=torch.float32, device=qc.device)
+        h_final = torch.empty((b, h, d, d), dtype=torch.float32, device=qc.device)
+        gated_recurrence_fwd_ptrs(
+            qc.data_ptr(),
+            kc.data_ptr(),
+            vc.data_ptr(),
+            gc.data_ptr(),
+            h0c.data_ptr() if h0c.numel() > 0 else 0,
+            y.data_ptr(),
+            h_chunks.data_ptr(),
+            h_final.data_ptr(),
+            b,
+            h,
+            t,
+            d,
+            use_tc,
+            _cur_stream(qc),
+        )
+        return y, h_chunks, h_final
+
+    @_torch_gated_rec_fwd.register_fake
+    def _(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        h0: torch.Tensor,
+        use_tc: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        b, h, t, d = q.shape[0], q.shape[1], q.shape[2], q.shape[3]
+        chunks = (t + 31) // 32
+        return (
+            q.new_empty((b, h, t, d), dtype=torch.float32),
+            q.new_empty((b, h, chunks, d, d), dtype=torch.float32),
+            q.new_empty((b, h, d, d), dtype=torch.float32),
+        )
+
+    @torch.library.custom_op("strata::gated_recurrence_bwd", mutates_args=())
+    def _torch_gated_rec_bwd(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        h_chunks: torch.Tensor,
+        dy: torch.Tensor,
+        dh_final: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        qc = q.contiguous().float()
+        kc = k.contiguous().float()
+        vc = v.contiguous().float()
+        gc = g.contiguous().float()
+        hc = h_chunks.contiguous().float()
+        dyc = dy.contiguous().float()
+        dhfc = dh_final.contiguous().float()
+        b, h, t, d = int(qc.shape[0]), int(qc.shape[1]), int(qc.shape[2]), int(qc.shape[3])
+        dq = torch.empty((b, h, t, d), dtype=torch.float32, device=qc.device)
+        dk = torch.empty((b, h, t, d), dtype=torch.float32, device=qc.device)
+        dv = torch.empty((b, h, t, d), dtype=torch.float32, device=qc.device)
+        dg = torch.empty((b, h, t), dtype=torch.float32, device=qc.device)
+        dh0 = torch.empty((b, h, d, d), dtype=torch.float32, device=qc.device)
+        gated_recurrence_bwd_ptrs(
+            qc.data_ptr(),
+            kc.data_ptr(),
+            vc.data_ptr(),
+            gc.data_ptr(),
+            hc.data_ptr(),
+            dyc.data_ptr(),
+            dhfc.data_ptr() if dhfc.numel() > 0 else 0,
+            dq.data_ptr(),
+            dk.data_ptr(),
+            dv.data_ptr(),
+            dg.data_ptr(),
+            dh0.data_ptr(),
+            b,
+            h,
+            t,
+            d,
+            _cur_stream(qc),
+        )
+        return dq.to(q.dtype), dk.to(k.dtype), dv.to(v.dtype), dg.to(g.dtype), dh0.to(q.dtype)
+
+    @_torch_gated_rec_bwd.register_fake
+    def _(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        h_chunks: torch.Tensor,
+        dy: torch.Tensor,
+        dh_final: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        b, h, _t, d = q.shape[0], q.shape[1], q.shape[2], q.shape[3]
+        return (
+            torch.empty_like(q),
+            torch.empty_like(k),
+            torch.empty_like(v),
+            torch.empty_like(g),
+            q.new_empty((b, h, d, d)),
+        )
+
+    def _gr_setup_ctx(
+        ctx: object, inputs: tuple, output: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+    ) -> None:
+        q, k, v, g, h0, _use_tc = inputs
+        _y, h_chunks, _h_final = output
+        ctx.save_for_backward(q, k, v, g, h_chunks)  # type: ignore[attr-defined]
+        ctx.has_h0 = h0.numel() > 0  # type: ignore[attr-defined]
+
+    def _gr_backward(
+        ctx: object,
+        grad_y: torch.Tensor,
+        _grad_h_chunks: torch.Tensor | None,
+        grad_h_final: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, None]:
+        q, k, v, g, h_chunks = ctx.saved_tensors  # type: ignore[attr-defined]
+        dhf = (
+            grad_h_final
+            if grad_h_final is not None
+            else torch.empty((0,), dtype=torch.float32, device=q.device)
+        )
+        dq, dk, dv, dg, dh0 = torch.ops.strata.gated_recurrence_bwd(
+            q, k, v, g, h_chunks, grad_y, dhf
+        )
+        return dq, dk, dv, dg, (dh0 if ctx.has_h0 else None), None  # type: ignore[attr-defined]
+
+    _torch_gated_rec_fwd.register_autograd(_gr_backward, setup_context=_gr_setup_ctx)
+
+    def gated_recurrence(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        h0: torch.Tensor | None = None,
+        use_tc: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        h0_t = h0 if h0 is not None else torch.empty((0,), dtype=q.dtype, device=q.device)
+        y, _hc, h_final = torch.ops.strata.gated_recurrence_fwd(q, k, v, g, h0_t, use_tc)
+        return y.to(q.dtype), h_final.to(q.dtype)
 
     TORCH_OPS_REGISTERED = True
