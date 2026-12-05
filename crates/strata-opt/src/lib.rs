@@ -10,7 +10,7 @@ use strata_ir::{IrBuildError, Module, verify};
 pub use autotune::{
     ScheduleCache, ScheduleCacheKey, TuneCandidate, TuneKernelKind, TunedScheduleEntry,
     generate_gemm_tune_candidates, generate_jagged_moe_tune_candidates,
-    generate_t158_tune_candidates, generate_tc_tune_candidates,
+    generate_t158_tune_candidates, generate_tc_splitk_candidates, generate_tc_tune_candidates,
 };
 
 pub use fuse_gpu::{

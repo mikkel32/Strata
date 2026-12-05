@@ -1,0 +1,63 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "arch": "sm_75",
+  "torch": "2.6.0+cu124",
+  "part_a": {
+    "gemm_2048": {
+      "strata_raw_ms": 0.7608,
+      "cublas_raw_ms": 0.6292,
+      "strata_raw_tflops": 22.58,
+      "cublas_raw_tflops": 27.3,
+      "raw_speedup": 0.827,
+      "strata_silu_ms": 0.7891,
+      "pytorch_silu_ms": 0.6772,
+      "silu_speedup": 0.858
+    },
+    "gemm_4096": {
+      "strata_raw_ms": 5.0217,
+      "cublas_raw_ms": 4.2098,
+      "strata_raw_tflops": 27.37,
+      "cublas_raw_tflops": 32.65,
+      "raw_speedup": 0.838,
+      "strata_silu_ms": 4.8068,
+      "pytorch_silu_ms": 3.8255,
+      "silu_speedup": 0.796
+    },
+    "skinny_splitk": {
+      "sk1_ms": 0.0791,
+      "sk4_ms": 0.0479,
+      "cublas_ms": 0.0653,
+      "splitk_gain": 1.65,
+      "vs_cublas": 1.362
+    },
+    "fused_swiglu": {
+      "strata_ms": 0.8233,
+      "pytorch_ms": 0.7823,
+      "speedup": 0.95,
+      "strata_peak_mib": 8.0,
+      "pytorch_peak_mib": 24.0
+    }
+  },
+  "part_b": {
+    "moe_bitcos_bpw": 1.3657,
+    "moe_bitcos_mib": 2.732,
+    "moe_fp16_mib": 32.0,
+    "moe_weight_compression": 11.71,
+    "block1_gqa_flash_moe": {
+      "strata_ms": 9.564,
+      "pytorch_ms": 20.378,
+      "speedup": 2.13,
+      "strata_peak_mib": 196.91,
+      "pytorch_peak_mib": 350.5
+    },
+    "block2_gated_rec_moe": {
+      "strata_ms": 22.274,
+      "pytorch_ms": 741.071,
+      "speedup": 33.27,
+      "strata_peak_mib": 217.27,
+      "pytorch_peak_mib": 672.04,
+      "vram_savings": 3.09
+    },
+    "hybrid_pair_speedup": 23.92
+  }
+}

@@ -296,6 +296,59 @@ class StrataLib:
         ]
         c.strata_py_gated_recurrence_bwd.restype = _C_I32
 
+        c.strata_py_gemm_tc_splitk.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_gemm_tc_splitk.restype = _C_I32
+
+        c.strata_py_fused_swiglu_tc.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_fused_swiglu_tc.restype = _C_I32
+
+        c.strata_py_gemm_tc_128x128.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_gemm_tc_128x128.restype = _C_I32
+
+        c.strata_py_grouped_mm_grad_w_tc.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_grouped_mm_grad_w_tc.restype = _C_I32
+
         c.strata_py_compile_str.argtypes = [_C_CHAR_P, _C_SIZE, ctypes.POINTER(_C_U64)]
         c.strata_py_compile_str.restype = _C_I32
 

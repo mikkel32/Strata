@@ -12,6 +12,7 @@ use crate::emit_gated_recurrence::emit_gated_recurrence_kernels;
 use crate::emit_gemm::{emit_tiled_gemm_entry, emit_unary_in_reg, ptx_f32_hex};
 use crate::emit_jagged_bitcos_mma::emit_jagged_bitcos_kernels;
 use crate::emit_jagged_t158_mma::emit_jagged_t158_mma_entry;
+use crate::emit_mma_splitk::emit_mma_splitk_kernels;
 use crate::emit_runtime_moe::emit_runtime_moe_kernels;
 use crate::emit_runtime_nd::emit_runtime_nd_kernels;
 use crate::emit_runtime_nn::emit_runtime_nn_kernels;
@@ -32,6 +33,10 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
     // 1. Reuse M8 HPC Dense GEMM (`strata_rt_gemm` FP32 128x128x8 + `strata_rt_gemm_tc` Tensor Core 64x64x32).
     let dense_kernel = synthetic_gemm_kernel("strata_rt_gemm", DType::Bf16, false);
     emit_tiled_gemm_entry(&dense_kernel, target, &mut out);
+    out.push('\n');
+
+    // 1b. M29 Split-K + 3-Stage Pipelined TC GEMM + Fused Register Epilogues + Fused SwiGLU + 128x128x32 TC GEMM.
+    emit_mma_splitk_kernels(target, &mut out);
     out.push('\n');
 
     // 2. Reuse M9 Zero-Div t1.58 GEMMs (`strata_rt_t158` Radix3x5 FP32 LUT, `_twobit` 32x64x32 TC, `_bitcos`).

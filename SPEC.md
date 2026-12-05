@@ -569,6 +569,19 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Added `(X - d) + c -> X + (c - d)` symbolic shape simplification in `DimExpr::sum` enabling pure-Strata `std::nn::gated_recurrence<T, D>` (`1.86e-9` CPU parity + verified VJP).
   - Live RTX 2070 SUPER vs PyTorch 2.6 (`B=8, H=8, D=64`): `T=512` TC Fwd `0.172 ms` (**`517.6×` faster** than `89.05 ms`), Bwd `8.988 ms` (**`62.3×` faster** than `559.76 ms`, `16 MiB` vs `529 MiB`); `T=1024` TC Fwd `0.301 ms` (**`592.0×` faster** than `178.36 ms`), Bwd `17.898 ms` (**`91.5×` faster** than `1637.9 ms`, `32 MiB` vs `1057 MiB`); live `torch.autograd.gradcheck` PASSED on CUDA (`1.49e-7`–`5.96e-7` autograd parity).
 
+---
+
+## 32. Strata 6.0 Extensions — Milestone 29 (Split-K / L2-Swizzled `128x128x32` TC GEMM, Fused SwiGLU, TC MoE `dW` & Full Hybrid Block Arena)
+
+- **Five Zero-Spill Tensor Core Kernels (`crates/strata-codegen-ptx/src/emit_mma_splitk.rs`, `0` spills across `sm_75`/`sm_80`/`sm_90`):**
+  - `strata_rt_gemm_tc_splitk` + `strata_rt_splitk_reduce_epilogue`: Split-K (`1, 2, 4, 8`) `64x64x32` TC GEMM with register-overlapped pipelining (`sm_75`) / 3-stage `cp.async` ring buffering (`sm_80`/`sm_90`), 8-wide branchless L2 CTA swizzling, and fused register epilogues (`0=raw`, `1=bias+silu`, `2=residual`, `3=bias+silu+residual`). Exact `0.00e0` raw / `9.54e-7` SiLU parity on unaligned shapes; `0.0468 ms` on skinny `64x4096x1024` (**`2.13×`** faster than Split-K=1 and **`1.36×` faster than NVIDIA cuBLAS** `0.0636 ms`).
+  - `strata_rt_fused_swiglu_tc`: Dual-projection `silu(X @ W_gate) * (X @ W_up)` sharing `X` in `16 KiB` SRAM with zero intermediate HBM buffers (`3.00×` less scratch VRAM vs unfused PyTorch on `512x2048x4096`, `1.53e-5` parity, registered as `@torch.library.custom_op("strata::fused_swiglu")` with exact autograd).
+  - `strata_rt_gemm_tc_128x128`: High-AI 8-warp `4x2` `128x128x32` TC GEMM (`32 KiB` exact double-buffered XOR SRAM, 8-wide L2 CTA swizzle, register-overlapped prefetch, optional fused SiLU) hitting **`4.508 ms` (`30.49 TFLOP/s`) raw** and **`4.789 ms` (`28.70 TFLOP/s`) fused SiLU** on `4096^3` (`0.00e0` / `1.91e-6` unaligned parity).
+  - `strata_rt_grouped_mm_grad_w_tc`: Coalesced 128-bit XOR-swizzled Tensor Core MoE weight-gradient kernel (`dW[e] = X_e^T @ dY_e`) transposing `X` on the fly via hardware `ldmatrix.m8n8.x4.trans` (`0.00e0` unaligned multi-expert parity including empty experts; accelerates full MoE backward by `25×`).
+- **Live Split-K Silicon Autotuner (`strata tune --kind splitk`) & Full End-to-End Hybrid Block Arena (`bench/suites/full_block_arena.py`):**
+  - `strata_torch.jagged_bitcos_moe_ste` chains `jagged_bitcos_moe_bwd` + `grouped_mm_grad_w_tc` for end-to-end STE training gradients on `<1.58 bpw` weights.
+  - Full Fwd+Bwd+grads race on RTX 2070 SUPER vs PyTorch 2.6 (`B=8, T=512, D=512, E=16, Top-2, H_ffn=1024`): Block 1 (GQA FlashAttn-2 + BitcosSparse `1.37 bpw` MoE) **`1.72×` faster** (`11.425 ms` vs `19.598 ms`, `11.71×` smaller MoE W); Block 2 (Fused SRAM Gated Recurrence + BitcosSparse MoE) **`33.56×` faster** (`21.215 ms` vs `712.040 ms`, `3.09×` less activation VRAM); combined 2-layer hybrid block **`22.41×` faster** (`32.64 ms` vs `731.64 ms`).
+
 
 
 

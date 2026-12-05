@@ -7,7 +7,7 @@ use strata_cli::compile_source;
 use strata_opt::TuneKernelKind;
 use strata_runtime::autotuner::autotune_gemm;
 use strata_runtime::autotuner_tc::{
-    autotune_jagged_t158_moe, autotune_t158_gemm, autotune_tc_gemm,
+    autotune_jagged_t158_moe, autotune_t158_gemm, autotune_tc_gemm, autotune_tc_splitk_gemm,
 };
 use strata_runtime::{CudaSession, detect_cuda_devices};
 
@@ -164,6 +164,9 @@ pub fn cmd_tune(rest: &[String]) -> ExitCode {
         }
         TuneKernelKind::TensorCoreGemm => {
             autotune_tc_gemm(&session, &cache_path, &kernel_sig, m, k, n, iters, force)
+        }
+        TuneKernelKind::SplitKTcGemm => {
+            autotune_tc_splitk_gemm(&session, &cache_path, &kernel_sig, m, k, n, iters, force)
         }
         TuneKernelKind::T158TwoBit => {
             autotune_t158_gemm(&session, &cache_path, &kernel_sig, m, k, n, iters, force)

@@ -18,6 +18,12 @@ PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` +
 | Suite A | Dense GEMM+SiLU (FP32 128x128) | `2048x2048x2048` | 3.062 | 5.62 | 62.0% (Compute) | 48.00 | N/A | FP32 HPC ref |
 | Suite A | Dense GEMM+SiLU (TC `128x64x32` mma) | `2048x2048x2048` | **0.738** | **23.30** | 64.4% (Compute) | 32.00 | `0.673 ms` (`25.57 TFLOP/s`) | **91.1% of cuBLAS** (was `0.796 ms`) |
 | Suite A | Dense GEMM+SiLU (TC `128x64x32` mma) | `4096x4096x4096` | **5.695** | **24.14** | 66.7% (Compute) | 128.00 | `4.941 ms` (`27.83 TFLOP/s`) | **86.7% of cuBLAS** (was `5.868 ms`) |
+| Suite A | **Dense GEMM `128x128x32` + L2 Swizzle (M29)** | `4096x4096x4096` | **4.508 / 4.789** | **30.49 / 28.70** | **84.2% (Compute)** | 128.00 | `3.595 / 4.137 ms` (FP16 out) | **`+26.3%` vs v5.0 (`86.4%` of cuBLAS+SiLU w/ FP32 out)** |
+| Suite A | **Skinny Split-K=4 TC GEMM (M29)** | `64x4096x1024` | **0.0468** | **11.47** | 31.7% (Compute) | **2.25** | `0.0636 ms` (cuBLAS) | **Strata `1.36×` faster than cuBLAS (`2.13×` vs SK=1)** |
+| Suite A | **Fused Dual-Proj `SwiGLU` TC (M29)** | `512x2048x4096` | **0.831** | **20.66** | 57.1% (Compute) | **8.00** | `0.780 ms` (`24.0 MiB` scratch) | **Zero HBM intermediates (`3.00×` less scratch VRAM)** |
+| Suite F | **Block 1: GQA FlashAttn-2 + 16E Bitcos MoE (M29 Fwd+Bwd)** | `B=8,T=512,D=512,E=16` | **11.425** | — | — | **2.73 W / 196.9 act** | `19.598 ms` (`32 W / 350.5 act`) | **Strata `1.72×` faster Fwd+Bwd, `11.71×` smaller MoE W** |
+| Suite F | **Block 2: Gated Recurrence + 16E Bitcos MoE (M29 Fwd+Bwd)** | `B=8,T=512,D=512,E=16` | **21.215** | — | — | **2.73 W / 217.3 act** | `712.040 ms` (`32 W / 672.0 act`) | **Strata `33.56×` faster Fwd+Bwd, `3.09×` less act VRAM** |
+| Suite F | **Combined 2-Layer Hybrid Block (M29 Fwd+Bwd)** | `B=8,T=512,D=512,E=16` | **32.640** | — | — | **5.47 W** | `731.638 ms` (`64.0 MiB W`) | **Strata `22.41×` faster end-to-end training block!** |
 | Suite B | **Ternary `t1.58 TwoBitFast` TC** | `16x4096x4096` | **0.068** | **7.87** | 21.7% (Compute) | **4.38** | dense `0.150 ms` / int8 `0.425 ms` | **Strata `2.21×` faster than cuBLAS, `6.25×` faster than int8, `7.4×` less VRAM** |
 | Suite B | Dense FP16 TensorCore (Strata ref) | `16x4096x4096` | 0.102 | 5.24 | 74.0% (BW) | 32.38 | — | `1.50×` slower than Strata `t1.58` |
 | Suite B | Ternary `t1.58 TwoBitFast` TC | `64x4096x4096` | 0.133 | 16.14 | 44.6% (Compute) | **5.50** | dense `0.129 ms` / int8 `0.401 ms` | **Matches cuBLAS (`3.02×` faster than int8), `6.1×` less VRAM** |

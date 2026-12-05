@@ -9,6 +9,7 @@ mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;
 mod emit_megakernel;
 mod emit_mma;
+mod emit_mma_splitk;
 mod emit_runtime_moe;
 mod emit_runtime_nd;
 mod emit_runtime_nn;
@@ -37,6 +38,7 @@ pub use emit_fused::emit_fused_plans_ptx;
 pub use emit_gated_recurrence::emit_gated_recurrence_only_ptx;
 pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
 pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_megakernel_ptx};
+pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use emit_sm90::emit_hopper_sm90a_ptx;
 pub use emit_sm100::emit_blackwell_sm100a_ptx;
@@ -458,6 +460,10 @@ mod tests {
             for sym in [
                 "strata_rt_gemm(",
                 "strata_rt_gemm_tc(",
+                "strata_rt_gemm_tc_splitk(",
+                "strata_rt_splitk_reduce_epilogue(",
+                "strata_rt_fused_swiglu_tc(",
+                "strata_rt_gemm_tc_128x128(",
                 "strata_rt_t158(",
                 "strata_rt_t158_twobit(",
                 "strata_rt_jagged_t158_tc(",

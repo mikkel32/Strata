@@ -520,6 +520,98 @@ def gated_recurrence_bwd_ptrs(
     )
 
 
+def gemm_tc_splitk_ptrs(
+    a_half: int,
+    b_half: int,
+    bias_f32: int,
+    res_f32: int,
+    partial_f32: int,
+    out_f32: int,
+    m: int,
+    k: int,
+    n: int,
+    split_k: int = 1,
+    epilogue_mode: int = 0,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_gemm_tc_splitk(
+            a_half,
+            b_half,
+            bias_f32,
+            res_f32,
+            partial_f32,
+            out_f32,
+            m,
+            k,
+            n,
+            split_k,
+            epilogue_mode,
+            stream,
+        ),
+        "strata_py_gemm_tc_splitk",
+    )
+
+
+def fused_swiglu_tc_ptrs(
+    x_half: int,
+    w_gate_half: int,
+    w_up_half: int,
+    out_f32: int,
+    m: int,
+    k: int,
+    h: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_fused_swiglu_tc(
+            x_half, w_gate_half, w_up_half, out_f32, m, k, h, stream
+        ),
+        "strata_py_fused_swiglu_tc",
+    )
+
+
+def gemm_tc_128x128_ptrs(
+    a_half: int,
+    b_half: int,
+    out_f32: int,
+    m: int,
+    k: int,
+    n: int,
+    apply_silu: bool = False,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_gemm_tc_128x128(
+            a_half, b_half, out_f32, m, k, n, 1 if apply_silu else 0, stream
+        ),
+        "strata_py_gemm_tc_128x128",
+    )
+
+
+def grouped_mm_grad_w_tc_ptrs(
+    x_half: int,
+    dy_half: int,
+    offsets_u32: int,
+    dw_f32: int,
+    total_routed: int,
+    d_in: int,
+    d_out: int,
+    num_experts: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_grouped_mm_grad_w_tc(
+            x_half, dy_half, offsets_u32, dw_f32, total_routed, d_in, d_out, num_experts, stream
+        ),
+        "strata_py_grouped_mm_grad_w_tc",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Optional Drop-In PyTorch `torch.library.custom_op` + `@register_fake` + `@register_autograd`
 # ---------------------------------------------------------------------------
@@ -1041,39 +1133,49 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
         compute_dw: bool,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         hdtype = _tc_half_dtype(dy.device)
-        dy_f32 = dy.contiguous().float()
         dy_h = _ensure_tc_half(dy, hdtype)
-        x_f32 = x_routed.contiguous().float()
+        x_h = _ensure_tc_half(x_routed, hdtype)
         off_c = offsets_i32.contiguous()
         nz_c = nz_masks_i32.contiguous()
         to_c = tile_offsets_i32.contiguous()
         sg_c = sign_words_i32.contiguous()
-        total_routed, d_in = int(x_f32.shape[0]), int(x_f32.shape[1])
-        d_out = int(dy_f32.shape[1])
+        total_routed, d_in = int(x_h.shape[0]), int(x_h.shape[1])
+        d_out = int(dy_h.shape[1])
         num_experts = int(off_c.shape[0]) - 1
+        stream = _cur_stream(dy_h)
         dx = torch.empty((total_routed, d_in), dtype=torch.float32, device=dy.device)
-        dw = (
-            torch.empty((num_experts, d_in, d_out), dtype=torch.float32, device=dy.device)
-            if compute_dw
-            else torch.empty((0,), dtype=torch.float32, device=dy.device)
-        )
         jagged_bitcos_moe_bwd_ptrs(
-            x_f32.data_ptr(),
-            dy_f32.data_ptr(),
+            0,
+            0,
             dy_h.data_ptr(),
             off_c.data_ptr(),
             nz_c.data_ptr(),
             to_c.data_ptr(),
             sg_c.data_ptr(),
             dx.data_ptr(),
-            dw.data_ptr() if compute_dw else 0,
+            0,
             total_routed,
             d_in,
             d_out,
             max_expert_tokens,
             num_experts,
-            _cur_stream(dy_f32),
+            stream,
         )
+        if compute_dw:
+            dw = torch.empty((num_experts, d_in, d_out), dtype=torch.float32, device=dy.device)
+            grouped_mm_grad_w_tc_ptrs(
+                x_h.data_ptr(),
+                dy_h.data_ptr(),
+                off_c.data_ptr(),
+                dw.data_ptr(),
+                total_routed,
+                d_in,
+                d_out,
+                num_experts,
+                stream,
+            )
+        else:
+            dw = torch.empty((0,), dtype=torch.float32, device=dy.device)
         return dx.to(x_routed.dtype), dw
 
     @_torch_jagged_bitcos_moe_bwd.register_fake
@@ -1095,7 +1197,8 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
         )
         return torch.empty_like(x_routed), dw
 
-    def _bitcos_setup_ctx(ctx: object, inputs: tuple, _output: torch.Tensor) -> None:
+    def _bitcos_setup_ctx(ctx: object, inputs: tuple, output: torch.Tensor) -> None:
+        _ = output
         x_routed, off, nz, to, sg, _d_out, max_tok = inputs
         ctx.save_for_backward(x_routed, off, nz, to, sg)  # type: ignore[attr-defined]
         ctx.max_tok = max_tok  # type: ignore[attr-defined]
@@ -1122,6 +1225,79 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
     ) -> torch.Tensor:
         return torch.ops.strata.jagged_bitcos_moe(
             x_routed, offsets_i32, nz_masks_i32, tile_offsets_i32, sign_words_i32, d_out, max_expert_tokens
+        )
+
+    @torch.library.custom_op("strata::jagged_bitcos_moe_ste", mutates_args=())
+    def _torch_jagged_bitcos_moe_ste(
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        nz_masks_i32: torch.Tensor,
+        tile_offsets_i32: torch.Tensor,
+        sign_words_i32: torch.Tensor,
+        w_master: torch.Tensor,
+        max_expert_tokens: int,
+    ) -> torch.Tensor:
+        return torch.ops.strata.jagged_bitcos_moe(
+            x_routed,
+            offsets_i32,
+            nz_masks_i32,
+            tile_offsets_i32,
+            sign_words_i32,
+            int(w_master.shape[2]),
+            max_expert_tokens,
+        )
+
+    @_torch_jagged_bitcos_moe_ste.register_fake
+    def _(
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        nz_masks_i32: torch.Tensor,
+        tile_offsets_i32: torch.Tensor,
+        sign_words_i32: torch.Tensor,
+        w_master: torch.Tensor,
+        max_expert_tokens: int,
+    ) -> torch.Tensor:
+        return x_routed.new_empty((x_routed.shape[0], w_master.shape[2]), dtype=torch.float32)
+
+    def _bitcos_ste_setup_ctx(ctx: object, inputs: tuple, output: torch.Tensor) -> None:
+        _ = output
+        x_routed, off, nz, to, sg, w_master, max_tok = inputs
+        ctx.save_for_backward(x_routed, off, nz, to, sg)  # type: ignore[attr-defined]
+        ctx.max_tok = max_tok  # type: ignore[attr-defined]
+        ctx.need_dw = bool(w_master.requires_grad)  # type: ignore[attr-defined]
+        ctx.w_dtype = w_master.dtype  # type: ignore[attr-defined]
+
+    def _bitcos_ste_backward(
+        ctx: object, grad_out: torch.Tensor
+    ) -> tuple[torch.Tensor, None, None, None, None, torch.Tensor | None, None]:
+        x_routed, off, nz, to, sg = ctx.saved_tensors  # type: ignore[attr-defined]
+        dx, dw = torch.ops.strata.jagged_bitcos_moe_bwd(
+            grad_out, x_routed, off, nz, to, sg, ctx.max_tok, ctx.need_dw  # type: ignore[attr-defined]
+        )
+        dw_ret = dw.to(ctx.w_dtype) if ctx.need_dw else None  # type: ignore[attr-defined]
+        return dx, None, None, None, None, dw_ret, None
+
+    _torch_jagged_bitcos_moe_ste.register_autograd(
+        _bitcos_ste_backward, setup_context=_bitcos_ste_setup_ctx
+    )
+
+    def jagged_bitcos_moe_ste(
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        nz_masks_i32: torch.Tensor,
+        tile_offsets_i32: torch.Tensor,
+        sign_words_i32: torch.Tensor,
+        w_master: torch.Tensor,
+        max_expert_tokens: int,
+    ) -> torch.Tensor:
+        return torch.ops.strata.jagged_bitcos_moe_ste(
+            x_routed,
+            offsets_i32,
+            nz_masks_i32,
+            tile_offsets_i32,
+            sign_words_i32,
+            w_master,
+            max_expert_tokens,
         )
 
     # ---- M28: Fused SRAM Chunked Gated Linear Recurrence ----
@@ -1282,5 +1458,54 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
         h0_t = h0 if h0 is not None else torch.empty((0,), dtype=q.dtype, device=q.device)
         y, _hc, h_final = torch.ops.strata.gated_recurrence_fwd(q, k, v, g, h0_t, use_tc)
         return y.to(q.dtype), h_final.to(q.dtype)
+
+    @torch.library.custom_op("strata::fused_swiglu", mutates_args=())
+    def _torch_fused_swiglu(
+        x: torch.Tensor, w_gate: torch.Tensor, w_up: torch.Tensor
+    ) -> torch.Tensor:
+        if not x.is_cuda:
+            raise StrataRuntimeError("strata::fused_swiglu requires CUDA tensors")
+        hdtype = _tc_half_dtype(x.device)
+        xh = _ensure_tc_half(x, hdtype)
+        wgh = _ensure_tc_half(w_gate, hdtype)
+        wuh = _ensure_tc_half(w_up, hdtype)
+        m, k = int(xh.shape[0]), int(xh.shape[1])
+        h = int(wgh.shape[1])
+        out = torch.empty((m, h), dtype=torch.float32, device=xh.device)
+        fused_swiglu_tc_ptrs(
+            xh.data_ptr(), wgh.data_ptr(), wuh.data_ptr(), out.data_ptr(), m, k, h, _cur_stream(xh)
+        )
+        return out.to(x.dtype)
+
+    @_torch_fused_swiglu.register_fake
+    def _(x: torch.Tensor, w_gate: torch.Tensor, w_up: torch.Tensor) -> torch.Tensor:
+        return x.new_empty((x.shape[0], w_gate.shape[1]))
+
+    def _swiglu_setup_ctx(ctx: object, inputs: tuple, output: torch.Tensor) -> None:
+        _ = output
+        x, w_gate, w_up = inputs
+        ctx.save_for_backward(x, w_gate, w_up)  # type: ignore[attr-defined]
+
+    def _swiglu_backward(
+        ctx: object, grad_out: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        x, w_gate, w_up = ctx.saved_tensors  # type: ignore[attr-defined]
+        xf, wgf, wuf, dy = x.float(), w_gate.float(), w_up.float(), grad_out.float()
+        g = xf @ wgf
+        u = xf @ wuf
+        sig = torch.sigmoid(g)
+        silu_g = g * sig
+        dsilu = sig * (1.0 + g * (1.0 - sig))
+        du = dy * silu_g
+        dg = dy * u * dsilu
+        dx = dg @ wgf.t() + du @ wuf.t()
+        dwg = xf.t() @ dg
+        dwu = xf.t() @ du
+        return dx.to(x.dtype), dwg.to(w_gate.dtype), dwu.to(w_up.dtype)
+
+    _torch_fused_swiglu.register_autograd(_swiglu_backward, setup_context=_swiglu_setup_ctx)
+
+    def fused_swiglu(x: torch.Tensor, w_gate: torch.Tensor, w_up: torch.Tensor) -> torch.Tensor:
+        return torch.ops.strata.fused_swiglu(x, w_gate, w_up)
 
     TORCH_OPS_REGISTERED = True

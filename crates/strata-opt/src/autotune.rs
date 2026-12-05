@@ -12,6 +12,7 @@ use std::path::Path;
 pub enum TuneKernelKind {
     Fp32Gemm,
     TensorCoreGemm,
+    SplitKTcGemm,
     T158TwoBit,
     JaggedT158Moe,
 }
@@ -22,6 +23,7 @@ impl TuneKernelKind {
         match s.to_ascii_lowercase().as_str() {
             "fp32" | "f32" | "gemm" => Some(Self::Fp32Gemm),
             "tc" | "mma" | "bf16" | "fp16" | "tensorcore" => Some(Self::TensorCoreGemm),
+            "splitk" | "split_k" | "tc_splitk" => Some(Self::SplitKTcGemm),
             "t158" | "t1.58" | "ternary" => Some(Self::T158TwoBit),
             "jagged_moe" | "moe" | "jagged" => Some(Self::JaggedT158Moe),
             _ => None,
@@ -33,6 +35,7 @@ impl TuneKernelKind {
         match self {
             Self::Fp32Gemm => "f32",
             Self::TensorCoreGemm => "tc_mma",
+            Self::SplitKTcGemm => "tc_splitk_mma",
             Self::T158TwoBit => "t1.58_twobit_tc",
             Self::JaggedT158Moe => "jagged_t1.58_moe_tc",
         }
@@ -170,6 +173,66 @@ pub fn generate_tc_tune_candidates(max_sram_bytes: u64) -> Vec<TuneCandidate> {
             let tc_sram = ((c.tile_m as u64) * (c.tile_k as u64) * 2
                 + (c.tile_k as u64) * (c.tile_n as u64) * 2)
                 * (c.pipe_stages as u64);
+            tc_sram <= max_sram_bytes
+        })
+        .collect()
+}
+
+/// Generate M29 Split-K (`1, 2, 4, 8`) + `128x128x32` high-AI Tensor Core GEMM schedule candidates.
+/// Here `pipe_stages` encodes `split_k` for `64x64x32` candidates (`1, 2, 4, 8`) and `tile_m = 128,
+/// tile_n = 128` selects the 8-warp `128x128x32` high-AI kernel!
+#[must_use]
+pub fn generate_tc_splitk_candidates(max_sram_bytes: u64) -> Vec<TuneCandidate> {
+    let raw = [
+        ("tc_64x64x32_sk1", 64, 64, 32, 16, 16, true, 1, 0),
+        ("tc_64x64x32_sk2", 64, 64, 32, 16, 16, true, 2, 0),
+        ("tc_64x64x32_sk4", 64, 64, 32, 16, 16, true, 4, 0),
+        ("tc_64x64x32_sk8", 64, 64, 32, 16, 16, true, 8, 0),
+        ("tc_128x128x32_w4x2_free", 128, 128, 32, 16, 16, true, 1, 0),
+        (
+            "tc_128x128x32_w4x2_r128",
+            128,
+            128,
+            32,
+            16,
+            16,
+            true,
+            1,
+            128,
+        ),
+        (
+            "tc_64x64x32_sk1_cap32_spill",
+            64,
+            64,
+            32,
+            16,
+            16,
+            true,
+            1,
+            32,
+        ),
+    ];
+    raw.into_iter()
+        .map(
+            |(name, tile_m, tile_n, tile_k, reg_m, reg_n, swizzle_xor, pipe_stages, max_regs)| {
+                TuneCandidate {
+                    name: name.to_owned(),
+                    tile_m,
+                    tile_n,
+                    tile_k,
+                    reg_m,
+                    reg_n,
+                    swizzle_xor,
+                    pipe_stages,
+                    max_regs,
+                }
+            },
+        )
+        .filter(|c| {
+            let stages = if c.tile_m == 128 { 2_u64 } else { 3_u64 };
+            let tc_sram = ((c.tile_m as u64) * (c.tile_k as u64) * 2
+                + (c.tile_k as u64) * (c.tile_n as u64) * 2)
+                * stages;
             tc_sram <= max_sram_bytes
         })
         .collect()

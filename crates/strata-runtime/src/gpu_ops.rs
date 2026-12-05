@@ -1775,6 +1775,213 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// M29 Split-K + 3-Stage Pipelined `64x64x32` Tensor Core GEMM + Fused Register Epilogue.
+    ///
+    /// `epilogue_mode`: `0=raw`, `1=bias+silu`, `2=residual`, `3=bias+silu+residual`.
+    /// When `split_k > 1`, `partial_scratch` must hold `split_k * m * n * 4` bytes and this method
+    /// chains `strata_rt_splitk_reduce_epilogue` deterministically on the active stream.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gemm_tc_splitk_async(
+        &self,
+        a_half: &DeviceBuffer,
+        b_half: &DeviceBuffer,
+        bias_ptr: u64,
+        res_ptr: u64,
+        partial_scratch: Option<&DeviceBuffer>,
+        out_f32: &DeviceBuffer,
+        m: u32,
+        k: u32,
+        n: u32,
+        split_k: u32,
+        epilogue_mode: u32,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || k == 0 || n == 0 {
+            return Ok(());
+        }
+        let sk = split_k.max(1);
+        let dst_ptr = if sk > 1 {
+            partial_scratch
+                .ok_or_else(|| {
+                    RuntimeError::InvalidArgument(
+                        "gemm_tc_splitk requires partial_scratch buffer when split_k > 1"
+                            .to_owned(),
+                    )
+                })?
+                .as_device_ptr()
+        } else {
+            out_f32.as_device_ptr()
+        };
+        let (mut pa, mut pb, mut pbias, mut pres, mut pdst) = (
+            a_half.as_device_ptr(),
+            b_half.as_device_ptr(),
+            bias_ptr,
+            res_ptr,
+            dst_ptr,
+        );
+        let (mut pm, mut pk, mut pn, mut psk, mut pepi) = (m, k, n, sk, epilogue_mode);
+        let mut params: [*mut c_void; 10] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pb as *mut u64).cast(),
+            (&mut pbias as *mut u64).cast(),
+            (&mut pres as *mut u64).cast(),
+            (&mut pdst as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut psk as *mut u32).cast(),
+            (&mut pepi as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_gemm_tc_splitk",
+            (n.div_ceil(64), m.div_ceil(64), sk),
+            (128, 1, 1),
+            &mut params,
+        )?;
+        if sk > 1 {
+            let mut ppart = dst_ptr;
+            let mut pb2 = bias_ptr;
+            let mut pr2 = res_ptr;
+            let mut pout = out_f32.as_device_ptr();
+            let total = m * n;
+            let (mut ptot, mut pn2, mut psk2, mut pepi2) = (total, n, sk, epilogue_mode);
+            let mut rparams: [*mut c_void; 8] = [
+                (&mut ppart as *mut u64).cast(),
+                (&mut pb2 as *mut u64).cast(),
+                (&mut pr2 as *mut u64).cast(),
+                (&mut pout as *mut u64).cast(),
+                (&mut ptot as *mut u32).cast(),
+                (&mut pn2 as *mut u32).cast(),
+                (&mut psk2 as *mut u32).cast(),
+                (&mut pepi2 as *mut u32).cast(),
+            ];
+            self.launch(
+                "strata_rt_splitk_reduce_epilogue",
+                (total.div_ceil(256), 1, 1),
+                (256, 1, 1),
+                &mut rparams,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// M29 Dual-Projection Fused `SwiGLU` Tensor Core GEMM (`silu(X @ W_gate) * (X @ W_up)`, zero HBM intermediates).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fused_swiglu_tc_async(
+        &self,
+        x_half: &DeviceBuffer,
+        w_gate_half: &DeviceBuffer,
+        w_up_half: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        m: u32,
+        k: u32,
+        h: u32,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || k == 0 || h == 0 {
+            return Ok(());
+        }
+        let (mut px, mut pwg, mut pwu, mut po) = (
+            x_half.as_device_ptr(),
+            w_gate_half.as_device_ptr(),
+            w_up_half.as_device_ptr(),
+            out_f32.as_device_ptr(),
+        );
+        let (mut pm, mut pk, mut ph) = (m, k, h);
+        let mut params: [*mut c_void; 7] = [
+            (&mut px as *mut u64).cast(),
+            (&mut pwg as *mut u64).cast(),
+            (&mut pwu as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut ph as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_fused_swiglu_tc",
+            (h.div_ceil(32), m.div_ceil(64), 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M29 High-Arithmetic-Intensity `128x128x32` Tensor Core GEMM (8 warps, `32 KiB` XOR SRAM).
+    #[allow(clippy::too_many_arguments)]
+    pub fn gemm_tc_128x128_async(
+        &self,
+        a_half: &DeviceBuffer,
+        b_half: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        m: u32,
+        k: u32,
+        n: u32,
+        apply_silu: bool,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || k == 0 || n == 0 {
+            return Ok(());
+        }
+        let (mut pa, mut pb, mut po) = (
+            a_half.as_device_ptr(),
+            b_half.as_device_ptr(),
+            out_f32.as_device_ptr(),
+        );
+        let (mut pm, mut pk, mut pn, mut psilu) = (m, k, n, u32::from(apply_silu));
+        let mut params: [*mut c_void; 7] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pb as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut psilu as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_gemm_tc_128x128",
+            (n.div_ceil(128), m.div_ceil(128), 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M29 Tensor Core `mma.sync` Grouped MoE Weight Gradient (`dW[e] = X_e^T @ dY_e`).
+    ///
+    /// Replaces scalar FP32 `grouped_mm_grad_w` with coalesced 128-bit XOR-swizzled Tensor Core
+    /// `ldmatrix.x4.trans + mma.sync` (~25x faster MoE backward!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn grouped_mm_grad_w_tc_async(
+        &self,
+        x_half: &DeviceBuffer,
+        dy_half: &DeviceBuffer,
+        offsets_u32: &DeviceBuffer,
+        dw_f32: &DeviceBuffer,
+        d_in: u32,
+        d_out: u32,
+        num_experts: u32,
+    ) -> Result<(), RuntimeError> {
+        if d_in == 0 || d_out == 0 || num_experts == 0 {
+            return Ok(());
+        }
+        let (mut px, mut pdy, mut poff, mut pdw) = (
+            x_half.as_device_ptr(),
+            dy_half.as_device_ptr(),
+            offsets_u32.as_device_ptr(),
+            dw_f32.as_device_ptr(),
+        );
+        let (mut pdi, mut pdo) = (d_in, d_out);
+        let mut params: [*mut c_void; 6] = [
+            (&mut px as *mut u64).cast(),
+            (&mut pdy as *mut u64).cast(),
+            (&mut poff as *mut u64).cast(),
+            (&mut pdw as *mut u64).cast(),
+            (&mut pdi as *mut u32).cast(),
+            (&mut pdo as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_grouped_mm_grad_w_tc",
+            (d_out.div_ceil(64), d_in.div_ceil(64), num_experts),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn gemm_ext_ptrs(
         &self,

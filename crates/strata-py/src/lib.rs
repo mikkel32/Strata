@@ -975,6 +975,125 @@ pub unsafe extern "C" fn strata_py_gated_recurrence_bwd(
     })
 }
 
+/// Execute M29 Split-K + Pipelined Tensor Core GEMM + Fused Register Epilogue zero-copy on `stream`.
+///
+/// # Safety
+/// All required GPU pointers must be valid for their declared shapes (`bias_f32`, `res_f32`, and
+/// `partial_f32` may be 0 when unused).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_gemm_tc_splitk(
+    a_half: u64,
+    b_half: u64,
+    bias_f32: u64,
+    res_f32: u64,
+    partial_f32: u64,
+    out_f32: u64,
+    m: u32,
+    k: u32,
+    n: u32,
+    split_k: u32,
+    epilogue_mode: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let ba = unsafe { s.borrow_device_ptr(a_half, (m as usize) * (k as usize) * 2) };
+        let bb = unsafe { s.borrow_device_ptr(b_half, (k as usize) * (n as usize) * 2) };
+        let bo = unsafe { s.borrow_device_ptr(out_f32, (m as usize) * (n as usize) * 4) };
+        let bp = if split_k > 1 && partial_f32 != 0 {
+            Some(unsafe {
+                s.borrow_device_ptr(
+                    partial_f32,
+                    (split_k as usize) * (m as usize) * (n as usize) * 4,
+                )
+            })
+        } else {
+            None
+        };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.gemm_tc_splitk_async(
+            &ba,
+            &bb,
+            bias_f32,
+            res_f32,
+            bp.as_ref(),
+            &bo,
+            m,
+            k,
+            n,
+            split_k,
+            epilogue_mode,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute M29 Dual-Projection Fused `SwiGLU` TC GEMM (`silu(X@W_gate)*(X@W_up)`) zero-copy on `stream`.
+///
+/// # Safety
+/// All GPU pointers must be valid for `[M, K]`, `[K, H]`, `[K, H]` half and `[M, H]` f32.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_fused_swiglu_tc(
+    x_half: u64,
+    w_gate_half: u64,
+    w_up_half: u64,
+    out_f32: u64,
+    m: u32,
+    k: u32,
+    h: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x_half, (m as usize) * (k as usize) * 2) };
+        let bwg = unsafe { s.borrow_device_ptr(w_gate_half, (k as usize) * (h as usize) * 2) };
+        let bwu = unsafe { s.borrow_device_ptr(w_up_half, (k as usize) * (h as usize) * 2) };
+        let bo = unsafe { s.borrow_device_ptr(out_f32, (m as usize) * (h as usize) * 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .fused_swiglu_tc_async(&bx, &bwg, &bwu, &bo, m, k, h);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute M29 High-AI `128x128x32` Tensor Core GEMM (with optional fused SiLU) zero-copy on `stream`.
+///
+/// # Safety
+/// All GPU pointers must be valid for `[M, K]`, `[K, N]` half and `[M, N]` f32.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_gemm_tc_128x128(
+    a_half: u64,
+    b_half: u64,
+    out_f32: u64,
+    m: u32,
+    k: u32,
+    n: u32,
+    apply_silu: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let ba = unsafe { s.borrow_device_ptr(a_half, (m as usize) * (k as usize) * 2) };
+        let bb = unsafe { s.borrow_device_ptr(b_half, (k as usize) * (n as usize) * 2) };
+        let bo = unsafe { s.borrow_device_ptr(out_f32, (m as usize) * (n as usize) * 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .gemm_tc_128x128_async(&ba, &bb, &bo, m, k, n, apply_silu != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
 /// Compile arbitrary Strata `.str` source code (parse -> typecheck -> lower -> verify -> M18
 /// arbitrary-DAG PTX fusion -> JIT-load) and write an opaque module handle to `out_handle`.
 ///
@@ -1096,5 +1215,46 @@ pub extern "C" fn strata_py_free_module(handle: u64) -> i32 {
             .remove(&handle)
             .ok_or_else(|| format!("unknown module handle {handle}"))?;
         Ok(())
+    })
+}
+
+/// Execute M29 Tensor Core `mma.sync` Grouped MoE Weight Gradient `dW[e] = X_e^T @ dY_e` zero-copy.
+///
+/// # Safety
+/// `x_half` (`[T_total, D_in]` f16/bf16), `dy_half` (`[T_total, D_out]` f16/bf16), `offsets_u32`
+/// (`[E+1]` u32), and `dw_f32` (`[E, D_in, D_out]` f32) must be valid GPU pointers on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_grouped_mm_grad_w_tc(
+    x_half: u64,
+    dy_half: u64,
+    offsets_u32: u64,
+    dw_f32: u64,
+    total_routed: u32,
+    d_in: u32,
+    d_out: u32,
+    num_experts: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx =
+            unsafe { s.borrow_device_ptr(x_half, (total_routed as usize) * (d_in as usize) * 2) };
+        let bdy =
+            unsafe { s.borrow_device_ptr(dy_half, (total_routed as usize) * (d_out as usize) * 2) };
+        let boff = unsafe { s.borrow_device_ptr(offsets_u32, (num_experts as usize + 1) * 4) };
+        let bdw = unsafe {
+            s.borrow_device_ptr(
+                dw_f32,
+                (num_experts as usize) * (d_in as usize) * (d_out as usize) * 4,
+            )
+        };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res =
+            st.kernels
+                .grouped_mm_grad_w_tc_async(&bx, &bdy, &boff, &bdw, d_in, d_out, num_experts);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
     })
 }
