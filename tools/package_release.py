@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Milestone 26 — Strata 5.0 Release Packaging Tool (`tools/package_release.py`).
+
+Stages release binaries (`strata`, `strata-lsp`, `strata_py.dll`/`.so`), builds an installable
+PEP 427 Python wheel (`dist/strata_torch-0.5.0-*.whl`) with verified SHA-256 `RECORD` digests
+and bundled native library, and packages the VS Code extension (`dist/strata-lang-0.5.0.vsix`)
+as a valid Open Packaging Conventions (OPC) archive.
+
+Usage:
+  python tools/package_release.py           # Build release artifacts + package dist/
+  python tools/package_release.py --no-build # Package already-built target/release artifacts
+  python tools/package_release.py --check    # Verify existing dist/ artifacts (or build if absent)
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import pathlib
+import platform
+import shutil
+import subprocess
+import sys
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DIST = ROOT / "dist"
+VERSION = "0.5.0"
+
+
+def platform_tag() -> str:
+    if sys.platform == "win32":
+        return "win_amd64"
+    if sys.platform == "darwin":
+        arch = platform.machine().lower()
+        return f"macosx_11_0_{arch}"
+    arch = platform.machine().lower()
+    return f"manylinux_2_17_{arch}"
+
+
+def binary_names() -> tuple[str, str, str]:
+    if sys.platform == "win32":
+        return ("strata.exe", "strata-lsp.exe", "strata_py.dll")
+    if sys.platform == "darwin":
+        return ("strata", "strata-lsp", "libstrata_py.dylib")
+    return ("strata", "strata-lsp", "libstrata_py.so")
+
+
+def sha256_b64_nopad(data: bytes) -> str:
+    digest = hashlib.sha256(data).digest()
+    return "sha256=" + base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def build_release_binaries() -> None:
+    print("==> Building release binaries (strata-cli, strata-lsp, strata-py)...", flush=True)
+    cmd = ["cargo", "build", "--release", "-p", "strata-cli", "-p", "strata-lsp", "-p", "strata-py"]
+    proc = subprocess.run(cmd, cwd=ROOT)
+    if proc.returncode != 0:
+        raise RuntimeError(f"cargo build --release failed (exit code {proc.returncode})")
+
+
+def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Path:
+    tag = platform_tag()
+    whl_path = DIST / f"strata_torch-{VERSION}-py3-none-{tag}.whl"
+    dist_info = f"strata_torch-{VERSION}.dist-info"
+
+    pkg_dir = ROOT / "python" / "strata_torch"
+    py_sources = ["__init__.py", "_ffi.py", "ops.py", "test_strata_torch.py"]
+
+    metadata = (
+        f"Metadata-Version: 2.1\n"
+        f"Name: strata-torch\n"
+        f"Version: {VERSION}\n"
+        f"Summary: Zero-copy PyTorch custom_op bridge for the Strata pure-Rust GPU compiler\n"
+        f"License: MIT\n"
+        f"Requires-Python: >=3.9\n"
+        f"\n"
+        f"Drop-in zero-copy CUDA kernels from Strata (`t1.58` ternary Tensor Core linear,\n"
+        f"Jagged CSR Top-2 MoE, FlashAttention-2, and JIT-compiled `.str` graphs).\n"
+    ).encode("utf-8")
+
+    wheel_meta = (
+        f"Wheel-Version: 1.0\n"
+        f"Generator: strata-package-release ({VERSION})\n"
+        f"Root-Is-Purelib: false\n"
+        f"Tag: py3-none-{tag}\n"
+    ).encode("utf-8")
+
+    records: list[str] = []
+    with zipfile.ZipFile(whl_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fname in py_sources:
+            src = pkg_dir / fname
+            data = src.read_bytes()
+            arc = f"strata_torch/{fname}"
+            zf.writestr(arc, data)
+            records.append(f"{arc},{sha256_b64_nopad(data)},{len(data)}")
+
+        lib_data = py_lib_src.read_bytes()
+        lib_arc = f"strata_torch/{py_lib_name}"
+        zf.writestr(lib_arc, lib_data)
+        records.append(f"{lib_arc},{sha256_b64_nopad(lib_data)},{len(lib_data)}")
+
+        meta_arc = f"{dist_info}/METADATA"
+        zf.writestr(meta_arc, metadata)
+        records.append(f"{meta_arc},{sha256_b64_nopad(metadata)},{len(metadata)}")
+
+        whl_arc = f"{dist_info}/WHEEL"
+        zf.writestr(whl_arc, wheel_meta)
+        records.append(f"{whl_arc},{sha256_b64_nopad(wheel_meta)},{len(wheel_meta)}")
+
+        rec_arc = f"{dist_info}/RECORD"
+        records.append(f"{rec_arc},,")
+        zf.writestr(rec_arc, ("\n".join(records) + "\n").encode("utf-8"))
+
+    return whl_path
+
+
+def build_vscode_vsix() -> pathlib.Path:
+    vsix_path = DIST / f"strata-lang-{VERSION}.vsix"
+    ext_root = ROOT / "editors" / "vscode-strata"
+    pkg_json = json.loads((ext_root / "package.json").read_text(encoding="utf-8"))
+    publisher = pkg_json.get("publisher", "strata-lang")
+    name = pkg_json.get("name", "strata-lang")
+    display = pkg_json.get("displayName", "Strata Language Support")
+    desc = pkg_json.get("description", "Strata GPU language support")
+    engine = pkg_json.get("engines", {}).get("vscode", "^1.85.0")
+
+    content_types = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
+        '  <Default Extension=".json" ContentType="application/json"/>\n'
+        '  <Default Extension=".ts" ContentType="text/plain"/>\n'
+        '  <Default Extension=".md" ContentType="text/markdown"/>\n'
+        '  <Default Extension=".vsixmanifest" ContentType="text/xml"/>\n'
+        '</Types>\n'
+    ).encode("utf-8")
+
+    vsix_manifest = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">\n'
+        '  <Metadata>\n'
+        f'    <Identity Language="en-US" Id="{name}" Version="{VERSION}" Publisher="{publisher}"/>\n'
+        f'    <DisplayName>{display}</DisplayName>\n'
+        f'    <Description xml:space="preserve">{desc}</Description>\n'
+        '  </Metadata>\n'
+        '  <Installation>\n'
+        f'    <InstallationTarget Id="Microsoft.VisualStudio.Code" Version="{engine}"/>\n'
+        '  </Installation>\n'
+        '  <Dependencies/>\n'
+        '  <Assets>\n'
+        '    <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>\n'
+        '  </Assets>\n'
+        '</PackageManifest>\n'
+    ).encode("utf-8")
+
+    ext_files = [
+        "package.json",
+        "language-configuration.json",
+        "tsconfig.json",
+        "syntaxes/strata.tmLanguage.json",
+        "src/extension.ts",
+    ]
+    with zipfile.ZipFile(vsix_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("extension.vsixmanifest", vsix_manifest)
+        for rel in ext_files:
+            zf.writestr(f"extension/{rel}", (ext_root / rel).read_bytes())
+
+    return vsix_path
+
+
+def verify_dist() -> bool:
+    cli_name, lsp_name, py_lib_name = binary_names()
+    tag = platform_tag()
+    whl_path = DIST / f"strata_torch-{VERSION}-py3-none-{tag}.whl"
+    vsix_path = DIST / f"strata-lang-{VERSION}.vsix"
+
+    for p in [DIST / cli_name, DIST / lsp_name, DIST / py_lib_name, whl_path, vsix_path]:
+        if not p.is_file() or p.stat().st_size == 0:
+            print(f"FAIL: missing or empty release artifact {p}", flush=True)
+            return False
+
+    # Verify every SHA-256 entry in the wheel's RECORD
+    with zipfile.ZipFile(whl_path, "r") as zf:
+        names = set(zf.namelist())
+        rec_name = f"strata_torch-{VERSION}.dist-info/RECORD"
+        if rec_name not in names:
+            print(f"FAIL: wheel missing {rec_name}", flush=True)
+            return False
+        for line in zf.read(rec_name).decode("utf-8").splitlines():
+            if not line.strip():
+                continue
+            arc, digest, size_str = line.split(",")
+            if arc == rec_name:
+                continue
+            blob = zf.read(arc)
+            if sha256_b64_nopad(blob) != digest or str(len(blob)) != size_str:
+                print(f"FAIL: wheel RECORD checksum mismatch for {arc}", flush=True)
+                return False
+
+    # Verify VSIX OPC entries
+    with zipfile.ZipFile(vsix_path, "r") as zf:
+        names = set(zf.namelist())
+        for req in (
+            "[Content_Types].xml",
+            "extension.vsixmanifest",
+            "extension/package.json",
+            "extension/syntaxes/strata.tmLanguage.json",
+            "extension/src/extension.ts",
+        ):
+            if req not in names:
+                print(f"FAIL: VSIX missing {req}", flush=True)
+                return False
+
+    print("OK: Verified all Strata 5.0 release artifacts in dist/:", flush=True)
+    for p in sorted(DIST.iterdir()):
+        print(f"    {p.name:<48} {p.stat().st_size / 1024.0:8.1f} KiB", flush=True)
+    return True
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Package & verify Strata 5.0 release artifacts")
+    ap.add_argument("--no-build", action="store_true", help="Skip cargo build --release")
+    ap.add_argument("--check", action="store_true", help="Only verify existing dist/ artifacts")
+    args = ap.parse_args()
+
+    if args.check:
+        return 0 if verify_dist() else 1
+
+    if not args.no_build:
+        build_release_binaries()
+
+    DIST.mkdir(parents=True, exist_ok=True)
+    rel_dir = ROOT / "target" / "release"
+    cli_name, lsp_name, py_lib_name = binary_names()
+    for bname in (cli_name, lsp_name, py_lib_name):
+        src = rel_dir / bname
+        if not src.is_file():
+            raise FileNotFoundError(f"Missing release binary: {src}")
+        shutil.copy2(src, DIST / bname)
+
+    build_python_wheel(rel_dir / py_lib_name, py_lib_name)
+    build_vscode_vsix()
+    return 0 if verify_dist() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

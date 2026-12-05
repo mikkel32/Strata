@@ -249,23 +249,70 @@ def test_optional_pytorch_custom_ops() -> None:
         print("  [M19 PyTorch] torch not installed locally; ctypes GPU zero-copy verified.", flush=True)
         return
     import torch  # type: ignore[import-not-found]
+    import torch.nn.functional as F  # type: ignore[import-not-found]
 
     if not torch.cuda.is_available():
         print("  [M19 PyTorch] CUDA unavailable in torch; skipping torch CUDA check.", flush=True)
         return
+    torch.manual_seed(2026)
+
+    # 1. Exact STE t1.58 linear autograd parity vs PyTorch reference!
     x = torch.randn(32, 64, device="cuda", requires_grad=True)
     w = torch.randn(64, 64, device="cuda", requires_grad=True)
     y = torch.ops.strata.t158_linear(x, w)
-    y.sum().backward()
+    g_out = torch.randn_like(y)
+    y.backward(g_out)
     assert x.grad is not None and w.grad is not None
+    w_q = torch.where(w.detach() >= 0.5, 1.0, torch.where(w.detach() <= -0.5, -1.0, 0.0))
+    ref_dx = g_out @ w_q.t()
+    ref_dw = x.detach().t() @ g_out
+    dx_err = float((x.grad - ref_dx).abs().max().item())
+    dw_err = float((w.grad - ref_dw).abs().max().item())
+    assert dx_err <= 1e-4 and dw_err <= 1e-4, f"PyTorch t158_linear grad mismatch: dx={dx_err}, dw={dw_err}"
 
-    q = torch.randn(1, 32, 2, 32, device="cuda", requires_grad=True)
-    k = torch.randn(1, 32, 2, 32, device="cuda", requires_grad=True)
-    v = torch.randn(1, 32, 2, 32, device="cuda", requires_grad=True)
-    o = torch.ops.strata.flash_attention(q, k, v, 1.0 / math.sqrt(32))
-    o.sum().backward()
+    # 2. Exact PyTorch F.scaled_dot_product_attention (causal) autograd parity!
+    q = (torch.randn(2, 16, 2, 16, device="cuda") * 0.3).detach().requires_grad_(True)
+    k = (torch.randn(2, 16, 2, 16, device="cuda") * 0.3).detach().requires_grad_(True)
+    v = (torch.randn(2, 16, 2, 16, device="cuda") * 0.3).detach().requires_grad_(True)
+    scale = 1.0 / math.sqrt(16)
+    o = torch.ops.strata.flash_attention(q, k, v, scale)
+    go = torch.randn_like(o)
+    o.backward(go)
     assert q.grad is not None and k.grad is not None and v.grad is not None
-    print("  [M19 PyTorch torch.library.custom_op + autograd] PASSED live on CUDA!", flush=True)
+
+    q_ref = q.detach().transpose(1, 2).contiguous().requires_grad_(True)
+    k_ref = k.detach().transpose(1, 2).contiguous().requires_grad_(True)
+    v_ref = v.detach().transpose(1, 2).contiguous().requires_grad_(True)
+    o_ref = F.scaled_dot_product_attention(q_ref, k_ref, v_ref, is_causal=True, scale=scale).transpose(1, 2)
+    o_ref.backward(go)
+    fa_o_err = float((o.detach() - o_ref.detach()).abs().max().item())
+    fa_dq_err = float((q.grad - q_ref.grad.transpose(1, 2)).abs().max().item())
+    fa_dk_err = float((k.grad - k_ref.grad.transpose(1, 2)).abs().max().item())
+    fa_dv_err = float((v.grad - v_ref.grad.transpose(1, 2)).abs().max().item())
+    assert max(fa_o_err, fa_dq_err, fa_dk_err, fa_dv_err) <= 1e-4, (
+        f"PyTorch SDPA parity failed: o={fa_o_err}, dq={fa_dq_err}, dk={fa_dk_err}, dv={fa_dv_err}"
+    )
+
+    # 3. Real `torch.autograd.gradcheck` finite-difference Jacobian proof on `strata::flash_attention`!
+    qg = (torch.randn(1, 6, 1, 8, device="cuda", dtype=torch.float32) * 0.4).detach().requires_grad_(True)
+    kg = (torch.randn(1, 6, 1, 8, device="cuda", dtype=torch.float32) * 0.4).detach().requires_grad_(True)
+    vg = (torch.randn(1, 6, 1, 8, device="cuda", dtype=torch.float32) * 0.4).detach().requires_grad_(True)
+    gc_ok = torch.autograd.gradcheck(
+        lambda a, b, c: torch.ops.strata.flash_attention(a, b, c, 1.0 / math.sqrt(8)),
+        (qg, kg, vg),
+        eps=1e-3,
+        atol=2e-2,
+        rtol=1e-2,
+        nondet_tol=1e-4,
+        check_undefined_grad=False,
+    )
+    assert gc_ok, "torch.autograd.gradcheck failed for strata::flash_attention"
+
+    print(
+        f"  [M19/M26 PyTorch torch.library.custom_op + gradcheck] PASSED live on CUDA! "
+        f"(t158 dx={dx_err:.2e} dw={dw_err:.2e} | SDPA o={fa_o_err:.2e} dq={fa_dq_err:.2e} dk={fa_dk_err:.2e} dv={fa_dv_err:.2e} | gradcheck=OK)",
+        flush=True,
+    )
 
 
 def main() -> int:

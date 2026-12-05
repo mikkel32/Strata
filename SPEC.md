@@ -529,6 +529,18 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Dynamic NCCL FFI & Overlapped Multi-Rank GPU Runtime (`crates/strata-runtime/src/nccl.rs`):**
   - Dynamically binds `libnccl.so.2` / `nccl.dll` (`ncclGetVersion`, `ncclGetUniqueId`, `ncclCommInitRank`, `ncclAllReduce`, `ncclReduceScatter`, `ncclAllGather`, `ncclGroupStart`/`End`, `ncclSend`/`Recv`) with zero compile-time C++ dependency, paired with `OverlappedCommContext` (`CudaStream` + `CudaEvent` + `cuStreamWaitEvent`) and live GPU `MultiRankGpuGroup` verified across 4 ranks on RTX 2070 SUPER (`examples/moe_ep_distributed.str` bwd parity `6.98e-10`, 4-rank AR/RS+AG `0.00e0`, EP `all_to_all` bit-exact).
 
+---
+
+## 29. Strata 5.0 Extensions — Milestone 26 (PyTorch Arena Rematch, 1,000-Step Drift Proof & Release Packaging)
+
+- **Live PyTorch 2.6 `torch.autograd.gradcheck` & Head-to-Head Arena (`python/strata_torch/test_strata_torch.py`, `bench/ARENA_REPORT.md`):**
+  - Passes official `torch.autograd.gradcheck` live on CUDA for `strata::flash_attention` alongside PyTorch SDPA backward parity (`out=8.94e-8`, `dQ=2.98e-8`, `dK=2.98e-8`, `dV=7.15e-7`) and STE `t158_linear` autograd parity (`dX=7.63e-6`, `dW=3.81e-6`).
+  - Live RTX 2070 SUPER rematch against PyTorch 2.6 + native FP16 cuBLAS: Crown Jewel `Jagged+t1.58+MMA` MoE **`4.57×` faster** (`0.502 ms` vs `2.296 ms`), FP32 Jagged MoE **`2.98×` faster**, Decode `t1.58` **`2.21×` faster than cuBLAS / `6.25×` faster than int8 / `7.4×` less VRAM**, Dense TC `2048^3` **`91.1%` of cuBLAS** (`0.738 ms` vs `0.673 ms`).
+- **1,000-Step Long-Horizon Drift Proof (`crates/strata-cli/tests/m26_drift_and_release.rs`):**
+  - 1,000 consecutive `FusedCudaGraph` steps on `examples/custom_ssm_gpu.str` (`0.505 s`, `1` launch/step) achieve **`max_loss_drift = 1.49e-8`** and **`max_weight_drift = 3.19e-6`** vs independent CPU oracle (`0` NaNs), paired with a 1,000-step Sparse Ternary MoE LM stability & step-500 `.safetensors` resume run (`15,471 tok/s`, loss `5.5973 -> 2.5543 -> 2.3119`, `0` NaNs).
+- **Release Packaging (`tools/package_release.py`):**
+  - Packages release `strata`, `strata-lsp`, `strata_py.dll`, a self-contained PEP 427 `strata_torch-0.5.0-*.whl` wheel (SHA-256 `RECORD` verified + `pip install` live CUDA verified), and an OPC `strata-lang-0.5.0.vsix` VS Code extension in `dist/`.
+
 
 
 

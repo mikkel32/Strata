@@ -31,7 +31,12 @@ def _candidate_lib_paths() -> list[pathlib.Path]:
     if env_override:
         cands.append(pathlib.Path(env_override))
 
-    repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    # Check bundled wheel directory first, then local Cargo release/debug builds.
+    pkg_dir = pathlib.Path(__file__).resolve().parent
+    for name in names:
+        cands.append(pkg_dir / name)
+
+    repo_root = pkg_dir.parent.parent
     for profile in ("release", "debug"):
         for name in names:
             cands.append(repo_root / "target" / profile / name)

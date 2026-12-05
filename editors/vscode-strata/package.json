@@ -2,7 +2,7 @@
   "name": "strata-lang",
   "displayName": "Strata Language Support",
   "description": "Syntax highlighting, diagnostics, hover roofline info, and go-to-definition for Strata (.str) via strata-lsp.",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "publisher": "strata-lang",
   "license": "MIT",
   "engines": {
