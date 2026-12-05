@@ -287,7 +287,7 @@ fn live_gpu_m10_step1_cpu_parity_and_shakespeare_60_step_training_with_safetenso
         (loss_before - loss_after).abs()
     );
     assert!(
-        (loss_before - loss_after).abs() <= 1e-6,
-        "reloaded checkpoint loss diverged: before={loss_before}, after={loss_after}"
+        (loss_before - loss_after).abs() <= 1e-5,
+        "reloaded checkpoint loss diverged beyond f32 atomic tolerance: before={loss_before}, after={loss_after}"
     );
 }

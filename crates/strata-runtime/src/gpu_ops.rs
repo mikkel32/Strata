@@ -301,6 +301,50 @@ impl<'a> GpuKernelLib<'a> {
         Ok(timing.elapsed_us)
     }
 
+    /// M16 Single-token (`M=1`) persistent KV-cache append + online-softmax attention decode.
+    #[allow(clippy::too_many_arguments)]
+    pub fn kv_attn_decode(
+        &self,
+        q: &DeviceBuffer,
+        k_cur: &DeviceBuffer,
+        v_cur: &DeviceBuffer,
+        k_cache: &DeviceBuffer,
+        v_cache: &DeviceBuffer,
+        out: &DeviceBuffer,
+        pos: u32,
+        heads: u32,
+        hdim: u32,
+        scale: f32,
+    ) -> Result<(), RuntimeError> {
+        let (mut pq, mut pkc, mut pvc, mut pk, mut pv, mut po) = (
+            q.as_device_ptr(),
+            k_cur.as_device_ptr(),
+            v_cur.as_device_ptr(),
+            k_cache.as_device_ptr(),
+            v_cache.as_device_ptr(),
+            out.as_device_ptr(),
+        );
+        let (mut ppos, mut ph, mut phd, mut psc) = (pos, heads, hdim, scale);
+        let mut params: [*mut c_void; 10] = [
+            (&mut pq as *mut u64).cast(),
+            (&mut pkc as *mut u64).cast(),
+            (&mut pvc as *mut u64).cast(),
+            (&mut pk as *mut u64).cast(),
+            (&mut pv as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut ppos as *mut u32).cast(),
+            (&mut ph as *mut u32).cast(),
+            (&mut phd as *mut u32).cast(),
+            (&mut psc as *mut f32).cast(),
+        ];
+        self.launch(
+            "strata_rt_kv_attn_decode",
+            (heads, 1, 1),
+            (32, 1, 1),
+            &mut params,
+        )
+    }
+
     pub fn transpose_f32(
         &self,
         src: &DeviceBuffer,

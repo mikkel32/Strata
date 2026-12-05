@@ -8,6 +8,7 @@ mod ffi;
 pub mod gpu_ops;
 mod gpu_ops_nd;
 pub mod safetensors;
+pub mod sampler;
 pub mod trainer;
 mod trainer_cpu;
 

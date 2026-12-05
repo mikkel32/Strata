@@ -419,6 +419,16 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Compiles any arbitrary `.str` loss function via `strata_autodiff::differentiate` (supporting `vram_cap` rematerialization) into verified `@<fn>_grad`, keeps trainable weights & AdamW `(m, v)` states persistently in GPU VRAM, updates weights in-place via `strata_rt_adamw_step`, and supports bit-exact `.safetensors` checkpointing.
   - Demonstrated on `examples/custom_ssm_gpu.str` (Recurrent Gated Linear SSM + `t1.58` STE fabric with zero hardcoded Rust model code).
 
+---
+
+## 21. Strata 3.0 Extensions — Milestone 16 (`strata sample` Streaming GPU KV-Cache & `t1.58` Decode)
+
+- **Single-Token KV-Cache Append + Online-Softmax Decode (`strata_rt_kv_attn_decode` in `emit_flash_attn.rs`):**
+  - 1 warp per attention head (`grid=(heads,1,1)`, `block=(32,1,1)`), appends `K_cur`/`V_cur` directly into persistent GPU `k_cache[pos]`/`v_cache[pos]` and computes single-pass online-softmax attention over `0..=pos` with `0 O(T^2)` HBM and `0` spills across `sm_75`/`sm_80`/`sm_90`.
+- **Persistent GPU Sampler (`GpuKvCacheSampler` & `strata sample` CLI):**
+  - Loads any trained `.safetensors` Sparse Ternary MoE LM checkpoint into VRAM, pre-packs all expert weights once into `TwoBitFast` 2-bit storage on GPU, pre-allocates persistent per-layer KV-caches and reusable single-token scratch buffers (`0` `cuMemAlloc` calls per decode token), and streams tokens live with greedy (`--temperature 0`) or top-K temperature sampling (`strata sample <ckpt.safetensors> --prompt ... --tokens N --temperature T --top-k K --device auto|cuda|cpu`).
+  - Verified against independent CPU oracle (`sample_cpu_reference`) for 100% token-for-token identical greedy decode.
+
 
 
 

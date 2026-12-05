@@ -409,6 +409,7 @@ mod tests {
                 "strata_rt_jagged_t158_tc(",
                 "strata_rt_flash_attn_fwd(",
                 "strata_rt_flash_attn_bwd(",
+                "strata_rt_kv_attn_decode(",
                 "strata_rt_batched_gemm_f32(",
                 "strata_rt_reduce_nd(",
                 "strata_rt_transpose_nd(",

@@ -18,6 +18,8 @@ pub(crate) fn emit_flash_attn_kernels(out: &mut String) {
     emit_flash_attn_fwd(out);
     out.push('\n');
     emit_flash_attn_bwd(out);
+    out.push('\n');
+    emit_kv_attn_decode(out);
 }
 
 fn emit_warp_sum_f32(val: &str, tmp: &str, out: &mut String) {
@@ -522,6 +524,165 @@ fn emit_flash_attn_bwd(out: &mut String) {
     let _ = writeln!(out, "    add.u32 %r17, %r17, 32;");
     let _ = writeln!(out, "    bra L_FAB_ST;");
     let _ = writeln!(out, "L_FAB_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
+/// M16 Single-Token (`M=1`) Persistent KV-Cache Append + Online-Softmax Attention Decode Kernel.
+///
+/// Grid: `(heads, 1, 1)`, Block: `(32, 1, 1)` (1 warp per head, `0 O(T^2)` HBM, `hdim <= 64`).
+/// Appends `k_cur` / `v_cur` into `k_cache[pos]` / `v_cache[pos]` and runs single-pass online
+/// softmax attention across `0..=pos` directly in registers & 256-byte SRAM!
+fn emit_kv_attn_decode(out: &mut String) {
+    let neg_inf = ptx_f32_hex(-1e30_f32);
+    let zero_hex = ptx_f32_hex(0.0);
+    let log2e = ptx_f32_hex(std::f32::consts::LOG2_E);
+
+    let _ = writeln!(
+        out,
+        "// Strata M16 Single-Token Persistent KV-Cache Append + Online-Softmax Decode (1 warp/head)"
+    );
+    let _ = writeln!(out, ".visible .entry strata_rt_kv_attn_decode(");
+    let _ = writeln!(out, "    .param .u64 p_q,");
+    let _ = writeln!(out, "    .param .u64 p_k_cur,");
+    let _ = writeln!(out, "    .param .u64 p_v_cur,");
+    let _ = writeln!(out, "    .param .u64 p_k_cache,");
+    let _ = writeln!(out, "    .param .u64 p_v_cache,");
+    let _ = writeln!(out, "    .param .u64 p_out,");
+    let _ = writeln!(out, "    .param .u32 p_pos,");
+    let _ = writeln!(out, "    .param .u32 p_heads,");
+    let _ = writeln!(out, "    .param .u32 p_hdim,");
+    let _ = writeln!(out, "    .param .f32 p_scale");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<4>;");
+    let _ = writeln!(out, "    .reg .u32 %r<14>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<16>;");
+    let _ = writeln!(out, "    .reg .f32 %f<16>;");
+    let _ = writeln!(out, "    .shared .align 16 .f32 sm_q[64];");
+    let _ = writeln!(out, "    .shared .align 16 .f32 sm_o[64];");
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_q];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_k_cur];");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_v_cur];");
+    let _ = writeln!(out, "    ld.param.u64 %rd3, [p_k_cache];");
+    let _ = writeln!(out, "    ld.param.u64 %rd4, [p_v_cache];");
+    let _ = writeln!(out, "    ld.param.u64 %rd5, [p_out];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_pos];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_heads];");
+    let _ = writeln!(out, "    ld.param.u32 %r2, [p_hdim];");
+    let _ = writeln!(out, "    ld.param.f32 %f0, [p_scale];");
+
+    let _ = writeln!(out, "    mov.u32 %r3, %tid.x;"); // lane 0..31
+    let _ = writeln!(out, "    mov.u32 %r4, %ctaid.x;"); // head h
+    let _ = writeln!(out, "    mul.lo.u32 %r5, %r1, %r2;"); // d_model
+    let _ = writeln!(out, "    mul.lo.u32 %r6, %r4, %r2;"); // h_off = h * hdim
+    let _ = writeln!(out, "    mad.lo.u32 %r7, %r0, %r5, %r6;"); // pos * d_model + h_off
+    let _ = writeln!(out, "    mov.u64 %rd6, sm_q;");
+    let _ = writeln!(out, "    mov.u64 %rd7, sm_o;");
+
+    // Step 1: Load Q -> sm_q, zero sm_o, and append K_cur/V_cur into KV-cache[pos]!
+    let _ = writeln!(out, "    mov.f32 %f1, {zero_hex};");
+    let _ = writeln!(out, "    mov.u32 %r8, %r3;");
+    let _ = writeln!(out, "L_KVD_INIT:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r8, %r2;");
+    let _ = writeln!(out, "    @%p0 bra L_KVD_LOOP_INIT;");
+    let _ = writeln!(out, "    add.u32 %r9, %r6, %r8;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd8, %r9, 4;");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd0, %rd8;");
+    let _ = writeln!(out, "    ld.global.f32 %f2, [%rd9];");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd1, %rd8;");
+    let _ = writeln!(out, "    ld.global.f32 %f3, [%rd9];");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd2, %rd8;");
+    let _ = writeln!(out, "    ld.global.f32 %f4, [%rd9];");
+    let _ = writeln!(out, "    mul.wide.u32 %rd10, %r8, 4;");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd6, %rd10;");
+    let _ = writeln!(out, "    st.shared.f32 [%rd11], %f2;");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd7, %rd10;");
+    let _ = writeln!(out, "    st.shared.f32 [%rd11], %f1;");
+    let _ = writeln!(out, "    add.u32 %r10, %r7, %r8;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd12, %r10, 4;");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd3, %rd12;");
+    let _ = writeln!(out, "    st.global.f32 [%rd11], %f3;");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd4, %rd12;");
+    let _ = writeln!(out, "    st.global.f32 [%rd11], %f4;");
+    let _ = writeln!(out, "    add.u32 %r8, %r8, 32;");
+    let _ = writeln!(out, "    bra L_KVD_INIT;");
+
+    // Step 2: Single-pass online softmax over j in 0..=pos!
+    let _ = writeln!(out, "L_KVD_LOOP_INIT:");
+    let _ = writeln!(out, "    mov.f32 %f5, {neg_inf};"); // m
+    let _ = writeln!(out, "    mov.f32 %f6, {zero_hex};"); // l
+    let _ = writeln!(out, "    mov.u32 %r11, 0;"); // j
+    let _ = writeln!(out, "L_KVD_J:");
+    let _ = writeln!(out, "    setp.gt.u32 %p1, %r11, %r0;");
+    let _ = writeln!(out, "    @%p1 bra L_KVD_DONE;");
+    let _ = writeln!(out, "    mad.lo.u32 %r12, %r11, %r5, %r6;"); // j * d_model + h_off
+    let _ = writeln!(out, "    mul.wide.u32 %rd13, %r12, 4;");
+    let _ = writeln!(out, "    add.u64 %rd14, %rd3, %rd13;"); // k_cache[j]
+    let _ = writeln!(out, "    add.u64 %rd15, %rd4, %rd13;"); // v_cache[j]
+    let _ = writeln!(out, "    mov.f32 %f7, {zero_hex};");
+    let _ = writeln!(out, "    mov.u32 %r8, %r3;");
+    let _ = writeln!(out, "L_KVD_DOT:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r8, %r2;");
+    let _ = writeln!(out, "    @%p0 bra L_KVD_DOT_END;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd10, %r8, 4;");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd6, %rd10;");
+    let _ = writeln!(out, "    ld.shared.f32 %f8, [%rd11];");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd14, %rd10;");
+    let _ = writeln!(out, "    ld.global.f32 %f9, [%rd11];");
+    let _ = writeln!(out, "    fma.rn.f32 %f7, %f8, %f9, %f7;");
+    let _ = writeln!(out, "    add.u32 %r8, %r8, 32;");
+    let _ = writeln!(out, "    bra L_KVD_DOT;");
+    let _ = writeln!(out, "L_KVD_DOT_END:");
+    emit_warp_sum_f32("%f7", "%f10", out);
+    let _ = writeln!(out, "    mul.f32 %f7, %f7, %f0;"); // score
+    let _ = writeln!(out, "    max.f32 %f11, %f5, %f7;"); // m_new
+    let _ = writeln!(out, "    sub.f32 %f12, %f5, %f11;");
+    let _ = writeln!(out, "    mul.f32 %f12, %f12, {log2e};");
+    let _ = writeln!(out, "    ex2.approx.f32 %f12, %f12;"); // alpha
+    let _ = writeln!(out, "    sub.f32 %f13, %f7, %f11;");
+    let _ = writeln!(out, "    mul.f32 %f13, %f13, {log2e};");
+    let _ = writeln!(out, "    ex2.approx.f32 %f13, %f13;"); // p_j
+    let _ = writeln!(out, "    fma.rn.f32 %f6, %f6, %f12, %f13;"); // l_new
+    let _ = writeln!(out, "    mov.f32 %f5, %f11;");
+    let _ = writeln!(out, "    mov.u32 %r8, %r3;");
+    let _ = writeln!(out, "L_KVD_ACC:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r8, %r2;");
+    let _ = writeln!(out, "    @%p0 bra L_KVD_J_NEXT;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd10, %r8, 4;");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd7, %rd10;");
+    let _ = writeln!(out, "    ld.shared.f32 %f14, [%rd11];");
+    let _ = writeln!(out, "    mul.f32 %f14, %f14, %f12;");
+    let _ = writeln!(out, "    add.u64 %rd12, %rd15, %rd10;");
+    let _ = writeln!(out, "    ld.global.f32 %f15, [%rd12];");
+    let _ = writeln!(out, "    fma.rn.f32 %f14, %f13, %f15, %f14;");
+    let _ = writeln!(out, "    st.shared.f32 [%rd11], %f14;");
+    let _ = writeln!(out, "    add.u32 %r8, %r8, 32;");
+    let _ = writeln!(out, "    bra L_KVD_ACC;");
+    let _ = writeln!(out, "L_KVD_J_NEXT:");
+    let _ = writeln!(out, "    add.u32 %r11, %r11, 1;");
+    let _ = writeln!(out, "    bra L_KVD_J;");
+
+    // Step 3: Normalize sm_o / l and store out[h*hdim .. +hdim]!
+    let _ = writeln!(out, "L_KVD_DONE:");
+    let _ = writeln!(out, "    rcp.rn.f32 %f14, %f6;");
+    let _ = writeln!(out, "    mov.u32 %r8, %r3;");
+    let _ = writeln!(out, "L_KVD_ST:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r8, %r2;");
+    let _ = writeln!(out, "    @%p0 bra L_KVD_EXIT;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd10, %r8, 4;");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd7, %rd10;");
+    let _ = writeln!(out, "    ld.shared.f32 %f15, [%rd11];");
+    let _ = writeln!(out, "    mul.f32 %f15, %f15, %f14;");
+    let _ = writeln!(out, "    add.u32 %r13, %r6, %r8;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd12, %r13, 4;");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd5, %rd12;");
+    let _ = writeln!(out, "    st.global.f32 [%rd11], %f15;");
+    let _ = writeln!(out, "    add.u32 %r8, %r8, 32;");
+    let _ = writeln!(out, "    bra L_KVD_ST;");
+    let _ = writeln!(out, "L_KVD_EXIT:");
     let _ = writeln!(out, "    ret;");
     let _ = writeln!(out, "}}");
 }

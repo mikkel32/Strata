@@ -911,7 +911,10 @@ impl<'a> GpuLmTrainer<'a> {
         meta.insert("step".to_owned(), self.step.to_string());
         meta.insert("d_model".to_owned(), self.cfg.d_model.to_string());
         meta.insert("num_layers".to_owned(), self.cfg.num_layers.to_string());
+        meta.insert("num_heads".to_owned(), self.cfg.num_heads.to_string());
         meta.insert("num_experts".to_owned(), self.cfg.num_experts.to_string());
+        meta.insert("d_expert".to_owned(), self.cfg.d_expert.to_string());
+        meta.insert("vocab_size".to_owned(), self.cfg.vocab_size.to_string());
         write_safetensors(path, &tensors, &meta)
     }
 

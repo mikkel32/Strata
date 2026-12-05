@@ -2,6 +2,7 @@ mod arena;
 mod bench;
 mod commands;
 mod run_cmd;
+mod sample_cmd;
 
 use std::env;
 use std::fs;
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
         "emit-ptx" => commands::cmd_emit_ptx(&args[1..], use_color()),
         "bench" => bench::cmd_bench(&args[1..], use_color()),
         "run" => run_cmd::cmd_run(&args[1..], use_color()),
+        "sample" => sample_cmd::cmd_sample(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`\n");
             print_usage();
@@ -44,7 +46,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.2.0 (Strata 2.0 — HPC Tensor Core PTX, Zero-Div t1.58 & Live GPU Training)
+strata 0.3.0 (Strata 3.0 — Real ptxas CUBINs, Crown Jewel MoE, FlashAttn-2 & Streaming KV-Cache)
 
 USAGE:
     strata check <file.str>                                           Parse, check, and verify TensorIR
@@ -53,10 +55,11 @@ USAGE:
     strata grad <file.str> [--fn <name>] [--vram-cap N]               Emit verified VJP TensorIR + remat report
     strata roofline <file.str> [--fn <name>] --target a100|h100|b200 [--dims M=...,K=...,N=...]
     strata opt <file.str> [--tile|--sched] [--target a100|h100|b200] [--dims ...]
-    strata emit-ptx <file.str> --target sm_80|sm_90|sm_75 [--dims ...] Emit verified NVIDIA PTX 8.0+
-    strata bench [suite_dir] [--format markdown|json] [--target ...]  Run measured CPU/CUDA benchmark suite
+    strata emit-ptx <file.str> --target sm_80|sm_90|sm_75 [--verify-cubin] [--dims ...]
+    strata bench [suite_dir|--arena] [--format markdown|json] [--target ...]
     strata run <file.str> [--fn <name>] [--device auto|cpu|cuda]      Execute on GPU or CPU oracle
-                          [--data <corpus>] [--steps N] [--save-checkpoint <file.safetensors>]
+                          [--train-fn <fn>] [--vram-cap B] [--data <corpus>] [--steps N] [--save-checkpoint <ckpt>]
+    strata sample <ckpt.safetensors> [--prompt <text>] [--tokens N] [--temperature T] [--top-k K] [--device auto|cuda|cpu]
     strata --help                                                     Show this help message"
     );
 }
