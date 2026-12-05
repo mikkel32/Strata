@@ -28,9 +28,11 @@ version = "0.1.0"
 dependencies = [
  "strata-autodiff",
  "strata-codegen-cpu",
+ "strata-codegen-ptx",
  "strata-ir",
  "strata-opt",
  "strata-roofline",
+ "strata-runtime",
  "strata-syntax",
  "strata-types",
 ]
@@ -40,6 +42,17 @@ name = "strata-codegen-cpu"
 version = "0.1.0"
 dependencies = [
  "strata-ir",
+ "strata-syntax",
+ "strata-types",
+]
+
+[[package]]
+name = "strata-codegen-ptx"
+version = "0.1.0"
+dependencies = [
+ "strata-ir",
+ "strata-opt",
+ "strata-roofline",
  "strata-syntax",
  "strata-types",
 ]
@@ -68,6 +81,18 @@ name = "strata-roofline"
 version = "0.1.0"
 dependencies = [
  "strata-ir",
+ "strata-syntax",
+ "strata-types",
+]
+
+[[package]]
+name = "strata-runtime"
+version = "0.1.0"
+dependencies = [
+ "strata-codegen-cpu",
+ "strata-codegen-ptx",
+ "strata-ir",
+ "strata-opt",
  "strata-syntax",
  "strata-types",
 ]

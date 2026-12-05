@@ -287,6 +287,16 @@ impl PackedT158 {
         }
     }
 
+    /// Raw packed byte slice for contiguous byte layouts (`Radix3x5` and `TwoBitFast`),
+    /// suitable for direct zero-copy upload to GPU HBM.
+    #[must_use]
+    pub fn storage_bytes_slice(&self) -> Option<&[u8]> {
+        match &self.storage {
+            TernaryStorage::Radix3x5(b) | TernaryStorage::TwoBitFast(b) => Some(b),
+            TernaryStorage::BitcosSparse { .. } => None,
+        }
+    }
+
     /// Effective bits per weight achieved by the active physical layout.
     #[must_use]
     pub fn effective_bits_per_weight(&self) -> f64 {

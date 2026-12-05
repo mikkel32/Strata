@@ -27,6 +27,7 @@ fn main() -> ExitCode {
         "grad" => cmd_grad(&args[1..]),
         "roofline" => commands::cmd_roofline(&args[1..], use_color()),
         "opt" => commands::cmd_opt(&args[1..], use_color()),
+        "emit-ptx" => commands::cmd_emit_ptx(&args[1..], use_color()),
         "run" => cmd_run(&args[1..]),
         "bench" => {
             eprintln!(
@@ -45,7 +46,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.1.0 (Milestone 2 — TileIR, Roofline Diagnostics & Optimization Passes)
+strata 0.1.0 (Milestone 4 — Native NVIDIA PTX Backend & CUDA Driver Runtime)
 
 USAGE:
     strata check <file.str>                                           Parse, check, and verify TensorIR
@@ -53,6 +54,7 @@ USAGE:
     strata grad <file.str> [--fn <name>] [--vram-cap N]               Emit verified VJP TensorIR + remat report
     strata roofline <file.str> [--fn <name>] --target a100|h100|b200 [--dims M=...,K=...,N=...]
     strata opt <file.str> [--tile] [--target a100|h100|b200] [--dims ...]
+    strata emit-ptx <file.str> --target sm_80|sm_90|sm_75 [--dims ...] Emit verified NVIDIA PTX 8.0+
     strata run <file.str> [--fn <name>]                               Execute on CPU oracle (default: main)
     strata --help                                                     Show this help message"
     );

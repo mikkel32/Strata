@@ -307,3 +307,42 @@ fn cli_binary_check_ir_run_and_future_command_rejection() {
     let (opt_mod, _) = strata_opt::optimize_module(&fused_mod).expect("optimize fused");
     assert_eq!(print_module(&opt_mod).replace("\r\n", "\n"), fused_exp);
 }
+
+#[test]
+fn golden_ptx_snapshots_match_and_verify_for_sm80_and_sm90() {
+    use std::collections::BTreeMap;
+    use strata_codegen_ptx::{PtxTarget, emit_module_ptx, verify_ptx};
+
+    let dims = BTreeMap::from([
+        ("M".to_owned(), 1024),
+        ("K".to_owned(), 1024),
+        ("N".to_owned(), 1024),
+    ]);
+    let cases = [
+        ("tests/ptx/gemm_epilogue.str", true),
+        ("tests/ptx/ternary_gemm.str", true),
+        ("tests/ptx/jagged_moe.str", false),
+    ];
+
+    for (src_rel, use_dims) in cases {
+        let src = read_fixture(src_rel).expect("read ptx fixture");
+        let module = compile_source(src_rel, &src, false).expect("compile ptx fixture");
+        let d = if use_dims { &dims } else { &BTreeMap::new() };
+
+        for target in [PtxTarget::Sm80, PtxTarget::Sm90] {
+            let ptx = emit_module_ptx(&module, target, d).expect("emit verified PTX");
+            assert!(verify_ptx(&ptx, target).is_ok());
+
+            let snap_rel = src_rel.replace(".str", &format!(".{}.ptx", target.sm_str()));
+            let expected = read_fixture(&snap_rel)
+                .expect("read golden PTX snapshot")
+                .trim_start_matches('\u{feff}')
+                .replace("\r\n", "\n");
+            assert_eq!(
+                ptx.trim(),
+                expected.trim(),
+                "golden PTX snapshot drift on {snap_rel}"
+            );
+        }
+    }
+}

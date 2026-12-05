@@ -1,0 +1,835 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
+mod ffi;
+
+use std::cell::Cell;
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::fmt;
+use std::ptr;
+use std::rc::Rc;
+
+use strata_codegen_ptx::PtxTarget;
+
+use crate::ffi::{
+    CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
+    CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, CU_JIT_ERROR_LOG_BUFFER,
+    CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CUDA_SUCCESS, CuContext, CuDevice, CuDevicePtr, CuEvent,
+    CuFunction, CuModule, CuResult, CudaApi, to_c_string,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeError {
+    DriverNotAvailable(String),
+    NoCudaDevice,
+    CudaApiError { op: &'static str, code: i32 },
+    PtxJitFailed { code: i32, log: String },
+    InvalidArgument(String),
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DriverNotAvailable(msg) => write!(f, "CUDA driver unavailable: {msg}"),
+            Self::NoCudaDevice => f.write_str("no CUDA-capable GPU detected"),
+            Self::CudaApiError { op, code } => {
+                write!(f, "CUDA driver call `{op}` failed (CUresult={code})")
+            }
+            Self::PtxJitFailed { code, log } => {
+                write!(f, "PTX JIT compilation failed (CUresult={code}): {log}")
+            }
+            Self::InvalidArgument(msg) => write!(f, "runtime invalid argument: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+
+fn check_cu(op: &'static str, code: CuResult) -> Result<(), RuntimeError> {
+    if code == CUDA_SUCCESS {
+        Ok(())
+    } else {
+        Err(RuntimeError::CudaApiError { op, code })
+    }
+}
+
+/// Hardware summary of a detected NVIDIA CUDA device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CudaDeviceInfo {
+    pub ordinal: i32,
+    pub name: String,
+    pub compute_major: i32,
+    pub compute_minor: i32,
+    pub total_vram_bytes: u64,
+    pub sm_count: i32,
+}
+
+impl CudaDeviceInfo {
+    /// Highest Strata PTX target directly executable on this GPU.
+    #[must_use]
+    pub const fn best_ptx_target(&self) -> Option<PtxTarget> {
+        if self.compute_major >= 9 {
+            Some(PtxTarget::Sm90)
+        } else if self.compute_major >= 8 {
+            Some(PtxTarget::Sm80)
+        } else if self.compute_major == 7 && self.compute_minor >= 5 {
+            Some(PtxTarget::Sm75)
+        } else {
+            None
+        }
+    }
+}
+
+impl fmt::Display for CudaDeviceInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "GPU {}: {} (sm_{}{}, {} SMs, {:.2} GiB VRAM)",
+            self.ordinal,
+            self.name,
+            self.compute_major,
+            self.compute_minor,
+            self.sm_count,
+            self.total_vram_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        )
+    }
+}
+
+/// Probe all installed NVIDIA CUDA devices dynamically without linking CUDA at build time.
+pub fn detect_cuda_devices() -> Result<Vec<CudaDeviceInfo>, RuntimeError> {
+    let api = CudaApi::load().map_err(RuntimeError::DriverNotAvailable)?;
+    // SAFETY: `cuInit(0)` is safe to invoke repeatedly after dynamically loading the CUDA driver.
+    check_cu("cuInit", unsafe { (api.cu_init)(0) })?;
+
+    let mut count: c_int = 0;
+    check_cu("cuDeviceGetCount", unsafe {
+        (api.cu_device_get_count)(&mut count)
+    })?;
+    if count <= 0 {
+        return Err(RuntimeError::NoCudaDevice);
+    }
+
+    let mut devices = Vec::with_capacity(count as usize);
+    for ordinal in 0..count {
+        let mut dev: CuDevice = 0;
+        check_cu("cuDeviceGet", unsafe {
+            (api.cu_device_get)(&mut dev, ordinal)
+        })?;
+
+        let mut name_buf = [0_u8; 256];
+        check_cu("cuDeviceGetName", unsafe {
+            (api.cu_device_get_name)(
+                name_buf.as_mut_ptr().cast::<c_char>(),
+                name_buf.len() as c_int,
+                dev,
+            )
+        })?;
+        let name = CStr::from_bytes_until_nul(&name_buf).map_or_else(
+            |_| "Unknown NVIDIA GPU".to_owned(),
+            |c| c.to_string_lossy().into_owned(),
+        );
+
+        let mut major: c_int = 0;
+        let mut minor: c_int = 0;
+        let mut sm_count: c_int = 0;
+        let mut total_mem: usize = 0;
+        check_cu("cuDeviceGetAttribute(MAJOR)", unsafe {
+            (api.cu_device_get_attribute)(
+                &mut major,
+                CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+                dev,
+            )
+        })?;
+        check_cu("cuDeviceGetAttribute(MINOR)", unsafe {
+            (api.cu_device_get_attribute)(
+                &mut minor,
+                CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
+                dev,
+            )
+        })?;
+        check_cu("cuDeviceGetAttribute(SM_COUNT)", unsafe {
+            (api.cu_device_get_attribute)(
+                &mut sm_count,
+                CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
+                dev,
+            )
+        })?;
+        check_cu("cuDeviceTotalMem", unsafe {
+            (api.cu_device_total_mem)(&mut total_mem, dev)
+        })?;
+
+        devices.push(CudaDeviceInfo {
+            ordinal,
+            name,
+            compute_major: major,
+            compute_minor: minor,
+            total_vram_bytes: total_mem as u64,
+            sm_count,
+        });
+    }
+    Ok(devices)
+}
+
+struct SessionInner {
+    api: CudaApi,
+    ctx: CuContext,
+    current_vram: Cell<u64>,
+    peak_vram: Cell<u64>,
+}
+
+impl fmt::Debug for SessionInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionInner")
+            .field("current_vram", &self.current_vram.get())
+            .field("peak_vram", &self.peak_vram.get())
+            .finish()
+    }
+}
+
+impl Drop for SessionInner {
+    fn drop(&mut self) {
+        if !self.ctx.is_null() {
+            // SAFETY: Context was created by `cuCtxCreate` and is destroyed once here.
+            let _ = unsafe { (self.api.cu_ctx_destroy)(self.ctx) };
+            self.ctx = ptr::null_mut();
+        }
+    }
+}
+
+/// Active CUDA context with VRAM accounting, PTX JIT loader, and CUDA-event kernel timer.
+#[derive(Debug)]
+pub struct CudaSession {
+    inner: Rc<SessionInner>,
+    pub device: CudaDeviceInfo,
+}
+
+impl CudaSession {
+    pub fn new(device_ordinal: i32) -> Result<Self, RuntimeError> {
+        let devices = detect_cuda_devices()?;
+        let device = devices
+            .into_iter()
+            .find(|d| d.ordinal == device_ordinal)
+            .ok_or(RuntimeError::NoCudaDevice)?;
+
+        let api = CudaApi::load().map_err(RuntimeError::DriverNotAvailable)?;
+        check_cu("cuInit", unsafe { (api.cu_init)(0) })?;
+        let mut dev: CuDevice = 0;
+        check_cu("cuDeviceGet", unsafe {
+            (api.cu_device_get)(&mut dev, device_ordinal)
+        })?;
+        let mut ctx: CuContext = ptr::null_mut();
+        check_cu("cuCtxCreate", unsafe {
+            (api.cu_ctx_create)(&mut ctx, 0, dev)
+        })?;
+
+        Ok(Self {
+            inner: Rc::new(SessionInner {
+                api,
+                ctx,
+                current_vram: Cell::new(0),
+                peak_vram: Cell::new(0),
+            }),
+            device,
+        })
+    }
+
+    #[must_use]
+    pub fn current_vram_bytes(&self) -> u64 {
+        self.inner.current_vram.get()
+    }
+
+    #[must_use]
+    pub fn peak_vram_bytes(&self) -> u64 {
+        self.inner.peak_vram.get()
+    }
+
+    pub fn synchronize(&self) -> Result<(), RuntimeError> {
+        check_cu("cuCtxSynchronize", unsafe {
+            (self.inner.api.cu_ctx_synchronize)()
+        })
+    }
+
+    pub fn alloc_bytes(&self, bytes: usize) -> Result<DeviceBuffer, RuntimeError> {
+        let alloc_size = bytes.max(1);
+        let mut ptr_dev: CuDevicePtr = 0;
+        check_cu("cuMemAlloc", unsafe {
+            (self.inner.api.cu_mem_alloc)(&mut ptr_dev, alloc_size)
+        })?;
+        let cur = self
+            .inner
+            .current_vram
+            .get()
+            .saturating_add(alloc_size as u64);
+        self.inner.current_vram.set(cur);
+        if cur > self.inner.peak_vram.get() {
+            self.inner.peak_vram.set(cur);
+        }
+        Ok(DeviceBuffer {
+            session: Rc::clone(&self.inner),
+            ptr: ptr_dev,
+            bytes: alloc_size,
+        })
+    }
+
+    pub fn alloc_and_upload_f32(&self, data: &[f32]) -> Result<DeviceBuffer, RuntimeError> {
+        let buf = self.alloc_bytes(std::mem::size_of_val(data))?;
+        buf.copy_from_host_f32(data)?;
+        Ok(buf)
+    }
+
+    pub fn alloc_and_upload_u8(&self, data: &[u8]) -> Result<DeviceBuffer, RuntimeError> {
+        let buf = self.alloc_bytes(data.len())?;
+        buf.copy_from_host_u8(data)?;
+        Ok(buf)
+    }
+
+    pub fn alloc_and_upload_u32(&self, data: &[u32]) -> Result<DeviceBuffer, RuntimeError> {
+        let buf = self.alloc_bytes(std::mem::size_of_val(data))?;
+        buf.copy_from_host_u32(data)?;
+        Ok(buf)
+    }
+
+    /// JIT-compile PTX source into a live CUDA device module via `cuModuleLoadDataEx`.
+    pub fn load_ptx(&self, ptx_source: &str) -> Result<LoadedModule, RuntimeError> {
+        let c_ptx = to_c_string(ptx_source).map_err(RuntimeError::InvalidArgument)?;
+        let mut error_log = vec![0_u8; 8192];
+        let mut options = [CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES];
+        let mut option_values: [*mut c_void; 2] = [
+            error_log.as_mut_ptr().cast::<c_void>(),
+            error_log.len() as *mut c_void,
+        ];
+        let mut module: CuModule = ptr::null_mut();
+        let code = unsafe {
+            (self.inner.api.cu_module_load_data_ex)(
+                &mut module,
+                c_ptx.as_ptr().cast::<c_void>(),
+                options.len() as u32,
+                options.as_mut_ptr(),
+                option_values.as_mut_ptr(),
+            )
+        };
+        if code != CUDA_SUCCESS {
+            let log = CStr::from_bytes_until_nul(&error_log).map_or_else(
+                |_| "<non-utf8 JIT log>".to_owned(),
+                |c| c.to_string_lossy().into_owned(),
+            );
+            return Err(RuntimeError::PtxJitFailed { code, log });
+        }
+        Ok(LoadedModule {
+            session: Rc::clone(&self.inner),
+            module,
+        })
+    }
+
+    /// Launch a compiled PTX kernel and return measured GPU execution time in microseconds
+    /// using hardware CUDA events (`cuEventElapsedTime`).
+    pub fn launch_kernel_timed(
+        &self,
+        module: &LoadedModule,
+        kernel_name: &str,
+        grid: (u32, u32, u32),
+        block: (u32, u32, u32),
+        shared_mem_bytes: u32,
+        kernel_params: &mut [*mut c_void],
+    ) -> Result<LaunchTiming, RuntimeError> {
+        let c_name = to_c_string(kernel_name).map_err(RuntimeError::InvalidArgument)?;
+        let mut func: CuFunction = ptr::null_mut();
+        check_cu("cuModuleGetFunction", unsafe {
+            (self.inner.api.cu_module_get_function)(&mut func, module.module, c_name.as_ptr())
+        })?;
+
+        let mut start_ev: CuEvent = ptr::null_mut();
+        let mut end_ev: CuEvent = ptr::null_mut();
+        check_cu("cuEventCreate(start)", unsafe {
+            (self.inner.api.cu_event_create)(&mut start_ev, 0)
+        })?;
+        if let Err(e) = check_cu("cuEventCreate(end)", unsafe {
+            (self.inner.api.cu_event_create)(&mut end_ev, 0)
+        }) {
+            let _ = unsafe { (self.inner.api.cu_event_destroy)(start_ev) };
+            return Err(e);
+        }
+
+        let res = (|| -> Result<f64, RuntimeError> {
+            check_cu("cuEventRecord(start)", unsafe {
+                (self.inner.api.cu_event_record)(start_ev, ptr::null_mut())
+            })?;
+            check_cu("cuLaunchKernel", unsafe {
+                (self.inner.api.cu_launch_kernel)(
+                    func,
+                    grid.0,
+                    grid.1,
+                    grid.2,
+                    block.0,
+                    block.1,
+                    block.2,
+                    shared_mem_bytes,
+                    ptr::null_mut(),
+                    kernel_params.as_mut_ptr(),
+                    ptr::null_mut(),
+                )
+            })?;
+            check_cu("cuEventRecord(end)", unsafe {
+                (self.inner.api.cu_event_record)(end_ev, ptr::null_mut())
+            })?;
+            check_cu("cuEventSynchronize", unsafe {
+                (self.inner.api.cu_event_synchronize)(end_ev)
+            })?;
+            let mut elapsed_ms: f32 = 0.0;
+            check_cu("cuEventElapsedTime", unsafe {
+                (self.inner.api.cu_event_elapsed_time)(&mut elapsed_ms, start_ev, end_ev)
+            })?;
+            Ok(f64::from(elapsed_ms) * 1_000.0)
+        })();
+
+        let _ = unsafe { (self.inner.api.cu_event_destroy)(start_ev) };
+        let _ = unsafe { (self.inner.api.cu_event_destroy)(end_ev) };
+
+        let elapsed_us = res?;
+        Ok(LaunchTiming {
+            elapsed_us,
+            peak_vram_bytes: self.peak_vram_bytes(),
+        })
+    }
+}
+
+/// Measured CUDA event timing and peak tracked device VRAM for a kernel launch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaunchTiming {
+    pub elapsed_us: f64,
+    pub peak_vram_bytes: u64,
+}
+
+/// RAII GPU VRAM allocation automatically freed on drop.
+#[derive(Debug)]
+pub struct DeviceBuffer {
+    session: Rc<SessionInner>,
+    ptr: CuDevicePtr,
+    bytes: usize,
+}
+
+impl DeviceBuffer {
+    #[must_use]
+    pub const fn as_device_ptr(&self) -> CuDevicePtr {
+        self.ptr
+    }
+
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn copy_from_host_f32(&self, src: &[f32]) -> Result<(), RuntimeError> {
+        let nbytes = std::mem::size_of_val(src);
+        if nbytes > self.bytes {
+            return Err(RuntimeError::InvalidArgument(
+                "HtoD f32 buffer overflow".to_owned(),
+            ));
+        }
+        check_cu("cuMemcpyHtoD", unsafe {
+            (self.session.api.cu_memcpy_htod)(self.ptr, src.as_ptr().cast::<c_void>(), nbytes)
+        })
+    }
+
+    pub fn copy_from_host_u8(&self, src: &[u8]) -> Result<(), RuntimeError> {
+        if src.len() > self.bytes {
+            return Err(RuntimeError::InvalidArgument(
+                "HtoD u8 buffer overflow".to_owned(),
+            ));
+        }
+        check_cu("cuMemcpyHtoD", unsafe {
+            (self.session.api.cu_memcpy_htod)(self.ptr, src.as_ptr().cast::<c_void>(), src.len())
+        })
+    }
+
+    pub fn copy_from_host_u32(&self, src: &[u32]) -> Result<(), RuntimeError> {
+        let nbytes = std::mem::size_of_val(src);
+        if nbytes > self.bytes {
+            return Err(RuntimeError::InvalidArgument(
+                "HtoD u32 buffer overflow".to_owned(),
+            ));
+        }
+        check_cu("cuMemcpyHtoD", unsafe {
+            (self.session.api.cu_memcpy_htod)(self.ptr, src.as_ptr().cast::<c_void>(), nbytes)
+        })
+    }
+
+    pub fn copy_to_host_f32(&self, len: usize) -> Result<Vec<f32>, RuntimeError> {
+        let nbytes = len * std::mem::size_of::<f32>();
+        if nbytes > self.bytes {
+            return Err(RuntimeError::InvalidArgument(
+                "DtoH f32 buffer overflow".to_owned(),
+            ));
+        }
+        let mut out = vec![0.0_f32; len];
+        check_cu("cuMemcpyDtoH", unsafe {
+            (self.session.api.cu_memcpy_dtoh)(out.as_mut_ptr().cast::<c_void>(), self.ptr, nbytes)
+        })?;
+        Ok(out)
+    }
+}
+
+impl Drop for DeviceBuffer {
+    fn drop(&mut self) {
+        if self.ptr != 0 {
+            let _ = unsafe { (self.session.api.cu_mem_free)(self.ptr) };
+            let cur = self
+                .session
+                .current_vram
+                .get()
+                .saturating_sub(self.bytes as u64);
+            self.session.current_vram.set(cur);
+            self.ptr = 0;
+        }
+    }
+}
+
+/// RAII JIT-compiled CUDA PTX module automatically unloaded on drop.
+#[derive(Debug)]
+pub struct LoadedModule {
+    session: Rc<SessionInner>,
+    module: CuModule,
+}
+
+impl Drop for LoadedModule {
+    fn drop(&mut self) {
+        if !self.module.is_null() {
+            let _ = unsafe { (self.session.api.cu_module_unload)(self.module) };
+            self.module = ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::ffi::c_void;
+
+    use strata_codegen_cpu::{TensorData, TensorValue, run_function};
+    use strata_codegen_ptx::emit_module_ptx;
+    use strata_ir::lower_program;
+    use strata_syntax::parse;
+    use strata_types::{MemoryTier, PackedT158, TernaryStorage, check_program};
+
+    use crate::{CudaSession, detect_cuda_devices};
+
+    #[test]
+    fn live_gpu_jit_and_cpu_oracle_parity_when_cuda_available() {
+        let Ok(devices) = detect_cuda_devices() else {
+            // CPU-only environment: graceful capability detection succeeded.
+            return;
+        };
+        let Some(dev) = devices.first() else {
+            return;
+        };
+        let Some(ptx_target) = dev.best_ptx_target() else {
+            return;
+        };
+
+        let session = CudaSession::new(dev.ordinal).expect("open CUDA session");
+
+        // 1. Live GPU parity for tiled f32 GEMM + fused SiLU epilogue!
+        let src = r#"
+            fn gemm_silu(
+                a_hbm: Tensor<f32, [20, 24], HBM>,
+                b_hbm: Tensor<f32, [24, 18], HBM>,
+            ) -> Tensor<f32, [20, 18], HBM> {
+                let a = load_reg(load_sram(a_hbm));
+                let b = load_reg(load_sram(b_hbm));
+                let y = silu(matmul(a, b));
+                return store_hbm(store_sram(y));
+            }
+
+            fn ternary_gemm(
+                x_hbm: Tensor<f32, [20, 24], HBM>,
+                w_hbm: Tensor<t1.58, [24, 18], HBM>,
+            ) -> Tensor<f32, [20, 18], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                let w = unpack<f32>(load_reg(load_sram(w_hbm)));
+                let y = relu(matmul(x, w));
+                return store_hbm(store_sram(y));
+            }
+        "#;
+        let ast = parse(src).expect("parse");
+        let typed = check_program(&ast).expect("check");
+        let module = lower_program(&typed).expect("lower");
+
+        let ptx = emit_module_ptx(&module, ptx_target, &BTreeMap::new()).expect("emit ptx");
+        let loaded = session
+            .load_ptx(&ptx)
+            .expect("NVIDIA driver cuModuleLoadDataEx must JIT-compile Strata PTX cleanly");
+
+        let (m, k, n) = (20_u32, 24_u32, 18_u32);
+        let a_host: Vec<f32> = (0..(m * k))
+            .map(|i| ((i as f32) * 0.13).sin() * 0.5)
+            .collect();
+        let b_host: Vec<f32> = (0..(k * n))
+            .map(|i| ((i as f32) * 0.17).cos() * 0.5)
+            .collect();
+
+        let cpu_out = run_function(
+            &module,
+            "gemm_silu",
+            &[
+                TensorValue {
+                    shape: vec![m as usize, k as usize],
+                    tier: MemoryTier::Hbm,
+                    data: TensorData::F32(a_host.clone()),
+                },
+                TensorValue {
+                    shape: vec![k as usize, n as usize],
+                    tier: MemoryTier::Hbm,
+                    data: TensorData::F32(b_host.clone()),
+                },
+            ],
+        )
+        .expect("cpu oracle")
+        .to_f32_vec()
+        .expect("f32");
+
+        let d_a = session.alloc_and_upload_f32(&a_host).expect("alloc A");
+        let d_b = session.alloc_and_upload_f32(&b_host).expect("alloc B");
+        let d_out = session
+            .alloc_bytes((m * n) as usize * std::mem::size_of::<f32>())
+            .expect("alloc C");
+
+        let mut pa = d_a.as_device_ptr();
+        let mut pb = d_b.as_device_ptr();
+        let mut pc = d_out.as_device_ptr();
+        let mut pm = m;
+        let mut pk = k;
+        let mut pn = n;
+        let mut params: [*mut c_void; 6] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pb as *mut u64).cast(),
+            (&mut pc as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+
+        let timing = session
+            .launch_kernel_timed(
+                &loaded,
+                "gemm_silu",
+                (n.div_ceil(16), m.div_ceil(16), 1),
+                (16, 16, 1),
+                0,
+                &mut params,
+            )
+            .expect("launch gemm_silu on real GPU");
+        assert!(timing.elapsed_us >= 0.0);
+        assert!(timing.peak_vram_bytes > 0);
+
+        let gpu_out = d_out.copy_to_host_f32((m * n) as usize).expect("dtoh");
+        for (idx, (g, c)) in gpu_out.iter().zip(&cpu_out).enumerate() {
+            assert!(
+                (g - c).abs() <= 1e-5,
+                "GPU vs CPU parity failed on gemm_silu[{idx}]: gpu={g}, cpu={c}"
+            );
+        }
+
+        // 2. Live GPU parity for fused register-level t1.58 (Radix3x5) unpack + GEMM + ReLU!
+        let trits: Vec<i8> = (0..(k * n))
+            .map(|i| match i % 3 {
+                0 => 1,
+                1 => -1,
+                _ => 0,
+            })
+            .collect();
+        let packed = PackedT158::pack(&trits).expect("pack t1.58");
+        let cpu_t158 = run_function(
+            &module,
+            "ternary_gemm",
+            &[
+                TensorValue {
+                    shape: vec![m as usize, k as usize],
+                    tier: MemoryTier::Hbm,
+                    data: TensorData::F32(a_host.clone()),
+                },
+                TensorValue {
+                    shape: vec![k as usize, n as usize],
+                    tier: MemoryTier::Hbm,
+                    data: TensorData::T1_58(packed.clone()),
+                },
+            ],
+        )
+        .expect("cpu t158")
+        .to_f32_vec()
+        .expect("f32");
+
+        let packed_bytes = match packed.storage_bytes_slice() {
+            Some(b) => b,
+            None => panic!("expected Radix3x5 bytes"),
+        };
+        let d_w = session.alloc_and_upload_u8(packed_bytes).expect("alloc W");
+        let d_out2 = session
+            .alloc_bytes((m * n) as usize * std::mem::size_of::<f32>())
+            .expect("alloc C2");
+        let mut pw = d_w.as_device_ptr();
+        let mut pc2 = d_out2.as_device_ptr();
+        let mut params2: [*mut c_void; 6] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pw as *mut u64).cast(),
+            (&mut pc2 as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+        session
+            .launch_kernel_timed(
+                &loaded,
+                "ternary_gemm",
+                (n.div_ceil(16), m.div_ceil(16), 1),
+                (16, 16, 1),
+                0,
+                &mut params2,
+            )
+            .expect("launch ternary_gemm on real GPU");
+        let gpu_t158 = d_out2
+            .copy_to_host_f32((m * n) as usize)
+            .expect("dtoh t158");
+        for (idx, (g, c)) in gpu_t158.iter().zip(&cpu_t158).enumerate() {
+            assert!(
+                (g - c).abs() <= 1e-5,
+                "GPU vs CPU parity failed on ternary_gemm[{idx}]: gpu={g}, cpu={c}"
+            );
+        }
+
+        // 3. Live GPU parity for warp-shuffle `reduce_sum` + zero-padding `Jagged` grouped MoE!
+        let moe_src = r#"
+            fn moe_fwd(
+                x_hbm: Tensor<f32, [6, 8], HBM>,
+                logits_hbm: Tensor<f32, [6, 4], HBM>,
+                w_hbm: Tensor<f32, [4, 8, 6], HBM>,
+            ) -> Tensor<f32, [6, 6], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                let logits = load_reg(load_sram(logits_hbm));
+                let w = load_reg(load_sram(w_hbm));
+                let route = route_topk(logits, 2);
+                let routed = jagged_gather(x, route);
+                let out = silu(grouped_matmul(routed, w));
+                return store_hbm(store_sram(jagged_scatter_add(out, route)));
+            }
+
+            fn row_sum(x_hbm: Tensor<f32, [6, 40], HBM>) -> Tensor<f32, [6, 1], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                return store_hbm(store_sram(reduce_sum(x, 1)));
+            }
+        "#;
+        let moe_mod =
+            lower_program(&check_program(&parse(moe_src).expect("parse")).expect("check"))
+                .expect("lower");
+        let moe_ptx = emit_module_ptx(&moe_mod, ptx_target, &BTreeMap::new()).expect("emit moe");
+        let moe_loaded = session
+            .load_ptx(&moe_ptx)
+            .expect("JIT moe + warp_reduce PTX");
+
+        // Run warp-shuffle row_sum on live GPU and compare vs CPU oracle.
+        let r_host: Vec<f32> = (0..(6 * 40)).map(|i| ((i as f32) * 0.11).sin()).collect();
+        let cpu_sum = run_function(
+            &moe_mod,
+            "row_sum",
+            &[TensorValue {
+                shape: vec![6, 40],
+                tier: MemoryTier::Hbm,
+                data: TensorData::F32(r_host.clone()),
+            }],
+        )
+        .expect("cpu row_sum")
+        .to_f32_vec()
+        .expect("f32");
+
+        let d_in = session.alloc_and_upload_f32(&r_host).expect("d_in");
+        let d_sum = session.alloc_bytes(6 * 4).expect("d_sum");
+        let mut p_in = d_in.as_device_ptr();
+        let mut p_sum = d_sum.as_device_ptr();
+        let mut p_rows = 6_u32;
+        let mut p_cols = 40_u32;
+        let mut sum_params: [*mut c_void; 4] = [
+            (&mut p_in as *mut u64).cast(),
+            (&mut p_sum as *mut u64).cast(),
+            (&mut p_rows as *mut u32).cast(),
+            (&mut p_cols as *mut u32).cast(),
+        ];
+        session
+            .launch_kernel_timed(
+                &moe_loaded,
+                "row_sum_warp_reduce_sum",
+                (6, 1, 1),
+                (32, 1, 1),
+                0,
+                &mut sum_params,
+            )
+            .expect("launch warp reduce");
+        let gpu_sum = d_sum.copy_to_host_f32(6).expect("dtoh sum");
+        for (idx, (g, c)) in gpu_sum.iter().zip(&cpu_sum).enumerate() {
+            assert!(
+                (g - c).abs() <= 1e-5,
+                "GPU warp-shuffle reduce_sum[{idx}] diverged: gpu={g}, cpu={c}"
+            );
+        }
+
+        // Run zero-padding Jagged grouped MoE kernel on live GPU with empty expert 3 (`offsets=[0,4,8,12,12]`)!
+        let d_in_dim = 8_u32;
+        let d_out_dim = 6_u32;
+        let offsets: Vec<u32> = vec![0, 5, 8, 12, 12]; // expert 3 empty!
+        let x_packed: Vec<f32> = (0..(12 * 8))
+            .map(|i| ((i as f32) * 0.21).cos() * 0.5)
+            .collect();
+        let w_exp: Vec<f32> = (0..(4 * 8 * 6))
+            .map(|i| ((i as f32) * 0.19).sin() * 0.5)
+            .collect();
+
+        let d_xp = session.alloc_and_upload_f32(&x_packed).expect("xp");
+        let d_off = session.alloc_and_upload_u32(&offsets).expect("off");
+        let d_we = session.alloc_and_upload_f32(&w_exp).expect("we");
+        let d_yo = session.alloc_bytes(12 * 6 * 4).expect("yo");
+        let mut p_xp = d_xp.as_device_ptr();
+        let mut p_off = d_off.as_device_ptr();
+        let mut p_we = d_we.as_device_ptr();
+        let mut p_yo = d_yo.as_device_ptr();
+        let mut p_di = d_in_dim;
+        let mut p_do = d_out_dim;
+        let mut moe_params: [*mut c_void; 6] = [
+            (&mut p_xp as *mut u64).cast(),
+            (&mut p_off as *mut u64).cast(),
+            (&mut p_we as *mut u64).cast(),
+            (&mut p_yo as *mut u64).cast(),
+            (&mut p_di as *mut u32).cast(),
+            (&mut p_do as *mut u32).cast(),
+        ];
+        session
+            .launch_kernel_timed(
+                &moe_loaded,
+                "moe_fwd_jagged_moe",
+                (d_out_dim.div_ceil(16), 1, 4),
+                (16, 16, 1),
+                0,
+                &mut moe_params,
+            )
+            .expect("launch jagged moe kernel");
+        session.synchronize().expect("sync");
+        let gpu_moe = d_yo.copy_to_host_f32(12 * 6).expect("dtoh moe");
+
+        // Compare against exact CPU math for each expert slice.
+        for e in 0..4 {
+            let st = offsets[e] as usize;
+            let en = offsets[e + 1] as usize;
+            for slot in st..en {
+                for j in 0..6 {
+                    let mut acc = 0.0_f32;
+                    for p in 0..8 {
+                        acc += x_packed[slot * 8 + p] * w_exp[e * 48 + p * 6 + j];
+                    }
+                    let expected = acc / (1.0 + (-acc).exp());
+                    let got = gpu_moe[slot * 6 + j];
+                    assert!(
+                        (got - expected).abs() <= 1e-5,
+                        "GPU Jagged MoE mismatch at expert {e} slot {slot}[{j}]: gpu={got}, expected={expected}"
+                    );
+                }
+            }
+        }
+        let _ = TernaryStorage::Radix3x5(vec![]);
+    }
+}

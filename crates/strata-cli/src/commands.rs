@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use strata_cli::{compile_source, render_all};
+use strata_codegen_ptx::{PtxTarget, emit_module_ptx};
 use strata_ir::{print_module, print_tile_module};
 use strata_opt::{lower_to_tile_ir, optimize_module};
 use strata_roofline::{GpuTarget, analyze_function};
@@ -222,5 +223,85 @@ pub fn cmd_opt(rest: &[String], color: bool) -> ExitCode {
     } else {
         print!("{}", print_module(&opt_mod));
         ExitCode::SUCCESS
+    }
+}
+
+pub fn cmd_emit_ptx(rest: &[String], color: bool) -> ExitCode {
+    let mut file_path: Option<String> = None;
+    let mut target = PtxTarget::Sm80;
+    let mut dims = BTreeMap::new();
+    let mut idx = 0;
+
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--target" => {
+                let Some(t) = rest.get(idx + 1) else {
+                    eprintln!("error: `--target` requires `sm_80`, `sm_90`, or `sm_75`");
+                    return ExitCode::from(2);
+                };
+                match PtxTarget::parse_name(t) {
+                    Some(parsed) => target = parsed,
+                    None => {
+                        eprintln!(
+                            "error: unknown PTX target `{t}` (expected `sm_80`, `sm_90`, or `sm_75`)"
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            "--dims" => {
+                let Some(d) = rest.get(idx + 1) else {
+                    eprintln!("error: `--dims` requires `M=...,K=...,N=...`");
+                    return ExitCode::from(2);
+                };
+                match parse_dims_arg(d) {
+                    Ok(parsed) => dims.extend(parsed),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            arg if arg.starts_with('-') => {
+                eprintln!("error: unknown option `{arg}` for `strata emit-ptx`");
+                return ExitCode::from(2);
+            }
+            p => {
+                file_path = Some(p.to_owned());
+                idx += 1;
+            }
+        }
+    }
+
+    let Some(path) = file_path else {
+        eprintln!("error: `strata emit-ptx` requires `<file.str>`");
+        return ExitCode::from(2);
+    };
+    let source = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: failed to read `{path}`: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let module = match compile_source(&path, &source, color) {
+        Ok(m) => m,
+        Err(rendered) => {
+            eprint!("{rendered}");
+            return ExitCode::from(1);
+        }
+    };
+
+    match emit_module_ptx(&module, target, &dims) {
+        Ok(ptx) => {
+            print!("{ptx}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("PTX emission error: {err}");
+            ExitCode::from(1)
+        }
     }
 }

@@ -1,0 +1,17 @@
+[package]
+name = "strata-codegen-ptx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+strata-types.workspace = true
+strata-ir.workspace = true
+strata-roofline.workspace = true
+strata-opt.workspace = true
+
+[dev-dependencies]
+strata-syntax.workspace = true
+
+[lints]
+workspace = true

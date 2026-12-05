@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def check_no_stubs() -> bool:
     """Defense-in-depth scan verifying zero todo!/unimplemented! macros in crates/."""
-    print("==> [1/12] Zero-stub static check (crates/)", flush=True)
+    print("==> [1/15] Zero-stub static check (crates/)", flush=True)
     pattern = re.compile(r"\b(todo|unimplemented)!\s*\(")
     violations: list[str] = []
     for rs_file in sorted((ROOT / "crates").rglob("*.rs")):
@@ -54,26 +56,26 @@ def main() -> int:
         return 1
 
     steps = [
-        ("[2/12] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
+        ("[2/15] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
         (
-            "[3/12] Strict Clippy lint",
+            "[3/15] Strict Clippy lint",
             ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
         ),
-        ("[4/12] Workspace tests", ["cargo", "test", "--workspace"]),
+        ("[4/15] Workspace tests", ["cargo", "test", "--workspace"]),
         (
-            "[5/12] CLI check smoke (examples/matmul.str)",
+            "[5/15] CLI check smoke (examples/matmul.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "check", "examples/matmul.str"],
         ),
         (
-            "[6/12] CLI ir smoke (examples/matmul.str)",
+            "[6/15] CLI ir smoke (examples/matmul.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "ir", "examples/matmul.str"],
         ),
         (
-            "[7/12] CLI run smoke (examples/matmul.str)",
+            "[7/15] CLI run smoke (examples/matmul.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "run", "examples/matmul.str"],
         ),
         (
-            "[8/12] CLI grad + remat smoke (examples/autodiff_mlp.str)",
+            "[8/15] CLI grad + remat smoke (examples/autodiff_mlp.str)",
             [
                 "cargo",
                 "run",
@@ -90,7 +92,7 @@ def main() -> int:
             ],
         ),
         (
-            "[9/12] CLI roofline smoke (examples/matmul.str on A100)",
+            "[9/15] CLI roofline smoke (examples/matmul.str on A100)",
             [
                 "cargo",
                 "run",
@@ -109,7 +111,7 @@ def main() -> int:
             ],
         ),
         (
-            "[10/12] CLI opt --tile smoke (examples/matmul.str on H100)",
+            "[10/15] CLI opt --tile smoke (examples/matmul.str on H100)",
             [
                 "cargo",
                 "run",
@@ -127,11 +129,11 @@ def main() -> int:
             ],
         ),
         (
-            "[11/12] CLI run smoke (examples/moe_jagged.str)",
+            "[11/15] CLI run smoke (examples/moe_jagged.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "run", "examples/moe_jagged.str"],
         ),
         (
-            "[12/12] CLI grad smoke (examples/moe_jagged.str)",
+            "[12/15] CLI grad smoke (examples/moe_jagged.str)",
             [
                 "cargo",
                 "run",
@@ -145,14 +147,72 @@ def main() -> int:
                 "moe_loss",
             ],
         ),
+        (
+            "[13/15] CLI emit-ptx smoke (examples/matmul.str on sm_80)",
+            [
+                "cargo",
+                "run",
+                "--quiet",
+                "-p",
+                "strata-cli",
+                "--",
+                "emit-ptx",
+                "examples/matmul.str",
+                "--target",
+                "sm_80",
+                "--dims",
+                "M=4096,K=4096,N=4096",
+            ],
+        ),
+        (
+            "[14/15] CLI emit-ptx smoke (examples/moe_jagged.str on sm_90)",
+            [
+                "cargo",
+                "run",
+                "--quiet",
+                "-p",
+                "strata-cli",
+                "--",
+                "emit-ptx",
+                "examples/moe_jagged.str",
+                "--target",
+                "sm_90",
+            ],
+        ),
     ]
 
     for label, cmd in steps:
         if not run_step(label, cmd):
             return 1
 
-    print("\nALL GATE CHECKS PASSED.")
+    if not check_ptxas_if_installed():
+        return 1
+
+    print("\nALL GATE CHECKS PASSED.", flush=True)
     return 0
+
+
+def check_ptxas_if_installed() -> bool:
+    print("\n==> [15/15] Optional ptxas hardware assembler check", flush=True)
+    ptxas = shutil.which("ptxas")
+    if not ptxas:
+        print("OK: ptxas not installed locally; in-tree PTX verifier + live CUDA JIT tests cover validation.", flush=True)
+        return True
+    for snap_rel, arch in [
+        ("tests/ptx/gemm_epilogue.sm_80.ptx", "sm_80"),
+        ("tests/ptx/gemm_epilogue.sm_90.ptx", "sm_90"),
+        ("tests/ptx/ternary_gemm.sm_80.ptx", "sm_80"),
+        ("tests/ptx/jagged_moe.sm_90.ptx", "sm_90"),
+    ]:
+        with tempfile.NamedTemporaryFile(suffix=".cubin", delete=False) as tf:
+            cubin = pathlib.Path(tf.name)
+        proc = subprocess.run([ptxas, f"-arch={arch}", str(ROOT / snap_rel), "-o", str(cubin)], cwd=ROOT)
+        cubin.unlink(missing_ok=True)
+        if proc.returncode != 0:
+            print(f"FAIL: ptxas rejected {snap_rel} for {arch}", flush=True)
+            return False
+    print("OK: ptxas assembled all golden PTX snapshots cleanly.", flush=True)
+    return True
 
 
 if __name__ == "__main__":

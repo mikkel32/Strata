@@ -1,0 +1,227 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+use std::fmt;
+
+pub type CuResult = c_int;
+pub type CuDevice = c_int;
+pub type CuContext = *mut c_void;
+pub type CuModule = *mut c_void;
+pub type CuFunction = *mut c_void;
+pub type CuStream = *mut c_void;
+pub type CuEvent = *mut c_void;
+pub type CuDevicePtr = u64;
+
+pub const CUDA_SUCCESS: CuResult = 0;
+pub const CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT: c_int = 16;
+pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
+pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: c_int = 76;
+pub const CU_JIT_ERROR_LOG_BUFFER: c_int = 5;
+pub const CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES: c_int = 6;
+
+pub type FnCuInit = unsafe extern "system" fn(c_uint) -> CuResult;
+pub type FnCuDeviceGetCount = unsafe extern "system" fn(*mut c_int) -> CuResult;
+pub type FnCuDeviceGet = unsafe extern "system" fn(*mut CuDevice, c_int) -> CuResult;
+pub type FnCuDeviceGetName = unsafe extern "system" fn(*mut c_char, c_int, CuDevice) -> CuResult;
+pub type FnCuDeviceGetAttribute =
+    unsafe extern "system" fn(*mut c_int, c_int, CuDevice) -> CuResult;
+pub type FnCuDeviceTotalMem = unsafe extern "system" fn(*mut usize, CuDevice) -> CuResult;
+pub type FnCuCtxCreate = unsafe extern "system" fn(*mut CuContext, c_uint, CuDevice) -> CuResult;
+pub type FnCuCtxDestroy = unsafe extern "system" fn(CuContext) -> CuResult;
+pub type FnCuCtxSynchronize = unsafe extern "system" fn() -> CuResult;
+pub type FnCuMemAlloc = unsafe extern "system" fn(*mut CuDevicePtr, usize) -> CuResult;
+pub type FnCuMemFree = unsafe extern "system" fn(CuDevicePtr) -> CuResult;
+pub type FnCuMemcpyHtoD = unsafe extern "system" fn(CuDevicePtr, *const c_void, usize) -> CuResult;
+pub type FnCuMemcpyDtoH = unsafe extern "system" fn(*mut c_void, CuDevicePtr, usize) -> CuResult;
+pub type FnCuModuleLoadDataEx = unsafe extern "system" fn(
+    *mut CuModule,
+    *const c_void,
+    c_uint,
+    *mut c_int,
+    *mut *mut c_void,
+) -> CuResult;
+pub type FnCuModuleUnload = unsafe extern "system" fn(CuModule) -> CuResult;
+pub type FnCuModuleGetFunction =
+    unsafe extern "system" fn(*mut CuFunction, CuModule, *const c_char) -> CuResult;
+pub type FnCuLaunchKernel = unsafe extern "system" fn(
+    CuFunction,
+    c_uint,
+    c_uint,
+    c_uint,
+    c_uint,
+    c_uint,
+    c_uint,
+    c_uint,
+    CuStream,
+    *mut *mut c_void,
+    *mut *mut c_void,
+) -> CuResult;
+pub type FnCuEventCreate = unsafe extern "system" fn(*mut CuEvent, c_uint) -> CuResult;
+pub type FnCuEventDestroy = unsafe extern "system" fn(CuEvent) -> CuResult;
+pub type FnCuEventRecord = unsafe extern "system" fn(CuEvent, CuStream) -> CuResult;
+pub type FnCuEventSynchronize = unsafe extern "system" fn(CuEvent) -> CuResult;
+pub type FnCuEventElapsedTime = unsafe extern "system" fn(*mut f32, CuEvent, CuEvent) -> CuResult;
+
+#[cfg(windows)]
+mod os_dl {
+    use std::ffi::{c_char, c_int, c_void};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryA(lp_lib_file_name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(h_lib_module: *mut c_void) -> c_int;
+    }
+
+    pub unsafe fn open_cuda_lib() -> Option<*mut c_void> {
+        let h = unsafe { LoadLibraryA(c"nvcuda.dll".as_ptr()) };
+        if h.is_null() { None } else { Some(h) }
+    }
+
+    pub unsafe fn get_sym(lib: *mut c_void, name: &std::ffi::CStr) -> Option<*mut c_void> {
+        let p = unsafe { GetProcAddress(lib, name.as_ptr()) };
+        if p.is_null() { None } else { Some(p) }
+    }
+
+    pub unsafe fn close_lib(lib: *mut c_void) {
+        let _ = unsafe { FreeLibrary(lib) };
+    }
+}
+
+#[cfg(unix)]
+mod os_dl {
+    use std::ffi::{c_char, c_int, c_void};
+
+    const RTLD_NOW: c_int = 2;
+
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+    }
+
+    pub unsafe fn open_cuda_lib() -> Option<*mut c_void> {
+        for cand in [c"libcuda.so.1", c"libcuda.so"] {
+            let h = unsafe { dlopen(cand.as_ptr(), RTLD_NOW) };
+            if !h.is_null() {
+                return Some(h);
+            }
+        }
+        None
+    }
+
+    pub unsafe fn get_sym(lib: *mut c_void, name: &std::ffi::CStr) -> Option<*mut c_void> {
+        let p = unsafe { dlsym(lib, name.as_ptr()) };
+        if p.is_null() { None } else { Some(p) }
+    }
+
+    pub unsafe fn close_lib(lib: *mut c_void) {
+        let _ = unsafe { dlclose(lib) };
+    }
+}
+
+/// Dynamically loaded CUDA Driver API function table.
+pub struct CudaApi {
+    lib: *mut c_void,
+    pub cu_init: FnCuInit,
+    pub cu_device_get_count: FnCuDeviceGetCount,
+    pub cu_device_get: FnCuDeviceGet,
+    pub cu_device_get_name: FnCuDeviceGetName,
+    pub cu_device_get_attribute: FnCuDeviceGetAttribute,
+    pub cu_device_total_mem: FnCuDeviceTotalMem,
+    pub cu_ctx_create: FnCuCtxCreate,
+    pub cu_ctx_destroy: FnCuCtxDestroy,
+    pub cu_ctx_synchronize: FnCuCtxSynchronize,
+    pub cu_mem_alloc: FnCuMemAlloc,
+    pub cu_mem_free: FnCuMemFree,
+    pub cu_memcpy_htod: FnCuMemcpyHtoD,
+    pub cu_memcpy_dtoh: FnCuMemcpyDtoH,
+    pub cu_module_load_data_ex: FnCuModuleLoadDataEx,
+    pub cu_module_unload: FnCuModuleUnload,
+    pub cu_module_get_function: FnCuModuleGetFunction,
+    pub cu_launch_kernel: FnCuLaunchKernel,
+    pub cu_event_create: FnCuEventCreate,
+    pub cu_event_destroy: FnCuEventDestroy,
+    pub cu_event_record: FnCuEventRecord,
+    pub cu_event_synchronize: FnCuEventSynchronize,
+    pub cu_event_elapsed_time: FnCuEventElapsedTime,
+}
+
+impl fmt::Debug for CudaApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CudaApi").finish_non_exhaustive()
+    }
+}
+
+unsafe fn load_fn<T: Copy>(
+    lib: *mut c_void,
+    primary: &CStr,
+    fallback: Option<&CStr>,
+) -> Result<T, String> {
+    let raw = unsafe { os_dl::get_sym(lib, primary) }
+        .or_else(|| fallback.and_then(|fb| unsafe { os_dl::get_sym(lib, fb) }))
+        .ok_or_else(|| format!("missing CUDA driver symbol `{}`", primary.to_string_lossy()))?;
+    // SAFETY: Caller supplies the exact ABI-matched `extern "system" fn` type for this symbol.
+    Ok(unsafe { std::mem::transmute_copy(&raw) })
+}
+
+impl CudaApi {
+    pub fn load() -> Result<Self, String> {
+        let Some(lib) = (unsafe { os_dl::open_cuda_lib() }) else {
+            return Err(
+                "NVIDIA CUDA driver library (`nvcuda.dll` / `libcuda.so`) not found".to_owned(),
+            );
+        };
+        let loaded = (|| -> Result<Self, String> {
+            // SAFETY: Every signature matches the official NVIDIA CUDA Driver API v2 ABI.
+            unsafe {
+                Ok(Self {
+                    lib,
+                    cu_init: load_fn(lib, c"cuInit", None)?,
+                    cu_device_get_count: load_fn(lib, c"cuDeviceGetCount", None)?,
+                    cu_device_get: load_fn(lib, c"cuDeviceGet", None)?,
+                    cu_device_get_name: load_fn(lib, c"cuDeviceGetName", None)?,
+                    cu_device_get_attribute: load_fn(lib, c"cuDeviceGetAttribute", None)?,
+                    cu_device_total_mem: load_fn(
+                        lib,
+                        c"cuDeviceTotalMem_v2",
+                        Some(c"cuDeviceTotalMem"),
+                    )?,
+                    cu_ctx_create: load_fn(lib, c"cuCtxCreate_v2", Some(c"cuCtxCreate"))?,
+                    cu_ctx_destroy: load_fn(lib, c"cuCtxDestroy_v2", Some(c"cuCtxDestroy"))?,
+                    cu_ctx_synchronize: load_fn(lib, c"cuCtxSynchronize", None)?,
+                    cu_mem_alloc: load_fn(lib, c"cuMemAlloc_v2", Some(c"cuMemAlloc"))?,
+                    cu_mem_free: load_fn(lib, c"cuMemFree_v2", Some(c"cuMemFree"))?,
+                    cu_memcpy_htod: load_fn(lib, c"cuMemcpyHtoD_v2", Some(c"cuMemcpyHtoD"))?,
+                    cu_memcpy_dtoh: load_fn(lib, c"cuMemcpyDtoH_v2", Some(c"cuMemcpyDtoH"))?,
+                    cu_module_load_data_ex: load_fn(lib, c"cuModuleLoadDataEx", None)?,
+                    cu_module_unload: load_fn(lib, c"cuModuleUnload", None)?,
+                    cu_module_get_function: load_fn(lib, c"cuModuleGetFunction", None)?,
+                    cu_launch_kernel: load_fn(lib, c"cuLaunchKernel", None)?,
+                    cu_event_create: load_fn(lib, c"cuEventCreate", None)?,
+                    cu_event_destroy: load_fn(lib, c"cuEventDestroy_v2", Some(c"cuEventDestroy"))?,
+                    cu_event_record: load_fn(lib, c"cuEventRecord", None)?,
+                    cu_event_synchronize: load_fn(lib, c"cuEventSynchronize", None)?,
+                    cu_event_elapsed_time: load_fn(lib, c"cuEventElapsedTime", None)?,
+                })
+            }
+        })();
+        if loaded.is_err() {
+            unsafe { os_dl::close_lib(lib) };
+        }
+        loaded
+    }
+}
+
+impl Drop for CudaApi {
+    fn drop(&mut self) {
+        if !self.lib.is_null() {
+            unsafe { os_dl::close_lib(self.lib) };
+            self.lib = std::ptr::null_mut();
+        }
+    }
+}
+
+pub fn to_c_string(s: &str) -> Result<CString, String> {
+    CString::new(s).map_err(|_| "string contains interior NUL byte".to_owned())
+}

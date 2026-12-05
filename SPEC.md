@@ -268,5 +268,21 @@ let state = for i in 0..N step S init(acc = init_val) {
 - Differentiable `TensorIR` ops: `route_topk`, `jagged_gather`, `grouped_matmul`, `grouped_matmul_grad_w`, `jagged_scatter_add`, `route_topk_grad`, `jagged_fill`, plus elementwise `Binary`/`Unary` ops on `Jagged`.
 - `TileIR` provides LPT warp-balanced tile scheduling (`schedule_jagged_work_tiles` + `verify_jagged_dispatch_plan`) skipping empty experts.
 
+---
+
+## 9. Milestone 4 Extensions — Pure-Rust NVIDIA PTX Backend & Dynamic CUDA Runtime
+
+### 9.1 Direct PTX 8.0+ Emission (`strata-codegen-ptx`)
+- Pure-Rust PTX emitter (`unsafe_code = "forbid"`, zero LLVM/C++ FFI) targeting `sm_80` (A100, `.version 8.0`), `sm_90` (H100, `.version 8.3`), and `sm_75` (Turing fallback for live local GPU execution).
+- Emits shared-memory-tiled GEMMs with multi-stage `cp.async.ca.shared.global` / `cp.async.commit_group` / `cp.async.wait_group` / `bar.sync 0` pipelines (`sm_80`/`sm_90`), fused register-level branchless `t1.58` (`Radix3x5`) unpacking, fused activation/bias epilogues, warp-shuffle (`shfl.sync.bfly.b32`) reductions, and zero-padding CSR `Jagged` grouped MoE kernels.
+- Strict in-tree PTX structural verifier (`verify_ptx`) validates headers, target ISA legality, balanced braces, declared register banks, def-before-use virtual registers, non-predicated `bar.sync`, async copy synchronization ordering, and per-SM shared memory capacity bounds.
+- Exposed via `strata emit-ptx <file.str> --target sm_80|sm_90|sm_75 [--dims ...]`.
+
+### 9.2 Dynamic CUDA Driver Runtime (`strata-runtime`)
+- Dynamically loads `nvcuda.dll` (Windows) or `libcuda.so.1` / `libcuda.so` (Linux) with minimal isolated FFI (`src/ffi.rs`); degrades gracefully when no CUDA driver/GPU is installed.
+- Supports device discovery (`detect_cuda_devices`), RAII VRAM allocations with peak/live VRAM tracking, `cuModuleLoadDataEx` PTX JIT compilation with error-log capture, and CUDA hardware event microsecond timing (`cuEventElapsedTime`).
+- Includes `bench/run_on_gpu.py` turnkey Linux/Colab A100/H100 runner.
+
+
 
 

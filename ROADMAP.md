@@ -29,7 +29,7 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 - [x] **Milestone 1:** Full training ops (`div`, `exp`, `log`, `rsqrt`, `sin`, `cos`, `tanh`, `reduce_*`, `broadcast`, `reshape`, N-D `transpose`, `slice`, `concat`, `gather`, `scatter_add`, `i32`, tuples, bounded `for` loops), `strata-autodiff` pure `TensorIR -> TensorIR` VJP + STE + `vram_cap` rematerialization, `strata grad`, and central finite-difference suite (`<= 1e-4`).
 - [x] **Milestone 2:** `TileIR` dialect + verifier, `strata-roofline` (A100/H100/B200), `strata-opt` (DCE, CSE, redundant move elim, fusion, bit-unpack sinking, async pipelining, roofline auto-tiling), `strata roofline`.
 - [x] **Milestone 3:** Multi-layout `t1.58` codecs (`Radix3x5`, `TwoBitFast`, `BitcosSparse`), `u2`/`fp4` with STE, native zero-padding `Jagged` sparse MoE tensors and grouped matmul.
-- [ ] **Milestone 4:** Pure-Rust `strata-codegen-ptx` (`sm_80`/`sm_90`) + in-tree PTX verifier + `strata-runtime` dynamic CUDA driver loader + `bench/run_on_gpu.py`.
+- [x] **Milestone 4:** Pure-Rust `strata-codegen-ptx` (`sm_80`/`sm_90`) + in-tree PTX verifier + `strata-runtime` dynamic CUDA driver loader + `bench/run_on_gpu.py`.
 - [ ] **Milestone 5:** `SchedIR` persistent `@step` megakernels + `std/` library (`std/nn.str`, `std/quant.str`, `std/optim.str`) + `use` module imports.
 - [ ] **Milestone 6:** `strata fmt`, `crates/strata-lsp`, and `bench/` PyTorch/Triton head-to-head suite + `strata bench`.
 - [ ] **Milestone 7:** `examples/train_tiny_lm.str` Sparse Ternary MoE Transformer LM + `bench/baselines/tiny_lm_torch.py` passing all 5 Boss-Fight criteria.

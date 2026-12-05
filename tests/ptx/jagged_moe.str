@@ -1,0 +1,13 @@
+fn moe_layer(
+    x_hbm: Tensor<f32, [8, 16], HBM>,
+    logits_hbm: Tensor<f32, [8, 4], HBM>,
+    w_hbm: Tensor<f32, [4, 16, 16], HBM>,
+) -> Tensor<f32, [8, 16], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let logits = load_reg(load_sram(logits_hbm));
+    let w = load_reg(load_sram(w_hbm));
+    let route = route_topk(logits, 2);
+    let routed = jagged_gather(x, route);
+    let out = silu(grouped_matmul(routed, w));
+    return store_hbm(store_sram(jagged_scatter_add(out, route)));
+}

@@ -1,0 +1,26 @@
+[package]
+name = "strata-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+strata-types.workspace = true
+strata-codegen-ptx.workspace = true
+
+[dev-dependencies]
+strata-syntax.workspace = true
+strata-ir.workspace = true
+strata-opt.workspace = true
+strata-codegen-cpu.workspace = true
+
+[lints.rust]
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "warn"

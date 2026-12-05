@@ -8,6 +8,8 @@ members = [
     "crates/strata-roofline",
     "crates/strata-opt",
     "crates/strata-codegen-cpu",
+    "crates/strata-codegen-ptx",
+    "crates/strata-runtime",
     "crates/strata-cli",
 ]
 
@@ -25,6 +27,8 @@ strata-autodiff = { path = "crates/strata-autodiff" }
 strata-roofline = { path = "crates/strata-roofline" }
 strata-opt = { path = "crates/strata-opt" }
 strata-codegen-cpu = { path = "crates/strata-codegen-cpu" }
+strata-codegen-ptx = { path = "crates/strata-codegen-ptx" }
+strata-runtime = { path = "crates/strata-runtime" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

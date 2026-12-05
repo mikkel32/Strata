@@ -1,0 +1,9 @@
+fn ternary_gemm_relu<M, K, N>(
+    x: Tensor<f32, [M, K], HBM>,
+    w: Tensor<t1.58, [K, N], HBM>,
+) -> Tensor<f32, [M, N], HBM> {
+    let xr = load_reg(load_sram(x));
+    let wr = unpack<f32>(load_reg(load_sram(w)));
+    let y = relu(matmul(xr, wr));
+    return store_hbm(store_sram(y));
+}
