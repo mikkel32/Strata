@@ -49,7 +49,7 @@ def main() -> int:
         ("examples/matmul.str", "M=4096,K=4096,N=4096"),
         ("examples/moe_jagged.str", ""),
     ]:
-        cmd = [str(strata_bin), "emit-ptx", example, "--target", args.target]
+        cmd = [str(strata_bin), "emit-ptx", example, "--target", args.target, "--verify-cubin"]
         if dims:
             cmd.extend(["--dims", dims])
         proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)

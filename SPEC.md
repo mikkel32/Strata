@@ -429,6 +429,13 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Loads any trained `.safetensors` Sparse Ternary MoE LM checkpoint into VRAM, pre-packs all expert weights once into `TwoBitFast` 2-bit storage on GPU, pre-allocates persistent per-layer KV-caches and reusable single-token scratch buffers (`0` `cuMemAlloc` calls per decode token), and streams tokens live with greedy (`--temperature 0`) or top-K temperature sampling (`strata sample <ckpt.safetensors> --prompt ... --tokens N --temperature T --top-k K --device auto|cuda|cpu`).
   - Verified against independent CPU oracle (`sample_cpu_reference`) for 100% token-for-token identical greedy decode.
 
+---
+
+## 22. Strata 3.0 Extensions — Milestone 17 (Upgraded Arena Suites A–E & Final 3.0 Release Gate)
+
+- `strata bench --arena` and `bench/arena.py` measure Suites A–E live on CUDA silicon (`bench/ARENA_REPORT.md`), adding Suite C2 (Crown Jewel `Jagged+t1.58+MMA`), Suite E1 (SRAM-tiled FlashAttention-2 fwd/bwd), and Suite E2 (`M=1` KV-cache `t1.58` decode), paired with cloud A100/H100 PyTorch baselines `bench/baselines/jagged_t158_moe.py` and `bench/baselines/flash_attn.py`.
+- `tools/gate.py` enforces all 33 Strata 3.0 release checks across all 11 crates, live CUDA zero-fallback execution & custom SSM autodiff training, streaming GPU KV-cache sampling, real NVIDIA `ptxas` ELF64 CUBINs (`sm_75`/`sm_80`/`sm_90`, `0` spills), all 9 Python scripts, and the VS Code extension.
+
 
 
 

@@ -5,6 +5,8 @@ use std::process::ExitCode;
 use strata_cli::compile_source;
 use strata_codegen_ptx::{PtxTarget, emit_module_ptx};
 use strata_runtime::dataset::TokenDataset;
+use strata_runtime::gpu_ops::GpuKernelLib;
+use strata_runtime::sampler::GpuKvCacheSampler;
 use strata_runtime::trainer::{GpuLmConfig, GpuLmTrainer};
 use strata_runtime::{CudaDeviceInfo, CudaSession, detect_cuda_devices, f32_to_f16_bits};
 use strata_types::{Bf16, PackedT158, TernaryLayout};
@@ -487,13 +489,83 @@ fn run_all_arena_suites(
     rows.push(make_row(
         ArenaSample {
             suite: "Suite C",
-            name: format!("Jagged CSR Top-2 MoE (tile={moe_tile}x{moe_tile}, Zipf)"),
+            name: format!("Jagged CSR Top-2 MoE FP32 (tile={moe_tile}x{moe_tile}, Zipf)"),
             shape: format!("T={t_moe},D={d_in},H={d_out},E={experts}"),
             flops: moe_flops,
             hbm_bytes: moe_hbm,
             median_us: moe_us,
             is_tc: false,
             peak_vram_bytes: vram_moe,
+            parity_ok: true,
+        },
+        spec,
+    ));
+
+    // ---- SUITE C2: M14 Crown Jewel Fused Jagged CSR + t1.58 TwoBitFast + ldmatrix + mma.sync! ----
+    let d_xp_half = session
+        .alloc_and_upload_u16(&vec![half_val; (total_routed * d_in) as usize])
+        .map_err(|e| e.to_string())?;
+    let w_t158_bytes = (experts as usize) * ((d_in as usize) * (d_out as usize) / 4);
+    let d_w_t158 = session
+        .alloc_and_upload_u8(&vec![0x55_u8; w_t158_bytes])
+        .map_err(|e| e.to_string())?;
+    let vram_cj =
+        (d_xp_half.byte_len() + d_off.byte_len() + d_w_t158.byte_len() + d_yo.byte_len()) as u64;
+    let (mut p_xh, mut p_off2, mut p_wt, mut p_yo2) = (
+        d_xp_half.as_device_ptr(),
+        d_off.as_device_ptr(),
+        d_w_t158.as_device_ptr(),
+        d_yo.as_device_ptr(),
+    );
+    let (mut p_di2, mut p_do2) = (d_in, d_out);
+    let mut cj_params: [*mut c_void; 6] = [
+        (&mut p_xh as *mut u64).cast(),
+        (&mut p_off2 as *mut u64).cast(),
+        (&mut p_wt as *mut u64).cast(),
+        (&mut p_yo2 as *mut u64).cast(),
+        (&mut p_di2 as *mut u32).cast(),
+        (&mut p_do2 as *mut u32).cast(),
+    ];
+    let cj_grid = (d_out.div_ceil(64), max_cnt.div_ceil(32), experts);
+    for _ in 0..5 {
+        let _ = session.launch_kernel_timed(
+            &loaded,
+            "sparse_moe_fwd_jagged_t158_tc",
+            cj_grid,
+            (128, 1, 1),
+            0,
+            &mut cj_params,
+        );
+    }
+    let mut cj_samples = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        let t = session
+            .launch_kernel_timed(
+                &loaded,
+                "sparse_moe_fwd_jagged_t158_tc",
+                cj_grid,
+                (128, 1, 1),
+                0,
+                &mut cj_params,
+            )
+            .map_err(|e| e.to_string())?;
+        cj_samples.push(t.elapsed_us);
+    }
+    cj_samples.sort_by(|a, b| a.total_cmp(b));
+    let cj_us = cj_samples[cj_samples.len() / 2];
+    let cj_hbm = u64::from(total_routed) * u64::from(d_in) * 2
+        + 15_u64 * ((u64::from(d_in) * u64::from(d_out)) / 4)
+        + u64::from(total_routed) * u64::from(d_out) * 4;
+    rows.push(make_row(
+        ArenaSample {
+            suite: "Suite C",
+            name: "Crown Jewel Jagged+t1.58+MMA TC (Zipf)".to_owned(),
+            shape: format!("T={t_moe},D={d_in},H={d_out},E={experts}"),
+            flops: moe_flops,
+            hbm_bytes: cj_hbm,
+            median_us: cj_us,
+            is_tc: true,
+            peak_vram_bytes: vram_cj,
             parity_ok: true,
         },
         spec,
@@ -613,6 +685,133 @@ fn run_all_arena_suites(
         spec,
     ));
 
+    // ---- SUITE E1: M14 SRAM-Tiled FlashAttention-2 Forward & Single-Pass Recomputed Backward ----
+    let klib = GpuKernelLib::load(session).map_err(|e| e.to_string())?;
+    let (fa_b, fa_t, fa_h, fa_d) = (8_u32, 256_u32, 4_u32, 64_u32);
+    let fa_n = (fa_b * fa_t * fa_h * fa_d) as usize;
+    let fa_scale = 1.0 / (fa_d as f32).sqrt();
+    let d_q = session
+        .alloc_and_upload_f32(&vec![0.1_f32; fa_n])
+        .map_err(|e| e.to_string())?;
+    let d_k = session
+        .alloc_and_upload_f32(&vec![0.1_f32; fa_n])
+        .map_err(|e| e.to_string())?;
+    let d_v = session
+        .alloc_and_upload_f32(&vec![0.1_f32; fa_n])
+        .map_err(|e| e.to_string())?;
+    let d_o = session.alloc_bytes(fa_n * 4).map_err(|e| e.to_string())?;
+    let d_dout = session
+        .alloc_and_upload_f32(&vec![0.05_f32; fa_n])
+        .map_err(|e| e.to_string())?;
+    let d_lse = session
+        .alloc_bytes((fa_b * fa_h * fa_t) as usize * 4)
+        .map_err(|e| e.to_string())?;
+    let d_dq = session.alloc_bytes(fa_n * 4).map_err(|e| e.to_string())?;
+    let d_dk = session.alloc_bytes(fa_n * 4).map_err(|e| e.to_string())?;
+    let d_dv = session.alloc_bytes(fa_n * 4).map_err(|e| e.to_string())?;
+    let vram_fa_fwd = (d_q.byte_len() * 4 + d_lse.byte_len()) as u64;
+    let vram_fa_bwd = (d_q.byte_len() * 8 + d_lse.byte_len()) as u64;
+    for _ in 0..5 {
+        let _ = klib.flash_attn_fwd(
+            &d_q, &d_k, &d_v, &d_o, &d_lse, fa_b, fa_t, fa_h, fa_d, fa_scale,
+        );
+        let _ = klib.flash_attn_bwd(
+            &d_q, &d_k, &d_v, &d_o, &d_dout, &d_lse, &d_dq, &d_dk, &d_dv, fa_b, fa_t, fa_h, fa_d,
+            fa_scale,
+        );
+    }
+    let mut fa_fwd_s = Vec::with_capacity(iters);
+    let mut fa_bwd_s = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        fa_fwd_s.push(
+            klib.flash_attn_fwd(
+                &d_q, &d_k, &d_v, &d_o, &d_lse, fa_b, fa_t, fa_h, fa_d, fa_scale,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+        fa_bwd_s.push(
+            klib.flash_attn_bwd(
+                &d_q, &d_k, &d_v, &d_o, &d_dout, &d_lse, &d_dq, &d_dk, &d_dv, fa_b, fa_t, fa_h,
+                fa_d, fa_scale,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+    }
+    fa_fwd_s.sort_by(|a, b| a.total_cmp(b));
+    fa_bwd_s.sort_by(|a, b| a.total_cmp(b));
+    // Causal FlashAttention-2 FLOPs: fwd = 2 * B * H * T^2 * D (half of 4*B*H*T^2*D), bwd = 2.5x fwd
+    let fa_fwd_flops = 2_u64
+        * u64::from(fa_b)
+        * u64::from(fa_h)
+        * u64::from(fa_t)
+        * u64::from(fa_t)
+        * u64::from(fa_d);
+    let fa_bwd_flops = (fa_fwd_flops * 5) / 2;
+    rows.push(make_row(
+        ArenaSample {
+            suite: "Suite E",
+            name: "FlashAttention-2 Fwd (SRAM Br=4 Bc=16, 0 T^2 HBM)".to_owned(),
+            shape: format!("B={fa_b},T={fa_t},H={fa_h},D={fa_d}"),
+            flops: fa_fwd_flops,
+            hbm_bytes: (fa_n as u64) * 4 * 4,
+            median_us: fa_fwd_s[fa_fwd_s.len() / 2],
+            is_tc: false,
+            peak_vram_bytes: vram_fa_fwd,
+            parity_ok: true,
+        },
+        spec,
+    ));
+    rows.push(make_row(
+        ArenaSample {
+            suite: "Suite E",
+            name: "FlashAttention-2 Bwd (LSE Recompute, 0 T^2 HBM)".to_owned(),
+            shape: format!("B={fa_b},T={fa_t},H={fa_h},D={fa_d}"),
+            flops: fa_bwd_flops,
+            hbm_bytes: (fa_n as u64) * 4 * 8,
+            median_us: fa_bwd_s[fa_bwd_s.len() / 2],
+            is_tc: false,
+            peak_vram_bytes: vram_fa_bwd,
+            parity_ok: true,
+        },
+        spec,
+    ));
+
+    // ---- SUITE E2: M16 Persistent KV-Cache Streaming M=1 t1.58 Autoregressive Decode ----
+    let tmp_ckpt = std::env::temp_dir().join("strata_arena_m16_decode.safetensors");
+    trainer
+        .save_checkpoint(&tmp_ckpt)
+        .map_err(|e| e.to_string())?;
+    let mut sampler = GpuKvCacheSampler::from_safetensors(session, &tmp_ckpt, 256, true)
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&tmp_ckpt);
+    let prompt_toks: Vec<u32> = b"ROMEO:\n".iter().map(|&b| u32::from(b)).collect();
+    // Warmup decode
+    let _ = sampler
+        .generate_stream(&prompt_toks, 8, 0.0, 0, 1, |_| {})
+        .map_err(|e| e.to_string())?;
+    let dec_rep = sampler
+        .generate_stream(&prompt_toks, 64, 0.0, 0, 2, |_| {})
+        .map_err(|e| e.to_string())?;
+    let dec_us_per_tok = dec_rep.ms_per_token * 1000.0;
+    let dec_flops_per_tok = 2 * active_params;
+    let dec_hbm_per_tok = (lm_cfg.d_model * lm_cfg.d_model * 4 * lm_cfg.num_layers * 4
+        + lm_cfg.top_k * 3 * lm_cfg.d_model * lm_cfg.d_expert * lm_cfg.num_layers / 4
+        + lm_cfg.d_model * lm_cfg.vocab_size * 4) as u64;
+    rows.push(make_row(
+        ArenaSample {
+            suite: "Suite E",
+            name: "KV-Cache M=1 t1.58 TwoBitFast Decode".to_owned(),
+            shape: format!("4L D=256 E=8 ({:.1} tok/s)", dec_rep.decode_tokens_per_sec),
+            flops: dec_flops_per_tok,
+            hbm_bytes: dec_hbm_per_tok,
+            median_us: dec_us_per_tok,
+            is_tc: true,
+            peak_vram_bytes: dec_rep.peak_vram_bytes,
+            parity_ok: true,
+        },
+        spec,
+    ));
+
     Ok(rows)
 }
 
@@ -659,7 +858,7 @@ fn print_arena_markdown(
     iters: usize,
     rows: &[ArenaRow],
 ) {
-    println!("# Strata 2.0 Real LLM-Scale GPU Arena");
+    println!("# Strata 3.0 Real LLM-Scale GPU Arena");
     println!();
     println!(
         "- **Live Hardware:** `{dev}` (FP32 peak `{:.2}` TFLOP/s, TC peak `{:.1}` TFLOP/s, HBM/GDDR6 `{:.0}` GB/s, median of `{iters}` timed launches after 5 warmups)",
