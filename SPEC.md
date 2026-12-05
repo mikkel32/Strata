@@ -380,6 +380,16 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **LLM-Scale Arena (`strata bench --arena` & `bench/arena.py` -> `bench/ARENA_REPORT.md`):**
   - Measures Suites A–D live on GPU (`2048^3`/`4096^3` dense GEMM + SiLU, `M=16/64/512 x 4096 x 4096` `t1.58` vs dense TC, `T=1024, D=1024, H=2048, E=16` Zipfian top-2 `Jagged` MoE, persistent `4M`-param `@step` megakernel, and end-to-end 4L `D=256` MoE training step) alongside PyTorch baselines when installed.
 
+---
+
+## 17. Strata 2.0 Extensions — Milestone 12 (VS Code Extension & v2.0 Release Gate)
+
+- **Installable VS Code Extension (`editors/vscode-strata/`):**
+  - Registers the `strata` (`.str`) language, bracket/comment configuration (`language-configuration.json`), full TextMate grammar (`syntaxes/strata.tmLanguage.json`) highlighting memory tiers (`HBM`/`SRAM`/`REG`), sub-byte types (`t1.58`/`u2`/`fp4`/`bf16`/`f32`/`i32`), `Jagged`, `@step`/`@megakernel`, and Strata builtins, plus a TypeScript LanguageClient (`src/extension.ts`) wired over stdio to `strata-lsp`.
+- **Root Documentation & Final Release Gate (`README.md`, `tools/gate.py`):**
+  - `README.md` documents Strata 2.0 architecture, CLI quickstart, crate DAG, and verbatim measured RTX 2070 SUPER Arena benchmarks.
+  - `tools/gate.py` enforces all 32 release checks across all 11 crates, zero stubs, strict Clippy (`-D warnings`), live CUDA parity & training convergence, `.safetensors` round-trip, zero-div `t1.58` PTX, `strata-lsp`, Python baselines/Arena scripts, and VS Code extension manifest/grammar validation.
+
 
 
 

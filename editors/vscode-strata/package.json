@@ -1,0 +1,85 @@
+{
+  "name": "strata-lang",
+  "displayName": "Strata Language Support",
+  "description": "Syntax highlighting, diagnostics, hover roofline info, and go-to-definition for Strata (.str) via strata-lsp.",
+  "version": "0.2.0",
+  "publisher": "strata-lang",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Machine Learning"
+  ],
+  "keywords": [
+    "strata",
+    "gpu",
+    "ptx",
+    "cuda",
+    "ai",
+    "compiler",
+    "autodiff",
+    "ternary",
+    "moe"
+  ],
+  "activationEvents": [
+    "onLanguage:strata"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "strata",
+        "aliases": [
+          "Strata",
+          "strata"
+        ],
+        "extensions": [
+          ".str"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "strata",
+        "scopeName": "source.strata",
+        "path": "./syntaxes/strata.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Strata",
+      "properties": {
+        "strata.lspPath": {
+          "type": "string",
+          "default": "strata-lsp",
+          "description": "Path to the `strata-lsp` language server executable."
+        },
+        "strata.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces communication between VS Code and `strata-lsp`."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

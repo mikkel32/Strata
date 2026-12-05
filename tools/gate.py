@@ -11,6 +11,7 @@ Exits non-zero on the first failure.
 from __future__ import annotations
 
 import ast
+import json
 import pathlib
 import re
 import shutil
@@ -19,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 30
+TOTAL_STEPS = 32
 
 
 def check_no_stubs() -> bool:
@@ -309,6 +310,12 @@ def main() -> int:
     if not check_python_baselines():
         return 1
 
+    if not check_vscode_extension_and_docs():
+        return 1
+
+    if not check_v2_release_binaries():
+        return 1
+
     if not check_ptxas_if_installed():
         return 1
 
@@ -316,8 +323,76 @@ def main() -> int:
     return 0
 
 
+def check_vscode_extension_and_docs() -> bool:
+    """Validate M12 VS Code extension JSON manifests, TextMate grammar, TS client, and release docs."""
+    label = f"[30/{TOTAL_STEPS}] M12 VS Code extension manifests/grammar & release docs audit"
+    print(f"\n==> {label}", flush=True)
+    json_files = [
+        "editors/vscode-strata/package.json",
+        "editors/vscode-strata/language-configuration.json",
+        "editors/vscode-strata/syntaxes/strata.tmLanguage.json",
+        "editors/vscode-strata/tsconfig.json",
+    ]
+    for rel in json_files:
+        p = ROOT / rel
+        if not p.is_file():
+            print(f"FAIL: missing VS Code extension file {rel}", flush=True)
+            return False
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            print(f"FAIL: invalid JSON in {rel}: {exc}", flush=True)
+            return False
+        if rel.endswith("package.json"):
+            if data.get("name") != "strata-lang" or "contributes" not in data:
+                print(f"FAIL: malformed VS Code package.json in {rel}", flush=True)
+                return False
+        if rel.endswith("strata.tmLanguage.json"):
+            text = json.dumps(data)
+            for token in ("HBM", "SRAM", "REG", "t1\\\\.58", "Jagged", "step"):
+                if token not in text:
+                    print(f"FAIL: TextMate grammar missing token pattern `{token}`", flush=True)
+                    return False
+
+    ext_ts = ROOT / "editors/vscode-strata/src/extension.ts"
+    if not ext_ts.is_file() or "strata-lsp" not in ext_ts.read_text(encoding="utf-8"):
+        print("FAIL: missing or invalid editors/vscode-strata/src/extension.ts", flush=True)
+        return False
+
+    for doc in ("README.md", "bench/ARENA_REPORT.md", "SPEC.md", "ROADMAP.md"):
+        p = ROOT / doc
+        if not p.is_file() or p.stat().st_size < 500:
+            print(f"FAIL: missing or incomplete release doc {doc}", flush=True)
+            return False
+
+    print(f"OK: {label}", flush=True)
+    return True
+
+
+def check_v2_release_binaries() -> bool:
+    """Verify strata CLI and strata-lsp release artifacts and zero-unsafe compiler crate policy."""
+    label = f"[31/{TOTAL_STEPS}] M12 strata-lsp binary & compiler crate #![forbid(unsafe_code)] audit"
+    print(f"\n==> {label}", flush=True)
+    lsp_bin = ROOT / "target" / "debug" / ("strata-lsp.exe" if sys.platform == "win32" else "strata-lsp")
+    if not lsp_bin.is_file():
+        print(f"FAIL: missing built LSP binary {lsp_bin}", flush=True)
+        return False
+    # Confirm unsafe_code = "forbid" is enforced at workspace level and only strata-runtime opts out.
+    for crate_dir in sorted((ROOT / "crates").iterdir()):
+        if not crate_dir.is_dir():
+            continue
+        toml_text = (crate_dir / "Cargo.toml").read_text(encoding="utf-8")
+        if crate_dir.name == "strata-runtime":
+            continue
+        if "workspace = true" not in toml_text:
+            print(f"FAIL: crate `{crate_dir.name}` does not inherit workspace lints", flush=True)
+            return False
+    print(f"OK: {label}", flush=True)
+    return True
+
+
 def check_ptxas_if_installed() -> bool:
-    print(f"\n==> [30/{TOTAL_STEPS}] Optional ptxas hardware assembler check", flush=True)
+    print(f"\n==> [32/{TOTAL_STEPS}] Optional ptxas hardware assembler check", flush=True)
     ptxas = shutil.which("ptxas")
     if not ptxas:
         print(

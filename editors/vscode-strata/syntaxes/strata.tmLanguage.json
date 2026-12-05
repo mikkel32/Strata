@@ -1,0 +1,154 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Strata",
+  "scopeName": "source.strata",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#annotations"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#memory-tiers"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.strata",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.strata",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        {
+          "name": "entity.name.tag.decorator.strata",
+          "match": "@(?:step|megakernel|grad)\\b"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.strata",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.strata",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.strata",
+          "match": "\\b(?:fn|let|return|for|in|step|init|yield|use|pipe|top_k|vram_cap|stages)\\b"
+        }
+      ]
+    },
+    "memory-tiers": {
+      "patterns": [
+        {
+          "name": "storage.modifier.memory-tier.strata",
+          "match": "\\b(?:HBM|SRAM|REG)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "entity.name.type.container.strata",
+          "match": "\\b(?:Tensor|Jagged)\\b"
+        },
+        {
+          "name": "storage.type.primitive.strata",
+          "match": "\\b(?:t1\\.58|u2|fp4|fp8|bf16|f32|i32)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.strata",
+          "match": "\\b(?:load_sram|load_reg|store_sram|store_hbm|matmul|unpack|pack_t158|pack_t158_fast|pack_t158_sparse|pack_u2|pack_fp4|cast|add|sub|mul|div|neg|exp|log|rsqrt|sin|cos|tanh|relu|silu|gelu|reduce_sum|reduce_mean|reduce_max|broadcast|reshape|transpose|slice|concat|gather|scatter_add|route_topk|jagged_gather|grouped_matmul|jagged_scatter_add|tensor|fill)\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.strata"
+            },
+            "2": {
+              "name": "entity.name.function.strata"
+            }
+          }
+        },
+        {
+          "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)::",
+          "captures": {
+            "1": {
+              "name": "entity.name.namespace.strata"
+            }
+          }
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.strata",
+          "match": "\\b[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.strata",
+          "match": "\\b[0-9]+\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.strata",
+          "match": "(->|::|\\.\\.|@|\\+|-|\\*|/|=)"
+        }
+      ]
+    }
+  }
+}
