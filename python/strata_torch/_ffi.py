@@ -382,6 +382,28 @@ class StrataLib:
         c.strata_py_free_module.argtypes = [_C_U64]
         c.strata_py_free_module.restype = _C_I32
 
+        c.strata_py_hw_probe_json.argtypes = [_C_U32, ctypes.c_void_p, _C_SIZE]
+        c.strata_py_hw_probe_json.restype = _C_I32
+
+        c.strata_py_superopt_tc_gemm_json.argtypes = [
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            ctypes.c_void_p,
+            _C_SIZE,
+        ]
+        c.strata_py_superopt_tc_gemm_json.restype = _C_I32
+
+        c.strata_py_plan_vram_dinov3_json.argtypes = [
+            _C_U32,
+            _C_F32,
+            ctypes.c_void_p,
+            _C_SIZE,
+        ]
+        c.strata_py_plan_vram_dinov3_json.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

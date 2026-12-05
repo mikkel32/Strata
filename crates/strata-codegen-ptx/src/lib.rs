@@ -6,6 +6,7 @@ mod emit_fused;
 mod emit_gated_recurrence;
 mod emit_gated_recurrence_bwd;
 mod emit_gemm;
+mod emit_hw_probe;
 mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;
 mod emit_megakernel;
@@ -18,6 +19,7 @@ mod emit_runtime_ops;
 mod emit_sm100;
 mod emit_sm90;
 mod emit_special;
+mod emit_superopt_tc;
 mod emit_t158;
 mod emit_t158_sparse;
 mod emit_tunable_gemm;
@@ -37,12 +39,14 @@ use strata_types::{MemoryTier, ReduceKind, ValueType};
 pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
 pub use emit_fused::emit_fused_plans_ptx;
 pub use emit_gated_recurrence::emit_gated_recurrence_only_ptx;
+pub use emit_hw_probe::emit_hw_probe_only_ptx;
 pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
 pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_megakernel_ptx};
 pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use emit_sm90::emit_hopper_sm90a_ptx;
 pub use emit_sm100::emit_blackwell_sm100a_ptx;
+pub use emit_superopt_tc::emit_superopt_tc_gemm_ptx;
 pub use emit_tunable_gemm::{
     emit_tunable_gemm_ptx, emit_tunable_jagged_moe_ptx, emit_tunable_t158_ptx,
     emit_tunable_tc_gemm_ptx,

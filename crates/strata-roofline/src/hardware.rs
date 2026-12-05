@@ -51,6 +51,8 @@ impl GpuTarget {
                 fp8_int8_tc_tops: 624.0,
                 fp4_tc_tflops: 624.0,
                 hbm_bw_gb_s: 2039.0,
+                l2_cache_bytes: 40 * 1024 * 1024,
+                l2_bw_gb_s: 4500.0,
                 nvlink_bw_gb_s: 600.0,
                 sram_per_sm_bytes: 164 * 1024,
                 tmem_per_sm_bytes: 0,
@@ -66,6 +68,8 @@ impl GpuTarget {
                 fp8_int8_tc_tops: 1979.0,
                 fp4_tc_tflops: 1979.0,
                 hbm_bw_gb_s: 3350.0,
+                l2_cache_bytes: 50 * 1024 * 1024,
+                l2_bw_gb_s: 6000.0,
                 nvlink_bw_gb_s: 900.0,
                 sram_per_sm_bytes: 228 * 1024,
                 tmem_per_sm_bytes: 0,
@@ -81,6 +85,8 @@ impl GpuTarget {
                 fp8_int8_tc_tops: 4500.0,
                 fp4_tc_tflops: 9000.0,
                 hbm_bw_gb_s: 8000.0,
+                l2_cache_bytes: 96 * 1024 * 1024,
+                l2_bw_gb_s: 12000.0,
                 nvlink_bw_gb_s: 1800.0,
                 sram_per_sm_bytes: 228 * 1024,
                 tmem_per_sm_bytes: 256 * 1024,
@@ -106,6 +112,8 @@ pub struct HardwareProfile {
     pub fp8_int8_tc_tops: f64,
     pub fp4_tc_tflops: f64,
     pub hbm_bw_gb_s: f64,
+    pub l2_cache_bytes: u64,
+    pub l2_bw_gb_s: f64,
     pub nvlink_bw_gb_s: f64,
     pub sram_per_sm_bytes: u64,
     pub tmem_per_sm_bytes: u64,
@@ -114,6 +122,39 @@ pub struct HardwareProfile {
 }
 
 impl HardwareProfile {
+    /// Construct a `HardwareProfile` directly from live empirically probed silicon ceilings
+    /// (`strata-hw-probe`), replacing static datasheet guesses with real physical measurements.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub const fn from_measured(
+        base_target: GpuTarget,
+        sm_count: u32,
+        fp32_tflops: f64,
+        tc_tflops: f64,
+        hbm_bw_gb_s: f64,
+        l2_cache_bytes: u64,
+        l2_bw_gb_s: f64,
+        sram_per_sm_bytes: u64,
+        regs_per_sm: u32,
+    ) -> Self {
+        let base = base_target.profile();
+        Self {
+            target: base_target,
+            sm_count,
+            fp32_tflops,
+            bf16_tc_tflops: tc_tflops,
+            fp8_int8_tc_tops: tc_tflops * 2.0,
+            fp4_tc_tflops: tc_tflops * 2.0,
+            hbm_bw_gb_s,
+            l2_cache_bytes,
+            l2_bw_gb_s,
+            nvlink_bw_gb_s: base.nvlink_bw_gb_s,
+            sram_per_sm_bytes,
+            tmem_per_sm_bytes: base.tmem_per_sm_bytes,
+            regs_per_sm,
+            max_regs_per_thread: 255,
+        }
+    }
     /// Peak throughput in TFLOP/s for the primary compute dtype.
     #[must_use]
     pub const fn peak_tflops_for_dtype(self, dtype: DType) -> f64 {

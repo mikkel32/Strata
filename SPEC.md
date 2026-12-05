@@ -610,6 +610,19 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Strata `v0.6.0` Release Artifacts (`tools/package_release.py` -> `dist/`):**
   - Stages release `strata.exe`, `strata-lsp.exe`, `strata_py.dll`, PEP 427 `strata_torch-0.6.0-py3-none-win_amd64.whl` (bundling `nn.py`, `optim.py`, `ops.py`, `_ffi.py`, and `strata_py.dll`, SHA-256 `RECORD` verified + live `pip install` isolated CUDA verified), and OPC `strata-lang-0.6.0.vsix` (bundling executable `extension/out/extension.js`).
 
+---
+
+## 35. Strata 7.0 Extensions — Milestone 32 (Live Silicon Introspection, Wave-Quantized Evolutionary Superoptimizer & VRAM Planner)
+
+- **Live Silicon Introspection (`crates/strata-runtime/src/hw_probe.rs`, `emit_hw_probe.rs`, `strata hw-probe`):**
+  - Queries live NVIDIA Driver API attributes (`cuDeviceGetAttribute`, `cuDeviceGetUuid`, `cuMemGetInfo_v2`) and executes a `< 50 ms` micro-probe suite (`strata_probe_hbm_bw`, `strata_probe_l2_bw`, `strata_probe_fp32_fma`, `strata_probe_tc_mma`, `0` spills across `sm_75`/`sm_80`/`sm_90`), caching physical ceilings per GPU UUID in `.strata-cache/hw_profile.json` while always refreshing live free VRAM.
+  - Live RTX 2070 SUPER (`sm_75`, 40 SMs, 2560 CUDA cores @ 1800 MHz, 4.00 MiB L2, 64 KiB opt-in SRAM) probed in **`11.8 ms`**: HBM **`377.0 GB/s`**, L2 **`1,476.0 GB/s`**, FP32 **`7.96 TFLOP/s`**, Tensor Core **`32.27 TFLOP/s`** — fed straight into `strata_roofline::analyze_function_with_profile`.
+- **Wave-Quantized Evolutionary Superoptimizer (`crates/strata-opt/src/superopt.rs`, `emit_superopt_tc.rs`, `superopt_runner.rs`, `strata superopt`, `strata_torch.autotune_for_device()`):**
+  - Evolves `(tile_m, tile_n, tile_k, warp_m, warp_n, split_k, stages, swizzle_mode, l2_group_m, maxrregcount, persistent_cta_waves)` across all 4 TC tile geometries (`64x64`, `128x64`, `64x128`, `128x128`), XOR vs Pad SRAM layouts, Split-K `1..=8`, and persistent CTA wave loops with online surrogate calibration, real `cuLink*` register-occupancy cliff feedback, and strict `0`-spill pruning (`0` spills across `sm_75`/`sm_80`/`sm_90`).
+  - Live RTX 2070 SUPER wins vs v6.1 hand-tuned default: Skinny `64x4096x1024` `81.0 us -> 40.6 us` (**`2.00×`**, `13.22 TFLOP/s`, `tc_64x128x32_w2x4_sk8_st2_pad_g8_free_grid`, `87 regs`); Square `2048^3` `789.4 us -> 714.7 us` (**`1.10×`**, `24.04 TFLOP/s`, `tc_128x128x32_w4x2_sk1_st2_xor_g8_r128_pw2`, `128 regs`, `2 CTA/SM`); ViT MLP/QKV `2560x768x3072` `573.8 us -> 501.7 us` (**`1.14×`**, `24.08 TFLOP/s`, `tc_128x128x32_w4x2_sk1_st2_xor_g1_r128_pw2`, `wave_eff=1.00`).
+- **Intelligent VRAM-Budget Planner (`crates/strata-opt/src/vram_planner.rs`, `strata_torch.plan_vram_dinov3()`):**
+  - Automatically solves highest-throughput `(micro_batch_size, grad_accum_steps, CheckpointPolicy, TeacherStorageMode)` fitting within live `free_vram_bytes * safety_fraction` (placing full 258M-param DINOv3 ViT-B/16 + 65k prototype heads + 2G/8L crops inside an 8 GiB RTX 2070 SUPER at `micro_batch=22`, `6,172.6 / 6,336.9 MiB`, and seamlessly switching to `BitcosSparse` Gram Teacher + selective checkpointing under tighter VRAM budgets).
+
 
 
 

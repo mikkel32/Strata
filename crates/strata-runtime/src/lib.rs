@@ -13,11 +13,13 @@ mod executor_ops;
 mod ffi;
 pub mod gpu_ops;
 mod gpu_ops_nd;
+pub mod hw_probe;
 pub mod nccl;
 pub mod pretrain;
 pub mod safetensors;
 pub mod sampler;
 pub mod shard;
+pub mod superopt_runner;
 pub mod trainer;
 mod trainer_cpu;
 
@@ -35,12 +37,12 @@ use strata_codegen_ptx::PtxTarget;
 
 use crate::ffi::{
     CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
-    CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, CU_JIT_ERROR_LOG_BUFFER,
-    CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_INFO_LOG_BUFFER, CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
-    CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_MAX_REGISTERS, CU_JIT_TARGET,
-    CU_TARGET_COMPUTE_75, CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90, CU_TARGET_COMPUTE_90A,
-    CU_TARGET_COMPUTE_100A, CUDA_SUCCESS, CuContext, CuDevice, CuEvent, CuLinkState, CuModule,
-    CuResult, CudaApi, to_c_string,
+    CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+    CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_INFO_LOG_BUFFER,
+    CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES, CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_MAX_REGISTERS,
+    CU_JIT_TARGET, CU_TARGET_COMPUTE_75, CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90,
+    CU_TARGET_COMPUTE_90A, CU_TARGET_COMPUTE_100A, CUDA_SUCCESS, CuContext, CuDevice, CuEvent,
+    CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -741,6 +743,30 @@ impl CudaSession {
             (self.inner.api.cu_module_get_function)(&mut func, module.module, c_name.as_ptr())
         })?;
         Ok(func)
+    }
+
+    /// Opt a `CUfunction` into extended dynamic shared memory (> 48 KiB on Turing/Ampere/Hopper).
+    ///
+    /// # Safety
+    /// `func` must be a valid `CUfunction` belonging to a still-live `LoadedModule`.
+    pub unsafe fn set_func_max_dynamic_shared_bytes(
+        &self,
+        func: CuFunction,
+        bytes: usize,
+    ) -> Result<(), RuntimeError> {
+        if let Some(f) = self.inner.api.cu_func_set_attribute {
+            check_cu(
+                "cuFuncSetAttribute(MAX_DYNAMIC_SHARED_SIZE_BYTES)",
+                unsafe {
+                    f(
+                        func,
+                        CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                        bytes as c_int,
+                    )
+                },
+            )?;
+        }
+        Ok(())
     }
 
     /// Launch a resolved `CUfunction` asynchronously onto `stream` (zero host sync,

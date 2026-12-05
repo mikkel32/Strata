@@ -40,6 +40,8 @@ fn main() -> ExitCode {
         "train" => train_cmd::cmd_train(&args[1..]),
         "chat" => train_cmd::cmd_chat(&args[1..]),
         "tune" => tune_cmd::cmd_tune(&args[1..]),
+        "hw-probe" => tune_cmd::cmd_hw_probe(&args[1..]),
+        "superopt" => tune_cmd::cmd_superopt(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`\n");
             print_usage();
@@ -70,6 +72,8 @@ USAGE:
     strata chat <ckpt.safetensors> [--tokenizer <tok.json>] [--prompt <text>] [--tokens N] [--temperature T]
     strata sample <ckpt.safetensors> [--prompt <text>] [--tokens N] [--temperature T] [--top-k K] [--device auto|cuda|cpu]
     strata tune <file.str> [--kind fp32|tc|t158|jagged_moe] [--dims M=...,K=...,N=...] [--iters N] [--cache <path>]
+    strata hw-probe [--force] [--json] [--cache <path>]               Probe live GPU silicon ceilings & VRAM
+    strata superopt <kernel> --dims M=...,K=...,N=... [--budget-ms N] [--iters N] [--force]
     strata --help                                                     Show this help message"
     );
 }

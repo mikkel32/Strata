@@ -161,6 +161,16 @@ pub fn analyze_function(
     target: GpuTarget,
     dims: &BTreeMap<String, u64>,
 ) -> Result<RooflineReport, RooflineError> {
+    analyze_function_with_profile(module, fn_name, target.profile(), dims)
+}
+
+/// Evaluate roofline metrics for `fn_name` using a concrete (datasheet or live-probed) `HardwareProfile`.
+pub fn analyze_function_with_profile(
+    module: &Module,
+    fn_name: &str,
+    profile: HardwareProfile,
+    dims: &BTreeMap<String, u64>,
+) -> Result<RooflineReport, RooflineError> {
     verify(module).map_err(|errs| {
         RooflineError::VerificationFailed(
             errs.iter()
@@ -175,7 +185,7 @@ pub fn analyze_function(
         .ok_or_else(|| RooflineError::FunctionNotFound(fn_name.to_owned()))?;
 
     let dim_env = resolve_dim_env(func, dims)?;
-    let profile = target.profile();
+    let target = profile.target;
 
     let mut acc = MetricsAcc::default();
     let mut warnings = Vec::new();

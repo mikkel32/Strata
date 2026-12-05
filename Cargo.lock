@@ -92,6 +92,7 @@ name = "strata-py"
 version = "0.1.0"
 dependencies = [
  "strata-ir",
+ "strata-opt",
  "strata-runtime",
  "strata-syntax",
  "strata-types",
@@ -115,6 +116,7 @@ dependencies = [
  "strata-codegen-ptx",
  "strata-ir",
  "strata-opt",
+ "strata-roofline",
  "strata-syntax",
  "strata-types",
 ]

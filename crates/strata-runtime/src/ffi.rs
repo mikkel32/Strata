@@ -19,9 +19,23 @@ pub const CU_STREAM_NON_BLOCKING: c_uint = 1;
 pub const CU_STREAM_CAPTURE_MODE_THREAD_LOCAL: c_int = 1;
 
 pub const CUDA_SUCCESS: CuResult = 0;
+pub const CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK: c_int = 1;
+pub const CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK: c_int = 8;
+pub const CU_DEVICE_ATTRIBUTE_WARP_SIZE: c_int = 10;
+pub const CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_BLOCK: c_int = 12;
+pub const CU_DEVICE_ATTRIBUTE_CLOCK_RATE: c_int = 13;
 pub const CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT: c_int = 16;
+pub const CU_DEVICE_ATTRIBUTE_MEMORY_CLOCK_RATE: c_int = 36;
+pub const CU_DEVICE_ATTRIBUTE_GLOBAL_MEMORY_BUS_WIDTH: c_int = 37;
+pub const CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE: c_int = 38;
+pub const CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR: c_int = 39;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: c_int = 76;
+pub const CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR: c_int = 81;
+pub const CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR: c_int = 82;
+pub const CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN: c_int = 97;
+pub const CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR: c_int = 106;
+pub const CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: c_int = 8;
 pub const CU_JIT_MAX_REGISTERS: c_int = 0;
 pub const CU_JIT_INFO_LOG_BUFFER: c_int = 3;
 pub const CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES: c_int = 4;
@@ -44,6 +58,9 @@ pub type FnCuDeviceGetName = unsafe extern "system" fn(*mut c_char, c_int, CuDev
 pub type FnCuDeviceGetAttribute =
     unsafe extern "system" fn(*mut c_int, c_int, CuDevice) -> CuResult;
 pub type FnCuDeviceTotalMem = unsafe extern "system" fn(*mut usize, CuDevice) -> CuResult;
+pub type FnCuDeviceGetUuid = unsafe extern "system" fn(*mut [u8; 16], CuDevice) -> CuResult;
+pub type FnCuMemGetInfo = unsafe extern "system" fn(*mut usize, *mut usize) -> CuResult;
+pub type FnCuFuncSetAttribute = unsafe extern "system" fn(CuFunction, c_int, c_int) -> CuResult;
 pub type FnCuCtxCreate = unsafe extern "system" fn(*mut CuContext, c_uint, CuDevice) -> CuResult;
 pub type FnCuCtxDestroy = unsafe extern "system" fn(CuContext) -> CuResult;
 pub type FnCuCtxGetCurrent = unsafe extern "system" fn(*mut CuContext) -> CuResult;
@@ -207,6 +224,9 @@ pub struct CudaApi {
     pub cu_device_get_name: FnCuDeviceGetName,
     pub cu_device_get_attribute: FnCuDeviceGetAttribute,
     pub cu_device_total_mem: FnCuDeviceTotalMem,
+    pub cu_device_get_uuid: Option<FnCuDeviceGetUuid>,
+    pub cu_mem_get_info: FnCuMemGetInfo,
+    pub cu_func_set_attribute: Option<FnCuFuncSetAttribute>,
     pub cu_ctx_create: FnCuCtxCreate,
     pub cu_ctx_destroy: FnCuCtxDestroy,
     pub cu_ctx_get_current: FnCuCtxGetCurrent,
@@ -288,6 +308,14 @@ impl CudaApi {
                         c"cuDeviceTotalMem_v2",
                         Some(c"cuDeviceTotalMem"),
                     )?,
+                    cu_device_get_uuid: load_fn(
+                        lib,
+                        c"cuDeviceGetUuid_v2",
+                        Some(c"cuDeviceGetUuid"),
+                    )
+                    .ok(),
+                    cu_mem_get_info: load_fn(lib, c"cuMemGetInfo_v2", Some(c"cuMemGetInfo"))?,
+                    cu_func_set_attribute: load_fn(lib, c"cuFuncSetAttribute", None).ok(),
                     cu_ctx_create: load_fn(lib, c"cuCtxCreate_v2", Some(c"cuCtxCreate"))?,
                     cu_ctx_destroy: load_fn(lib, c"cuCtxDestroy_v2", Some(c"cuCtxDestroy"))?,
                     cu_ctx_get_current: load_fn(lib, c"cuCtxGetCurrent", None)?,

@@ -3,7 +3,7 @@ pub mod hardware;
 
 pub use analyze::{
     Bottleneck, GemmProblem, RooflineError, RooflineReport, ScheduleEval, analyze_function,
-    evaluate_tile_schedule,
+    analyze_function_with_profile, evaluate_tile_schedule,
 };
 pub use hardware::{GpuTarget, HardwareProfile};
 

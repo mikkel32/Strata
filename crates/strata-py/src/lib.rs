@@ -1294,3 +1294,111 @@ pub unsafe extern "C" fn strata_py_adamw_step(
         res.map_err(|e| e.to_string())
     })
 }
+
+fn write_c_string_buf(text: &str, buf: *mut c_char, buf_len: usize) -> Result<(), String> {
+    if buf.is_null() || buf_len == 0 {
+        return Err("output buffer is null or zero-length".to_owned());
+    }
+    let bytes = text.as_bytes();
+    let copy_len = bytes.len().min(buf_len - 1);
+    // SAFETY: Caller guarantees `buf` is writable for `buf_len` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), copy_len);
+        *buf.add(copy_len) = 0;
+    }
+    Ok(())
+}
+
+/// Probe live physical GPU attributes & empirical HBM/L2/FP32/TC ceilings into JSON `out_buf`.
+///
+/// # Safety
+/// `out_buf` must be writable for `out_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_hw_probe_json(
+    force_reprobe: u32,
+    out_buf: *mut c_char,
+    out_len: usize,
+) -> i32 {
+    with_state(|st| {
+        let cache = PathBuf::from(".strata-cache/hw_profile.json");
+        let prof =
+            strata_runtime::hw_probe::probe_live_hardware(st.session(), &cache, force_reprobe != 0)
+                .map_err(|e| e.to_string())?;
+        write_c_string_buf(&prof.to_json(), out_buf, out_len)
+    })
+}
+
+/// Run the live wave-quantized evolutionary superoptimizer for TC GEMM `(m, k, n)` and write
+/// the JSON winning schedule summary into `out_buf`.
+///
+/// # Safety
+/// `out_buf` must be writable for `out_len` bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_superopt_tc_gemm_json(
+    m: u32,
+    k: u32,
+    n: u32,
+    budget_ms: u32,
+    force_retune: u32,
+    out_buf: *mut c_char,
+    out_len: usize,
+) -> i32 {
+    with_state(|st| {
+        let hw_cache = PathBuf::from(".strata-cache/hw_profile.json");
+        let so_cache = PathBuf::from(".strata-cache/superopt_schedules.json");
+        let hw = strata_runtime::hw_probe::probe_live_hardware(st.session(), &hw_cache, false)
+            .map_err(|e| e.to_string())?;
+        let rep = strata_runtime::superopt_runner::superopt_tc_gemm(
+            st.session(),
+            &hw,
+            &so_cache,
+            m,
+            k,
+            n,
+            u64::from(budget_ms.max(250)),
+            20,
+            force_retune != 0,
+        )
+        .map_err(|e| e.to_string())?;
+        let w = &rep.winner;
+        let json = format!(
+            "{{\"kernel\":\"tc_gemm\",\"shape\":[{},{},{}],\"winner\":\"{}\",\"measured_us\":{:.2},\"achieved_tflops\":{:.2},\"registers_used\":{},\"ctas_per_sm\":{},\"wave_efficiency\":{:.3},\"cache_hit\":{},\"generations\":{},\"candidates_evaluated\":{},\"candidates_pruned_spill\":{}}}",
+            m,
+            k,
+            n,
+            w.winner.label(),
+            w.measured_us,
+            w.achieved_tflops,
+            w.registers_used,
+            w.ctas_per_sm,
+            w.wave_efficiency,
+            rep.cache_hit,
+            rep.generations_run,
+            rep.candidates_evaluated,
+            rep.candidates_pruned_spill,
+        );
+        write_c_string_buf(&json, out_buf, out_len)
+    })
+}
+
+/// Solve the live VRAM-budgeted execution plan for DINOv3 ViT-B/16 using real `cuMemGetInfo_v2`
+/// free VRAM and write JSON into `out_buf`.
+///
+/// # Safety
+/// `out_buf` must be writable for `out_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_plan_vram_dinov3_json(
+    target_global_batch: u32,
+    safety_fraction: f32,
+    out_buf: *mut c_char,
+    out_len: usize,
+) -> i32 {
+    with_state(|st| {
+        let (free_vram, _total) = strata_runtime::hw_probe::query_live_vram_bytes(st.session())
+            .map_err(|e| e.to_string())?;
+        let spec = strata_opt::ModelMemorySpec::dinov3_vit_b16(target_global_batch.max(1));
+        let plan = strata_opt::plan_vram_execution(&spec, free_vram, f64::from(safety_fraction))?;
+        write_c_string_buf(&plan.to_json(), out_buf, out_len)
+    })
+}

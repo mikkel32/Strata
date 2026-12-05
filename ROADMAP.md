@@ -187,3 +187,27 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 - [x] Turnkey headless Linux A100 (`sm_80`) / H100 (`sm_90`/`sm_90a`) / B200 (`sm_100a`) cloud execution engine (`tools/headless_cloud.py`): auto-probes GPU/VRAM/Rust/CUDA/PyTorch/Triton, auto-scales Hybrid LM presets (`104M` workstation -> `290M` A100-40GB -> `406M` H100/A100-80GB), builds & packages release wheel, runs live CUBIN + PyTorch Arena suites, writes `bench/results/cloud_results.json` & `bench/CLOUD_ARENA_REPORT.md`; verified locally via `--local-check` & `--dry-run`.
 - [x] Fixed self-contained zero-npm-dependency VS Code extension (`editors/vscode-strata/` v0.6.0): executable `out/extension.js` (`node --check` verified) implementing full JSON-RPC 2.0 `Content-Length` stdio client over `strata-lsp` (live diagnostics, hover roofline info, go-to-definition, `strata fmt` formatting, restart command) bundled directly inside `dist/strata-lang-0.6.0.vsix` (`10.6 KiB`).
 - [x] Rebuilt & live-verified Strata 6.0 (`v0.6.0`) Windows release artifacts in `dist/` (`strata.exe`, `strata-lsp.exe`, `strata_py.dll`, `pip install` + isolated CUDA-verified `strata_torch-0.6.0-py3-none-win_amd64.whl`, `strata-lang-0.6.0.vsix`) passing 100% green 51-step verification gate.
+
+---
+
+## Strata 7.0 — Silicon-Introspective Superoptimizer & SOTA DINOv3 Vision Engine (Milestones 32–36)
+
+### Milestone 32 — Live Silicon Introspection (`strata-hw-probe`), Evolutionary Superoptimizer & VRAM Planner
+- [x] Live NVIDIA Driver API hardware prober (`crates/strata-runtime/src/hw_probe.rs`, `emit_hw_probe.rs`, `strata hw-probe`, `strata_torch.hw_profile()`): probes RTX 2070 SUPER in `11.8 ms` (`40 SMs, 4.00 MiB L2, 64 KiB opt-in SRAM, HBM 377.0 GB/s, L2 1476.0 GB/s, FP32 7.96 TF/s, TC 32.27 TF/s`), caches per GPU UUID in `.strata-cache/hw_profile.json`, and feeds live physical ceilings into `strata-roofline`.
+- [x] Wave-quantized evolutionary superoptimizer (`crates/strata-opt/src/superopt.rs`, `emit_superopt_tc.rs`, `superopt_runner.rs`, `strata superopt`, `strata_torch.autotune_for_device()`): evolves all 4 TC tile geometries (`64x64`/`128x64`/`64x128`/`128x128`), Split-K `1..=8`, XOR/Pad SRAM layouts, L2 group swizzling, register-occupancy cliff caps, and persistent CTA waves (`0` spills across `sm_75`/`sm_80`/`sm_90`); beats v6.1 hand-tuned defaults live across Skinny `64x4096x1024` (`81.0 -> 40.6 us`, **`2.00×`**), Square `2048^3` (`789.4 -> 714.7 us`, **`1.10×`**), and ViT MLP/QKV `2560x768x3072` (`573.8 -> 501.7 us`, **`1.14×`**, `wave_eff=1.00`).
+- [x] Intelligent VRAM-budget execution planner (`crates/strata-opt/src/vram_planner.rs`, `strata_torch.plan_vram_dinov3()`): automatically fits 258M-param DINOv3 ViT-B/16 + 65k heads + 10 crops/image inside live 8 GiB RTX 2070 SUPER free VRAM (`6,172.6 / 6,336.9 MiB`, `micro_batch=22`, automatic selective checkpointing & `BitcosSparse` teacher fallback under tighter caps).
+
+### Milestone 33 — Zero-HBM GPU Multi-Crop Vision Pipeline & Packed Varlen TC FlashAttention-2 with Fused 2D Axial RoPE
+- [ ] Single-kernel fused GPU multi-crop augmentation + patchify + iBOT masking (`emit_vision_patchify.rs`) + exact backward.
+- [ ] Varlen block-diagonal bidirectional TC FlashAttention-2 with fused in-SRAM 2D Axial RoPE forward + LSE-recomputed backward (`emit_varlen_vit_attn.rs`).
+- [ ] Fused ViT block epilogues (`LayerNorm/RMSNorm`, `LayerScale`, Philox `DropPath`, residual) (`emit_vit_epilogue.rs`) + live RTX 2070 SUPER `gradcheck` & multi-crop ViT race.
+
+### Milestone 34 — Fused DINOv3 SSL Loss Engine (Chunked 65k DINO/iBOT + Sinkhorn-Knopp + Zero-Mat Tiled TC Gram Anchoring + KoLeo)
+- [ ] Chunked 65,536-prototype DINO & iBOT loss + 3-iter Sinkhorn-Knopp centering (`emit_dinov3_proto_loss.rs`).
+- [ ] Zero-materialization Tiled TC Gram Anchoring (`O(N)` memory at 512px–1024px) (`emit_gram_anchoring.rs`) + Fused Warp-Shuffle KoLeo (`emit_koleo.rs`) + live `gradcheck` & VRAM race.
+
+### Milestone 35 — Single-Pass Student-AdamW + EMA-Teacher Fusion, Compressed Teachers & Full-Step DINOv3 CUDA Graph
+- [ ] Single-pass vectorized `AdamW + Cosine WD + GradClip + EMA Teacher` (`emit_adamw_ema.rs`) + compressed Gram Teacher + full-step CUDA-Graphed `python/strata_torch/vision.py`.
+
+### Milestone 36 — THE DINOv3 BOSS FIGHT: Live Full-Scale Training Race & Dense Representation Proof
+- [ ] Live ViT-B/16 DINOv3 Arena (`bench/train_dinov3_vs_pytorch.py`) + 512px high-res Gram Anchoring + 300-step real SSL learning proof (`examples/train_dinov3_vision.py`) + `v0.7.0` release & final gate.

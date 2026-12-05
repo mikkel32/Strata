@@ -3,7 +3,9 @@ pub mod fuse_gpu;
 pub mod passes;
 mod rewrite;
 pub mod sched_lower;
+pub mod superopt;
 pub mod tiling;
+pub mod vram_planner;
 
 use strata_ir::{IrBuildError, Module, verify};
 
@@ -11,6 +13,13 @@ pub use autotune::{
     ScheduleCache, ScheduleCacheKey, TuneCandidate, TuneKernelKind, TunedScheduleEntry,
     generate_gemm_tune_candidates, generate_jagged_moe_tune_candidates,
     generate_t158_tune_candidates, generate_tc_splitk_candidates, generate_tc_tune_candidates,
+};
+pub use superopt::{
+    EvolutionarySuperopt, SiliconSpec, SuperoptCache, SuperoptCacheEntry, SuperoptConfig,
+    SuperoptObservation, SurrogateEval, SwizzleMode, evaluate_surrogate,
+};
+pub use vram_planner::{
+    CheckpointPolicy, ModelMemorySpec, TeacherStorageMode, VramExecutionPlan, plan_vram_execution,
 };
 
 pub use fuse_gpu::{

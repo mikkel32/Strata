@@ -634,6 +634,61 @@ def adamw_step_ptrs(
     )
 
 
+def hw_profile(force_reprobe: bool = False) -> dict:
+    """Query live physical GPU attributes & measured HBM/L2/FP32/TC ceilings (cached per UUID)."""
+    import ctypes
+    import json
+
+    lib = get_lib()
+    buf = ctypes.create_string_buffer(4096)
+    lib.check(
+        lib.cdll.strata_py_hw_probe_json(1 if force_reprobe else 0, buf, len(buf)),
+        "strata_py_hw_probe_json",
+    )
+    return json.loads(buf.value.decode("utf-8"))
+
+
+def autotune_for_device(
+    shapes: list[tuple[int, int, int]] | None = None,
+    budget_ms: int = 2500,
+    force: bool = False,
+) -> dict:
+    """Run live silicon introspection + evolutionary wave-quantized superoptimization & cache winners."""
+    import ctypes
+    import json
+
+    prof = hw_profile(force_reprobe=force)
+    target_shapes = shapes or [(64, 4096, 1024), (2048, 2048, 2048), (2560, 768, 3072)]
+    lib = get_lib()
+    results = []
+    for m, k, n in target_shapes:
+        buf = ctypes.create_string_buffer(4096)
+        lib.check(
+            lib.cdll.strata_py_superopt_tc_gemm_json(
+                int(m), int(k), int(n), int(budget_ms), 1 if force else 0, buf, len(buf)
+            ),
+            "strata_py_superopt_tc_gemm_json",
+        )
+        results.append(json.loads(buf.value.decode("utf-8")))
+    return {"hardware": prof, "schedules": results}
+
+
+def plan_vram_dinov3(target_global_batch: int = 32, safety_fraction: float = 0.90) -> dict:
+    """Auto-plan micro-batch, checkpointing, and teacher precision for DINOv3 ViT-B/16 using live VRAM."""
+    import ctypes
+    import json
+
+    lib = get_lib()
+    buf = ctypes.create_string_buffer(4096)
+    lib.check(
+        lib.cdll.strata_py_plan_vram_dinov3_json(
+            int(target_global_batch), float(safety_fraction), buf, len(buf)
+        ),
+        "strata_py_plan_vram_dinov3_json",
+    )
+    return json.loads(buf.value.decode("utf-8"))
+
+
 # ---------------------------------------------------------------------------
 # Optional Drop-In PyTorch `torch.library.custom_op` + `@register_fake` + `@register_autograd`
 # ---------------------------------------------------------------------------
