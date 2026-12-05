@@ -35,7 +35,8 @@ def main() -> int:
         return 0
 
     device = torch.device("cuda")
-    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    # Use native hardware Tensor Core dtype (bf16 on sm_80+, fp16 on Turing sm_75).
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
     torch.manual_seed(0)
     counts = [420, 290, 220, 180, 150, 130, 115, 100, 90, 80, 70, 63, 55, 45, 40, 0]
     total_routed = sum(counts)

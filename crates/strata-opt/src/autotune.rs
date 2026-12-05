@@ -7,6 +7,38 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+/// Kernel family targeted by the live silicon hardware autotuner (`strata tune --kind ...`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TuneKernelKind {
+    Fp32Gemm,
+    TensorCoreGemm,
+    T158TwoBit,
+    JaggedT158Moe,
+}
+
+impl TuneKernelKind {
+    #[must_use]
+    pub fn parse_name(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "fp32" | "f32" | "gemm" => Some(Self::Fp32Gemm),
+            "tc" | "mma" | "bf16" | "fp16" | "tensorcore" => Some(Self::TensorCoreGemm),
+            "t158" | "t1.58" | "ternary" => Some(Self::T158TwoBit),
+            "jagged_moe" | "moe" | "jagged" => Some(Self::JaggedT158Moe),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fp32Gemm => "f32",
+            Self::TensorCoreGemm => "tc_mma",
+            Self::T158TwoBit => "t1.58_twobit_tc",
+            Self::JaggedT158Moe => "jagged_t1.58_moe_tc",
+        }
+    }
+}
+
 /// One concrete hardware tiling & register-blocking schedule candidate for live silicon tuning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TuneCandidate {
@@ -89,6 +121,138 @@ pub fn generate_gemm_tune_candidates(max_sram_bytes: u64) -> Vec<TuneCandidate> 
             },
         )
         .filter(|c| c.sram_bytes() <= max_sram_bytes)
+        .collect()
+}
+
+/// Generate Tensor Core (`ldmatrix.x4` + `mma.sync`) schedule candidates across BOTH
+/// `64x64x32` (4 warps, 16 KiB SRAM) and `128x64x32` (8 warps, 24 KiB SRAM, 2x B reuse)
+/// tile geometries and register-budget tiers (including a tight `cap32` spill canary).
+#[must_use]
+pub fn generate_tc_tune_candidates(max_sram_bytes: u64) -> Vec<TuneCandidate> {
+    let raw = [
+        ("tc_64x64x32_w2x2_free", 64, 64, 32, 16, 16, true, 2, 0),
+        ("tc_64x64x32_w2x2_r128", 64, 64, 32, 16, 16, true, 2, 128),
+        ("tc_64x64x32_w2x2_r96", 64, 64, 32, 16, 16, true, 2, 96),
+        ("tc_64x64x32_w2x2_r80", 64, 64, 32, 16, 16, true, 2, 80),
+        ("tc_128x64x32_w4x2_free", 128, 64, 32, 16, 16, true, 2, 0),
+        ("tc_128x64x32_w4x2_r128", 128, 64, 32, 16, 16, true, 2, 128),
+        ("tc_128x64x32_w4x2_r96", 128, 64, 32, 16, 16, true, 2, 96),
+        // Tight register cap (`32` regs for 32 FP32 accumulators + addr regs) forces ptxas spills!
+        (
+            "tc_64x64x32_w2x2_cap32_spill",
+            64,
+            64,
+            32,
+            16,
+            16,
+            true,
+            2,
+            32,
+        ),
+    ];
+    raw.into_iter()
+        .map(
+            |(name, tile_m, tile_n, tile_k, reg_m, reg_n, swizzle_xor, pipe_stages, max_regs)| {
+                TuneCandidate {
+                    name: name.to_owned(),
+                    tile_m,
+                    tile_n,
+                    tile_k,
+                    reg_m,
+                    reg_n,
+                    swizzle_xor,
+                    pipe_stages,
+                    max_regs,
+                }
+            },
+        )
+        .filter(|c| {
+            let tc_sram = ((c.tile_m as u64) * (c.tile_k as u64) * 2
+                + (c.tile_k as u64) * (c.tile_n as u64) * 2)
+                * (c.pipe_stages as u64);
+            tc_sram <= max_sram_bytes
+        })
+        .collect()
+}
+
+/// Generate `t1.58 TwoBitFast` (`lop3.b32` + `mma.sync`) schedule candidates (with spill canary).
+#[must_use]
+pub fn generate_t158_tune_candidates(max_sram_bytes: u64) -> Vec<TuneCandidate> {
+    let raw = [
+        ("t158_32x64x32_w4_free", 32, 64, 32, 8, 16, true, 2, 0),
+        ("t158_32x64x32_w4_r96", 32, 64, 32, 8, 16, true, 2, 96),
+        ("t158_32x64x32_w4_r80", 32, 64, 32, 8, 16, true, 2, 80),
+        ("t158_32x64x32_w4_r64", 32, 64, 32, 8, 16, true, 2, 64),
+        (
+            "t158_32x64x32_w4_cap32_spill",
+            32,
+            64,
+            32,
+            8,
+            16,
+            true,
+            2,
+            32,
+        ),
+    ];
+    raw.into_iter()
+        .map(
+            |(name, tile_m, tile_n, tile_k, reg_m, reg_n, swizzle_xor, pipe_stages, max_regs)| {
+                TuneCandidate {
+                    name: name.to_owned(),
+                    tile_m,
+                    tile_n,
+                    tile_k,
+                    reg_m,
+                    reg_n,
+                    swizzle_xor,
+                    pipe_stages,
+                    max_regs,
+                }
+            },
+        )
+        .filter(|_| 8192 <= max_sram_bytes)
+        .collect()
+}
+
+/// Generate Crown Jewel `Jagged CSR + t1.58 TwoBitFast + mma.sync` MoE schedule candidates.
+#[must_use]
+pub fn generate_jagged_moe_tune_candidates(max_sram_bytes: u64) -> Vec<TuneCandidate> {
+    let raw = [
+        ("jagged_t158_32x64x32_free", 32, 64, 32, 8, 16, true, 2, 0),
+        ("jagged_t158_32x64x32_r96", 32, 64, 32, 8, 16, true, 2, 96),
+        ("jagged_t158_32x64x32_r80", 32, 64, 32, 8, 16, true, 2, 80),
+        ("jagged_t158_32x64x32_r64", 32, 64, 32, 8, 16, true, 2, 64),
+        ("jagged_t158_32x64x32_r48", 32, 64, 32, 8, 16, true, 2, 48),
+        (
+            "jagged_t158_32x64x32_cap32_spill",
+            32,
+            64,
+            32,
+            8,
+            16,
+            true,
+            2,
+            32,
+        ),
+    ];
+    raw.into_iter()
+        .map(
+            |(name, tile_m, tile_n, tile_k, reg_m, reg_n, swizzle_xor, pipe_stages, max_regs)| {
+                TuneCandidate {
+                    name: name.to_owned(),
+                    tile_m,
+                    tile_n,
+                    tile_k,
+                    reg_m,
+                    reg_n,
+                    swizzle_xor,
+                    pipe_stages,
+                    max_regs,
+                }
+            },
+        )
+        .filter(|_| 8192 <= max_sram_bytes)
         .collect()
 }
 

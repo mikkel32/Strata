@@ -140,3 +140,22 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 ### Milestone 22 — Differential Compiler Fuzzer, 100M-Param MoE Stress Proof & Final v4.0 Gate
 - [x] Seeded differential compiler fuzzer (`crates/strata-ir/src/fuzz.rs`, `224/224` random `.str` DAGs across 8 families, `2,457` fused clusters, `3,463` remat ops, `29` zero-spill real `ptxas` CUBINs, `worst_cpu_gpu_err = 1.431e-5`, `worst_remat_err = 1.383e-5`).
 - [x] `examples/stress_100m_moe.str`: real `167.8M`-param (`100.66M` `t1.58` 16E Top-2 MoE in `24.00 MiB` + `67.11M` `V=32768` Chunked CE head) executing live inside `579.01 MiB` (`0.57 GiB`) peak VRAM on an 8 GiB RTX 2070 SUPER (`1.031 ms` MoE TC fwd, `loss = 10.3972`), plus final Strata 4.0 `README.md`, `bench/ARENA_REPORT.md`, `SPEC.md`, and 100% green 38-step v4.0 gate.
+
+---
+
+## Strata 5.0 — Production Pretraining, Distributed Collectives & PyTorch Arena Rematch (Milestones 23–26)
+
+### Milestone 23 — Tensor Core / `t1.58` / `Jagged MoE` Autotuner, Unaligned Prime Shapes & Surgical Kernel Speedups
+- [x] Real CUDA PyTorch 2.6 (`cu124`) bridge & honest `sm_75` FP16 cuBLAS baseline fix (`CudaSession::attach_or_new` Primary Context sharing via `cuDevicePrimaryCtxRetain`, PEP 563 schema fix in `python/strata_torch/ops.py`, native FP16 Tensor Core PyTorch baselines).
+- [x] Hardware autotuner upgraded (`strata tune --kind tc|t158|jagged_moe|fp32`, `autotuner_tc.rs`, `emit_mma.rs` 8-warp `128x64x32` 78-reg TC GEMM): `512^3` TC `22.9 us` (`11.72 TFLOP/s`), `2048^3` TC `727.8 us` (`23.60 TFLOP/s`, beating `64x64x32` `792.0 us`), `t1.58` `25.4 us` (`10.58 TFLOP/s`), `Jagged MoE` `37.3 us` (`14.38 TFLOP/s`), with live `cuLink*` spill pruning.
+- [x] Surgical PTX upgrades closing live PyTorch Arena gaps: `64x64x16` 4×4 register-tiled `strata_rt_gemm_ext` (**`3.13x`** faster Chunked Linear CE: `424.6 ms -> 135.7 ms`), register-resident `Br=16, Bc=16` FlashAttention-2 Fwd (**`2.10x`** faster: `0.729 ms -> 0.347 ms`) & shared-dK/dV `Br=8` Bwd (**`1.33x`** faster: `1.260 ms -> 0.950 ms`), plus full unaligned prime-shape parity (`17x33x19`, `131x37x67`, `B=2,T=19,H=3,D=37`).
+
+### Milestone 24 — Production Pretraining Engine (`strata train` & `strata chat`)
+- [ ] Pure-Rust byte-level BPE tokenizer (`bpe.rs`), streaming binary `u32`/`u16` token shard loader (`shard.rs`), cosine LR warmup schedule, gradient accumulation, GPU global L2 gradient norm clipping, `.safetensors` checkpoint save + exact optimizer/step resume (`pretrain.rs`).
+- [ ] `strata train` & `strata chat` CLI subcommands verified live on GPU pretraining a Sparse Ternary MoE LM and generating streaming KV-cache text from the trained checkpoint.
+
+### Milestone 25 — Multi-GPU Distributed Runtime (NCCL FFI + `TensorIR`/`SchedIR` Collectives)
+- [ ] First-class `all_reduce`, `reduce_scatter`, `all_gather`, and Expert-Parallel `all_to_all` collectives across `strata-syntax`, `strata-types`, `strata-ir` (`TensorIR` + `SchedIR` async comm stream), exact symbolic VJPs in `strata-autodiff`, NVLink/PCIe comm roofline (`strata-roofline`), CPU oracle, and dynamic `nccl.dll`/`libnccl.so` FFI + overlapped CUDA stream runtime (`strata-runtime/src/nccl.rs`).
+
+### Milestone 26 — Adversarial PyTorch Arena Rematch, 1,000-Step Drift Proof & Release Packaging
+- [ ] Live `torch.autograd.gradcheck`, full BEFORE vs AFTER Strata 5.0 vs PyTorch 2.6 + cuBLAS Arena rematch (`bench/ARENA_REPORT.md`), 1,000-step long-horizon training drift & checkpoint-resume proof on RTX 2070 SUPER, and packaged release artifacts (`dist/` binaries, `.whl` Python wheel, `.vsix` VS Code extension) passing 100% green `tools/gate.py`.

@@ -489,6 +489,21 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **167.8M-Parameter Live GPU Stress Proof (`examples/stress_100m_moe.str`):**
   - Live execution on an 8 GiB consumer RTX 2070 SUPER combining a 16-expert Top-2 Sparse Ternary (`t1.58 TwoBitFast`) SwiGLU MoE block (`E=16, D=2048, H=1024` = `100,663,296` params packed in `24.00 MiB` VRAM, completing all 3 projections in `1.031 ms`) with a `V=32,768, D=2048` (`67,108,864` params) Chunked Linear Cross-Entropy head (`C=512`, `1.01 MiB` scratch vs `64.00 MiB` naive logits, `loss = 10.3972 = ln(32768)`), running end-to-end at **`579.01 MiB` (`0.57 GiB`) peak VRAM**.
 
+---
+
+## 26. Strata 5.0 Extensions — Milestone 23 (TC/`t1.58`/`Jagged MoE` Autotuner, Unaligned Prime Shapes & Surgical Kernel Speedups)
+
+- **PyTorch 2.6 Primary Context Sharing (`strata-runtime/src/{ffi.rs, lib.rs}` & `python/strata_torch/ops.py`):**
+  - `CudaSession::attach_or_new` retains and activates the CUDA device Primary Context (`cuDevicePrimaryCtxRetain` / `cuCtxSetCurrent` / `cuDevicePrimaryCtxRelease`) so `CUmodule`/`CUfunction` handles remain valid across interleaved Strata and PyTorch 2.6 CUDA allocations regardless of initialization order.
+  - `@torch.library.custom_op` registrations use live `torch.Tensor` annotations (no PEP 563 stringification) for full PyTorch 2.6 schema inference.
+- **Tensor Core, `t1.58` & `Jagged MoE` Silicon Autotuner (`strata-opt/src/autotune.rs`, `emit_mma.rs`, `autotuner_tc.rs`, `strata tune --kind tc|t158|jagged_moe|fp32`):**
+  - Adds an 8-warp `128x64x32` Tensor Core GEMM emitter (`<name>_tc_128`, `78` regs, 2× B-tile reuse) alongside `64x64x32` (`<name>_tc`) and tunes register budgets (`free`, `r128`, `r96`, `r80`, `r64`, `r48`, `cap32_spill`) across Tensor Core GEMM, `t1.58 TwoBitFast`, and Crown Jewel `Jagged + t1.58 + MMA` kernels with live `cuLink*` spill pruning.
+  - Measured live on RTX 2070 SUPER (`sm_75`): `TC 512^3` `22.9 us` (`11.72 TFLOP/s`), `TC 2048^3` `727.8 us` (`23.60 TFLOP/s`), `t1.58 512^3` `25.4 us` (`10.58 TFLOP/s`), `Jagged MoE` `37.3 us` (`14.38 TFLOP/s`).
+- **Surgical HPC PTX Upgrades & Unaligned Prime-Shape Hardening:**
+  - `strata_rt_gemm_ext` upgraded from 16×16 scalar tiling to `64x64x16` 4×4 register-micro-tiled (`16` regs/thread, 128-bit `ld.shared.v4.f32`, `NN/NT/TN/TT` + accumulate), accelerating `V=32768` Chunked Linear CE **`3.13x`** (`424.6 ms -> 135.7 ms`).
+  - FlashAttention-2 upgraded to register-resident `Br=16, Bc=16` (`4` queries/warp, zero `smem_q`/`smem_o`, **`2.10x`** faster fwd: `0.729 ms -> 0.347 ms`) and 8-warp `Br=8, Bc=16` shared-dK/dV backward (**`1.33x`** faster: `1.260 ms -> 0.950 ms`).
+  - Full boundary predication verified against CPU oracle on prime/odd unaligned shapes (`17x33x19`, `31x17x29`, `1x63x13`, `65x33x67`, `131x37x67`, `35x49x67`, and `B=2,T=19,H=3,D=37`).
+
 
 
 

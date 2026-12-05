@@ -24,7 +24,66 @@ pub(crate) fn emit_tensor_core_gemm_entry(
     epilogues: &[&EpilogueOp],
     out: &mut String,
 ) {
-    let stage_bytes: u32 = 64 * 32 * 2; // 4096 B per stage (16 KB total double-buffered)
+    emit_tensor_core_gemm_entry_named(kernel, target, 64, "_tc", bias_param_idx, epilogues, out);
+}
+
+/// Emit the 8-warp `128x64x32` Tensor Core GEMM `.entry <name>_tc_128` (2x B-tile reuse, 78 regs).
+pub(crate) fn emit_tensor_core_gemm_entry_128(
+    kernel: &TileKernel,
+    target: PtxTarget,
+    bias_param_idx: Option<usize>,
+    epilogues: &[&EpilogueOp],
+    out: &mut String,
+) {
+    emit_tensor_core_gemm_entry_named(
+        kernel,
+        target,
+        128,
+        "_tc_128",
+        bias_param_idx,
+        epilogues,
+        out,
+    );
+}
+
+/// Parameterized Tensor Core `ldmatrix.x4` + `mma.sync` GEMM emitter supporting BOTH:
+/// - `tile_m = 64` (`64x64x32`, 4 warps = 128 threads, 16 KiB double-buffered XOR SRAM)
+/// - `tile_m = 128` (`128x64x32`, 8 warps = 256 threads, 24 KiB double-buffered XOR SRAM, 1-pass B staging = 2x B reuse)
+pub(crate) fn emit_tensor_core_gemm_entry_sized(
+    kernel: &TileKernel,
+    target: PtxTarget,
+    tile_m: u32,
+    bias_param_idx: Option<usize>,
+    epilogues: &[&EpilogueOp],
+    out: &mut String,
+) {
+    emit_tensor_core_gemm_entry_named(
+        kernel,
+        target,
+        tile_m,
+        "_tc",
+        bias_param_idx,
+        epilogues,
+        out,
+    );
+}
+
+fn emit_tensor_core_gemm_entry_named(
+    kernel: &TileKernel,
+    target: PtxTarget,
+    tile_m: u32,
+    suffix: &str,
+    bias_param_idx: Option<usize>,
+    epilogues: &[&EpilogueOp],
+    out: &mut String,
+) {
+    let bm = if tile_m >= 128 { 128_u32 } else { 64_u32 };
+    let is_128 = bm == 128;
+    let stage_a_bytes: u32 = bm * 32 * 2; // 4096 B (64x32) or 8192 B (128x32)
+    let stage_b_bytes: u32 = 32 * 64 * 2; // 4096 B (32x64)
+    let a_half_rows: u32 = bm / 2; // 32 or 64
+    let a_p1_smem_delta: u32 = a_half_rows * 32 * 2; // 2048 or 4096
+    let block_threads: u32 = if is_128 { 256 } else { 128 };
     let mma_opcode = if target.supports_cp_async() {
         "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32"
     } else {
@@ -35,15 +94,17 @@ pub(crate) fn emit_tensor_core_gemm_entry(
     } else {
         "f16"
     };
-    let sym = format!("{}_tc", sanitize_symbol(&kernel.name));
+    let sym = format!("{}{suffix}", sanitize_symbol(&kernel.name));
 
     let _ = writeln!(
         out,
-        "// Strata Tensor Core HPC kernel: @{} | target={} | mma={} | ldmatrix=x4 | dtype={} | stages=2 | tile=64x64x32 | block=128x1 | swizzle=xor",
+        "// Strata Tensor Core HPC kernel: @{} | target={} | mma={} | ldmatrix=x4 | dtype={} | stages=2 | tile={}x64x32 | block={}x1 | swizzle=xor",
         sym,
         target.sm_str(),
         mma_opcode,
-        elem_tag
+        elem_tag,
+        bm,
+        block_threads
     );
     let _ = writeln!(out, ".visible .entry {sym}(");
     let _ = writeln!(out, "    .param .u64 param_a,");
@@ -68,12 +129,12 @@ pub(crate) fn emit_tensor_core_gemm_entry(
     let _ = writeln!(
         out,
         "    .shared .align 16 .b8 smem_a[{}];",
-        stage_bytes * 2
+        stage_a_bytes * 2
     );
     let _ = writeln!(
         out,
         "    .shared .align 16 .b8 smem_b[{}];",
-        stage_bytes * 2
+        stage_b_bytes * 2
     );
     let _ = writeln!(out);
 
@@ -91,7 +152,8 @@ pub(crate) fn emit_tensor_core_gemm_entry(
     let _ = writeln!(out, "    mov.u32 %r4, %ctaid.x;");
     let _ = writeln!(out, "    shl.b32 %r4, %r4, 6;"); // cta_n = ctaid.x * 64
     let _ = writeln!(out, "    mov.u32 %r5, %ctaid.y;");
-    let _ = writeln!(out, "    shl.b32 %r5, %r5, 6;"); // cta_m = ctaid.y * 64
+    let cta_m_shift = if is_128 { 7_u32 } else { 6_u32 };
+    let _ = writeln!(out, "    shl.b32 %r5, %r5, {cta_m_shift};"); // cta_m = ctaid.y * BM
     let _ = writeln!(out, "    shr.u32 %r6, %r3, 5;"); // warp_id in 0..3
     let _ = writeln!(out, "    and.b32 %r7, %r3, 31;"); // lane in 0..31
     let _ = writeln!(out, "    shr.u32 %r8, %r6, 1;"); // warp_m in 0..1
@@ -154,7 +216,7 @@ pub(crate) fn emit_tensor_core_gemm_entry(
     let _ = writeln!(out, "    add.u64 %rd6, %rd4, %rd6;"); // smem_a_wr_p0_stage0
 
     let _ = writeln!(out, "    add.u32 %r26, %r5, %r21;"); // g_a_m0
-    let _ = writeln!(out, "    add.u32 %r27, %r26, 32;"); // g_a_m1
+    let _ = writeln!(out, "    add.u32 %r27, %r26, {a_half_rows};"); // g_a_m1
     let _ = writeln!(out, "    setp.lt.u32 %p3, %r26, %r0;");
     let _ = writeln!(out, "    setp.lt.u32 %p4, %r27, %r0;");
     let _ = writeln!(out, "    mul.wide.u32 %rd7, %r26, %r1;");
@@ -162,7 +224,7 @@ pub(crate) fn emit_tensor_core_gemm_entry(
     let _ = writeln!(out, "    add.u64 %rd7, %rd7, %rd21;");
     let _ = writeln!(out, "    shl.b64 %rd7, %rd7, 1;");
     let _ = writeln!(out, "    add.u64 %rd7, %rd0, %rd7;"); // gmem_a_p0 at k0=0
-    let _ = writeln!(out, "    mul.wide.u32 %rd22, %r1, 64;"); // 32 * K * 2 B
+    let _ = writeln!(out, "    mul.wide.u32 %rd22, %r1, {};", a_half_rows * 2); // a_half_rows * K * 2 B
     let _ = writeln!(out, "    add.u64 %rd8, %rd7, %rd22;"); // gmem_a_p1 at k0=0
 
     // B: 128 threads x 2 passes (pass 0: k 0..15, pass 1: k 16..31), 8 halfs (16B) per pass, ROW-MAJOR!
@@ -202,15 +264,35 @@ pub(crate) fn emit_tensor_core_gemm_entry(
     let _ = writeln!(out);
 
     // ---- PROLOGUE: Stage tile k0 = 0 into stage 0 (`+0`) ----
-    emit_ldm_prefetch_tile(target, "PRO", 0, out);
-    emit_ldm_commit_prefetch(target, 0, out);
+    emit_ldm_prefetch_tile(target, "PRO", 0, 0, a_p1_smem_delta, is_128, out);
+    emit_ldm_commit_prefetch(target, 0, 0, a_p1_smem_delta, is_128, out);
     let _ = writeln!(out, "    bar.sync 0;");
     let _ = writeln!(out);
 
     // ---- DOUBLE-BUFFERED PING-PONG K-LOOP (1 `bar.sync` per tile, `ldmatrix.x4` + `mma.sync`) ----
     let _ = writeln!(out, "L_TC_LOOP:");
-    emit_ldm_half_step(target, 0, stage_bytes, "S0", out);
-    emit_ldm_half_step(target, stage_bytes, 0, "S1", out);
+    emit_ldm_half_step(
+        target,
+        0,
+        0,
+        stage_a_bytes,
+        stage_b_bytes,
+        a_p1_smem_delta,
+        is_128,
+        "S0",
+        out,
+    );
+    emit_ldm_half_step(
+        target,
+        stage_a_bytes,
+        stage_b_bytes,
+        0,
+        0,
+        a_p1_smem_delta,
+        is_128,
+        "S1",
+        out,
+    );
     let _ = writeln!(out, "    bra L_TC_LOOP;");
     let _ = writeln!(out);
 
@@ -299,10 +381,15 @@ pub(crate) fn emit_tensor_core_gemm_entry(
     let _ = writeln!(out, "}}");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_ldm_half_step(
     target: PtxTarget,
-    cur_stage: u32,
-    next_stage: u32,
+    cur_a_stage: u32,
+    cur_b_stage: u32,
+    next_a_stage: u32,
+    next_b_stage: u32,
+    a_p1_smem_delta: u32,
+    is_128: bool,
     tag: &str,
     out: &mut String,
 ) {
@@ -312,8 +399,18 @@ fn emit_ldm_half_step(
     let _ = writeln!(out, "    add.u64 %rd7, %rd7, 64;");
     let _ = writeln!(out, "    add.u64 %rd8, %rd8, 64;");
     let _ = writeln!(out, "    add.u64 %rd10, %rd10, %rd13;");
-    let _ = writeln!(out, "    add.u64 %rd12, %rd12, %rd13;");
-    emit_ldm_prefetch_tile(target, tag, next_stage, out);
+    if !is_128 {
+        let _ = writeln!(out, "    add.u64 %rd12, %rd12, %rd13;");
+    }
+    emit_ldm_prefetch_tile(
+        target,
+        tag,
+        next_a_stage,
+        next_b_stage,
+        a_p1_smem_delta,
+        is_128,
+        out,
+    );
 
     // ---- ZERO-ALU HARDWARE `ldmatrix.x4` + `mma.sync` COMPUTATION ----
     let _ = writeln!(out, "L_TC_COMP_{tag}:");
@@ -322,15 +419,15 @@ fn emit_ldm_half_step(
         for k_step in 0_u32..2 {
             let rd_a_lo = 16 + k_step * 2;
             let rd_a_hi = rd_a_lo + 1;
-            let b_off_lo = cur_stage + (k_step * 2) * 1024;
+            let b_off_lo = cur_b_stage + (k_step * 2) * 1024;
             let b_off_hi = b_off_lo + 1024;
             let _ = writeln!(
                 out,
-                "    ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%rb16, %rb17, %rb18, %rb19}}, [%rd{rd_a_lo}+{cur_stage}];"
+                "    ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%rb16, %rb17, %rb18, %rb19}}, [%rd{rd_a_lo}+{cur_a_stage}];"
             );
             let _ = writeln!(
                 out,
-                "    ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%rb20, %rb21, %rb22, %rb23}}, [%rd{rd_a_hi}+{cur_stage}];"
+                "    ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%rb20, %rb21, %rb22, %rb23}}, [%rd{rd_a_hi}+{cur_a_stage}];"
             );
             let _ = writeln!(
                 out,
@@ -365,10 +462,10 @@ fn emit_ldm_half_step(
         // sm_75: 4 steps of m16n8k8 -> ONLY 2 `ldmatrix.x4` instructions feed ALL 8 `mma.sync` ops!
         for k_chunk in 0_u32..4 {
             let rd_a = 16 + k_chunk;
-            let b_off = cur_stage + k_chunk * 1024;
+            let b_off = cur_b_stage + k_chunk * 1024;
             let _ = writeln!(
                 out,
-                "    ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%rb16, %rb17, %rb18, %rb19}}, [%rd{rd_a}+{cur_stage}];"
+                "    ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%rb16, %rb17, %rb18, %rb19}}, [%rd{rd_a}+{cur_a_stage}];"
             );
             let _ = writeln!(
                 out,
@@ -394,14 +491,29 @@ fn emit_ldm_half_step(
     }
 
     let _ = writeln!(out, "    @!%p16 bra L_TC_DONE;");
-    emit_ldm_commit_prefetch(target, next_stage, out);
+    emit_ldm_commit_prefetch(
+        target,
+        next_a_stage,
+        next_b_stage,
+        a_p1_smem_delta,
+        is_128,
+        out,
+    );
     let _ = writeln!(out, "    bar.sync 0;");
 }
 
-/// 128-bit vectorized prefetch for BOTH A (`64x32`) and B (`32x64`, row-major!).
+/// 128-bit vectorized prefetch for BOTH A (`64x32` or `128x32`) and B (`32x64`, row-major!).
 /// Uses hardware `cp.async.ca.shared.global ..., 16` on `sm_80`/`sm_90`, and `ld.global.v4.b32`
 /// into registers `%rb0..%rb15` on `sm_75` (overlapped behind Tensor Core execution!).
-fn emit_ldm_prefetch_tile(target: PtxTarget, tag: &str, stage_off: u32, out: &mut String) {
+fn emit_ldm_prefetch_tile(
+    target: PtxTarget,
+    tag: &str,
+    a_stage_off: u32,
+    b_stage_off: u32,
+    a_p1_smem_delta: u32,
+    is_128: bool,
+    out: &mut String,
+) {
     // A pass 0 (`%rd7`, `%p3`, `%rb0..3`) & pass 1 (`%rd8`, `%p4`, `%rb4..7`)
     let _ = writeln!(out, "    add.u32 %r44, %r34, %r23;"); // g_k0
     let _ = writeln!(out, "    add.u32 %r45, %r44, 7;");
@@ -410,7 +522,7 @@ fn emit_ldm_prefetch_tile(target: PtxTarget, tag: &str, stage_off: u32, out: &mu
 
     for (pass, g_rd, row_p, rb_base, smem_delta) in [
         (0_u32, "%rd7", "%p3", 0_u32, 0_u32),
-        (1_u32, "%rd8", "%p4", 4_u32, 2048_u32),
+        (1_u32, "%rd8", "%p4", 4_u32, a_p1_smem_delta),
     ] {
         let _ = writeln!(out, "    and.pred %p9, %p8, {row_p};");
         emit_vec16_load_halfs(
@@ -418,7 +530,7 @@ fn emit_ldm_prefetch_tile(target: PtxTarget, tag: &str, stage_off: u32, out: &mu
             &format!("A{pass}_{tag}"),
             g_rd,
             "%rd6",
-            stage_off + smem_delta,
+            a_stage_off + smem_delta,
             "%p9",
             row_p,
             "%r44",
@@ -428,11 +540,16 @@ fn emit_ldm_prefetch_tile(target: PtxTarget, tag: &str, stage_off: u32, out: &mu
         );
     }
 
-    // B pass 0 (`%rd10`, k=k0+b_k0, `%rb8..11`) & pass 1 (`%rd12`, k=k0+b_k0+16, `%rb12..15`)
-    for (pass, g_rd, k_add, rb_base, smem_delta) in [
-        (0_u32, "%rd10", 0_u32, 8_u32, 0_u32),
-        (1_u32, "%rd12", 16_u32, 12_u32, 2048_u32),
-    ] {
+    // B staging: 2 passes (128 threads) for BM=64, or ONLY 1 pass (256 threads = 2x B reuse!) for BM=128.
+    let b_passes: &[(u32, &str, u32, u32, u32)] = if is_128 {
+        &[(0_u32, "%rd10", 0_u32, 8_u32, 0_u32)]
+    } else {
+        &[
+            (0_u32, "%rd10", 0_u32, 8_u32, 0_u32),
+            (1_u32, "%rd12", 16_u32, 12_u32, 2048_u32),
+        ]
+    };
+    for &(pass, g_rd, k_add, rb_base, smem_delta) in b_passes {
         let _ = writeln!(out, "    add.u32 %r44, %r34, %r28;");
         if k_add > 0 {
             let _ = writeln!(out, "    add.u32 %r44, %r44, {k_add};");
@@ -444,7 +561,7 @@ fn emit_ldm_prefetch_tile(target: PtxTarget, tag: &str, stage_off: u32, out: &mu
             &format!("B{pass}_{tag}"),
             g_rd,
             "%rd9",
-            stage_off + smem_delta,
+            b_stage_off + smem_delta,
             "%p12",
             "%p11",
             "%r30",
@@ -540,27 +657,36 @@ fn emit_vec16_load_halfs(
     }
 }
 
-fn emit_ldm_commit_prefetch(target: PtxTarget, stage_off: u32, out: &mut String) {
+fn emit_ldm_commit_prefetch(
+    target: PtxTarget,
+    a_stage_off: u32,
+    b_stage_off: u32,
+    a_p1_smem_delta: u32,
+    is_128: bool,
+    out: &mut String,
+) {
     if target.supports_cp_async() {
         let _ = writeln!(out, "    cp.async.wait_group 0;");
     } else {
         let _ = writeln!(
             out,
-            "    st.shared.v4.b32 [%rd6+{stage_off}], {{%rb0, %rb1, %rb2, %rb3}};"
+            "    st.shared.v4.b32 [%rd6+{a_stage_off}], {{%rb0, %rb1, %rb2, %rb3}};"
         );
         let _ = writeln!(
             out,
             "    st.shared.v4.b32 [%rd6+{}], {{%rb4, %rb5, %rb6, %rb7}};",
-            stage_off + 2048
+            a_stage_off + a_p1_smem_delta
         );
         let _ = writeln!(
             out,
-            "    st.shared.v4.b32 [%rd9+{stage_off}], {{%rb8, %rb9, %rb10, %rb11}};"
+            "    st.shared.v4.b32 [%rd9+{b_stage_off}], {{%rb8, %rb9, %rb10, %rb11}};"
         );
-        let _ = writeln!(
-            out,
-            "    st.shared.v4.b32 [%rd9+{}], {{%rb12, %rb13, %rb14, %rb15}};",
-            stage_off + 2048
-        );
+        if !is_128 {
+            let _ = writeln!(
+                out,
+                "    st.shared.v4.b32 [%rd9+{}], {{%rb12, %rb13, %rb14, %rb15}};",
+                b_stage_off + 2048
+            );
+        }
     }
 }

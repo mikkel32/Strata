@@ -6,8 +6,6 @@ Works in two modes:
    and `@register_autograd` for exact backward passes) whenever `torch` is importable.
 """
 
-from __future__ import annotations
-
 import ctypes
 import math
 from typing import Sequence
@@ -261,7 +259,7 @@ def _cur_stream(tensor: "torch.Tensor") -> int:
 if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "custom_op"):
 
     @torch.library.custom_op("strata::t158_linear", mutates_args=())
-    def _torch_t158_linear(x: "torch.Tensor", w_master: "torch.Tensor") -> "torch.Tensor":
+    def _torch_t158_linear(x: torch.Tensor, w_master: torch.Tensor) -> torch.Tensor:
         if not x.is_cuda or not w_master.is_cuda:
             raise StrataRuntimeError("strata::t158_linear requires CUDA tensors")
         x_f32 = x.contiguous().float()
@@ -279,13 +277,13 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
         return out
 
     @_torch_t158_linear.register_fake
-    def _(x: "torch.Tensor", w_master: "torch.Tensor") -> "torch.Tensor":
+    def _(x: torch.Tensor, w_master: torch.Tensor) -> torch.Tensor:
         return x.new_empty((x.shape[0], w_master.shape[1]), dtype=torch.float32)
 
     @torch.library.custom_op("strata::t158_linear_bwd", mutates_args=())
     def _torch_t158_linear_bwd(
-        dout: "torch.Tensor", x: "torch.Tensor", w_master: "torch.Tensor"
-    ) -> tuple["torch.Tensor", "torch.Tensor"]:
+        dout: torch.Tensor, x: torch.Tensor, w_master: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         dout_c = dout.contiguous().float()
         x_c = x.contiguous().float()
         w_c = w_master.contiguous().float()
@@ -312,17 +310,17 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
 
     @_torch_t158_linear_bwd.register_fake
     def _(
-        dout: "torch.Tensor", x: "torch.Tensor", w_master: "torch.Tensor"
-    ) -> tuple["torch.Tensor", "torch.Tensor"]:
+        dout: torch.Tensor, x: torch.Tensor, w_master: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         return torch.empty_like(x, dtype=torch.float32), torch.empty_like(
             w_master, dtype=torch.float32
         )
 
-    def _t158_setup_ctx(ctx: object, inputs: tuple, output: "torch.Tensor") -> None:
+    def _t158_setup_ctx(ctx: object, inputs: tuple, output: torch.Tensor) -> None:
         x, w_master = inputs
         ctx.save_for_backward(x, w_master)  # type: ignore[attr-defined]
 
-    def _t158_backward(ctx: object, grad_out: "torch.Tensor") -> tuple["torch.Tensor", "torch.Tensor"]:
+    def _t158_backward(ctx: object, grad_out: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         x, w_master = ctx.saved_tensors  # type: ignore[attr-defined]
         return torch.ops.strata.t158_linear_bwd(grad_out, x, w_master)
 
@@ -330,12 +328,12 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
 
     @torch.library.custom_op("strata::jagged_t158_moe", mutates_args=())
     def _torch_jagged_t158_moe(
-        x_routed: "torch.Tensor",
-        offsets_i32: "torch.Tensor",
-        w_twobit_u8: "torch.Tensor",
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        w_twobit_u8: torch.Tensor,
         d_out: int,
         max_expert_tokens: int,
-    ) -> "torch.Tensor":
+    ) -> torch.Tensor:
         if not x_routed.is_cuda:
             raise StrataRuntimeError("strata::jagged_t158_moe requires CUDA tensors")
         x_f32 = x_routed.contiguous().float()
@@ -363,18 +361,18 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
 
     @_torch_jagged_t158_moe.register_fake
     def _(
-        x_routed: "torch.Tensor",
-        offsets_i32: "torch.Tensor",
-        w_twobit_u8: "torch.Tensor",
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        w_twobit_u8: torch.Tensor,
         d_out: int,
         max_expert_tokens: int,
-    ) -> "torch.Tensor":
+    ) -> torch.Tensor:
         return x_routed.new_empty((x_routed.shape[0], d_out), dtype=torch.float32)
 
     @torch.library.custom_op("strata::flash_attention_fwd", mutates_args=())
     def _torch_flash_attn_fwd(
-        q: "torch.Tensor", k: "torch.Tensor", v: "torch.Tensor", scale: float
-    ) -> tuple["torch.Tensor", "torch.Tensor"]:
+        q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: float
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         # Expects FlashAttention-2 native layout [B, T, H, D].
         qc, kc, vc = q.contiguous().float(), k.contiguous().float(), v.contiguous().float()
         b, t, h, d = (int(qc.shape[0]), int(qc.shape[1]), int(qc.shape[2]), int(qc.shape[3]))
@@ -397,22 +395,22 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
 
     @_torch_flash_attn_fwd.register_fake
     def _(
-        q: "torch.Tensor", k: "torch.Tensor", v: "torch.Tensor", scale: float
-    ) -> tuple["torch.Tensor", "torch.Tensor"]:
+        q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: float
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         return torch.empty_like(q, dtype=torch.float32), q.new_empty(
             (q.shape[0], q.shape[2], q.shape[1]), dtype=torch.float32
         )
 
     @torch.library.custom_op("strata::flash_attention_bwd", mutates_args=())
     def _torch_flash_attn_bwd(
-        q: "torch.Tensor",
-        k: "torch.Tensor",
-        v: "torch.Tensor",
-        out: "torch.Tensor",
-        dout: "torch.Tensor",
-        lse: "torch.Tensor",
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        out: torch.Tensor,
+        dout: torch.Tensor,
+        lse: torch.Tensor,
         scale: float,
-    ) -> tuple["torch.Tensor", "torch.Tensor", "torch.Tensor"]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         qc, kc, vc = q.contiguous().float(), k.contiguous().float(), v.contiguous().float()
         oc, doc, lc = out.contiguous().float(), dout.contiguous().float(), lse.contiguous().float()
         b, t, h, d = (int(qc.shape[0]), int(qc.shape[1]), int(qc.shape[2]), int(qc.shape[3]))
@@ -440,35 +438,52 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
 
     @_torch_flash_attn_bwd.register_fake
     def _(
-        q: "torch.Tensor",
-        k: "torch.Tensor",
-        v: "torch.Tensor",
-        out: "torch.Tensor",
-        dout: "torch.Tensor",
-        lse: "torch.Tensor",
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        out: torch.Tensor,
+        dout: torch.Tensor,
+        lse: torch.Tensor,
         scale: float,
-    ) -> tuple["torch.Tensor", "torch.Tensor", "torch.Tensor"]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         return (
             torch.empty_like(q, dtype=torch.float32),
             torch.empty_like(k, dtype=torch.float32),
             torch.empty_like(v, dtype=torch.float32),
         )
 
+    def _fa_fwd_setup_ctx(
+        ctx: object, inputs: tuple, output: tuple[torch.Tensor, torch.Tensor]
+    ) -> None:
+        q, k, v, scale = inputs
+        out, lse = output
+        ctx.save_for_backward(q, k, v, out, lse)  # type: ignore[attr-defined]
+        ctx.scale = scale  # type: ignore[attr-defined]
+
+    def _fa_fwd_backward(
+        ctx: object, grad_out: torch.Tensor, _grad_lse: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None]:
+        q, k, v, out, lse = ctx.saved_tensors  # type: ignore[attr-defined]
+        dq, dk, dv = torch.ops.strata.flash_attention_bwd(q, k, v, out, grad_out, lse, ctx.scale)  # type: ignore[attr-defined]
+        return dq, dk, dv, None
+
+    _torch_flash_attn_fwd.register_autograd(_fa_fwd_backward, setup_context=_fa_fwd_setup_ctx)
+
     @torch.library.custom_op("strata::flash_attention", mutates_args=())
     def _torch_flash_attn(
-        q: "torch.Tensor", k: "torch.Tensor", v: "torch.Tensor", scale: float = 0.0
-    ) -> "torch.Tensor":
+        q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: float = 0.0
+    ) -> torch.Tensor:
         sc = scale if scale > 0.0 else 1.0 / math.sqrt(int(q.shape[-1]))
         out, _ = torch.ops.strata.flash_attention_fwd(q, k, v, sc)
         return out
 
     @_torch_flash_attn.register_fake
     def _(
-        q: "torch.Tensor", k: "torch.Tensor", v: "torch.Tensor", scale: float = 0.0
-    ) -> "torch.Tensor":
+        q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: float = 0.0
+    ) -> torch.Tensor:
         return torch.empty_like(q, dtype=torch.float32)
 
-    def _fa_setup_ctx(ctx: object, inputs: tuple, output: "torch.Tensor") -> None:
+    def _fa_setup_ctx(ctx: object, inputs: tuple, output: torch.Tensor) -> None:
         q, k, v, scale = inputs
         sc = scale if scale > 0.0 else 1.0 / math.sqrt(int(q.shape[-1]))
         _, lse = torch.ops.strata.flash_attention_fwd(q, k, v, sc)
@@ -476,31 +491,33 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
         ctx.scale = sc  # type: ignore[attr-defined]
 
     def _fa_backward(
-        ctx: object, grad_out: "torch.Tensor"
-    ) -> tuple["torch.Tensor", "torch.Tensor", "torch.Tensor", None]:
+        ctx: object, grad_out: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None]:
         q, k, v, out, lse = ctx.saved_tensors  # type: ignore[attr-defined]
         dq, dk, dv = torch.ops.strata.flash_attention_bwd(q, k, v, out, grad_out, lse, ctx.scale)  # type: ignore[attr-defined]
         return dq, dk, dv, None
 
     _torch_flash_attn.register_autograd(_fa_backward, setup_context=_fa_setup_ctx)
 
-    def t158_linear(x: "torch.Tensor", w_master: "torch.Tensor") -> "torch.Tensor":
+    def t158_linear(x: torch.Tensor, w_master: torch.Tensor) -> torch.Tensor:
         return torch.ops.strata.t158_linear(x, w_master)
 
     def jagged_t158_moe(
-        x_routed: "torch.Tensor",
-        offsets_i32: "torch.Tensor",
-        w_twobit_u8: "torch.Tensor",
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        w_twobit_u8: torch.Tensor,
         d_out: int,
         max_expert_tokens: int,
-    ) -> "torch.Tensor":
+    ) -> torch.Tensor:
         return torch.ops.strata.jagged_t158_moe(
             x_routed, offsets_i32, w_twobit_u8, d_out, max_expert_tokens
         )
 
     def flash_attention(
-        q: "torch.Tensor", k: "torch.Tensor", v: "torch.Tensor", scale: float = 0.0
-    ) -> "torch.Tensor":
-        return torch.ops.strata.flash_attention(q, k, v, scale)
+        q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: float = 0.0
+    ) -> torch.Tensor:
+        sc = scale if scale > 0.0 else 1.0 / math.sqrt(int(q.shape[-1]))
+        out, _ = torch.ops.strata.flash_attention_fwd(q, k, v, sc)
+        return out
 
     TORCH_OPS_REGISTERED = True

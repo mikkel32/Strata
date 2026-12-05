@@ -1,6 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod autotuner;
+pub mod autotuner_tc;
 pub mod compiled_trainer;
 pub mod cuda_graph;
 pub mod dataset;
@@ -189,10 +190,17 @@ pub fn detect_cuda_devices() -> Result<Vec<CudaDeviceInfo>, RuntimeError> {
     Ok(devices)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CtxOwnership {
+    Created,
+    Primary(CuDevice),
+    Borrowed,
+}
+
 pub(crate) struct SessionInner {
     pub(crate) api: CudaApi,
     ctx: CuContext,
-    owns_ctx: bool,
+    ownership: CtxOwnership,
     current_vram: Cell<u64>,
     peak_vram: Cell<u64>,
 }
@@ -200,7 +208,7 @@ pub(crate) struct SessionInner {
 impl fmt::Debug for SessionInner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionInner")
-            .field("owns_ctx", &self.owns_ctx)
+            .field("ownership", &self.ownership)
             .field("current_vram", &self.current_vram.get())
             .field("peak_vram", &self.peak_vram.get())
             .finish()
@@ -209,9 +217,18 @@ impl fmt::Debug for SessionInner {
 
 impl Drop for SessionInner {
     fn drop(&mut self) {
-        if self.owns_ctx && !self.ctx.is_null() {
-            // SAFETY: Context was created by `cuCtxCreate` and is destroyed once here.
-            let _ = unsafe { (self.api.cu_ctx_destroy)(self.ctx) };
+        if !self.ctx.is_null() {
+            match self.ownership {
+                CtxOwnership::Created => {
+                    // SAFETY: Context was created by `cuCtxCreate` and is destroyed once here.
+                    let _ = unsafe { (self.api.cu_ctx_destroy)(self.ctx) };
+                }
+                CtxOwnership::Primary(dev) => {
+                    // SAFETY: Primary context was retained once via `cuDevicePrimaryCtxRetain`.
+                    let _ = unsafe { (self.api.cu_device_primary_ctx_release)(dev) };
+                }
+                CtxOwnership::Borrowed => {}
+            }
             self.ctx = ptr::null_mut();
         }
     }
@@ -247,7 +264,7 @@ impl CudaSession {
             inner: Rc::new(SessionInner {
                 api,
                 ctx,
-                owns_ctx: true,
+                ownership: CtxOwnership::Created,
                 current_vram: Cell::new(0),
                 peak_vram: Cell::new(0),
             }),
@@ -256,31 +273,54 @@ impl CudaSession {
     }
 
     /// Attach to the caller's already-active CUDA context (e.g., PyTorch's CUDA context) without
-    /// taking ownership of context teardown. Falls back to `Self::new(device_ordinal)` if no
-    /// CUDA context is currently bound on the calling thread.
+    /// taking ownership of context teardown. If no context is bound yet, retains and activates the
+    /// device's **Primary CUDA Context** (`cuDevicePrimaryCtxRetain`) so subsequent PyTorch/CUDA
+    /// Runtime initialization shares the exact same `CUcontext` seamlessly.
     pub fn attach_or_new(device_ordinal: i32) -> Result<Self, RuntimeError> {
         let api = CudaApi::load().map_err(RuntimeError::DriverNotAvailable)?;
         check_cu("cuInit", unsafe { (api.cu_init)(0) })?;
+        let devices = detect_cuda_devices()?;
+        let device = devices
+            .into_iter()
+            .find(|d| d.ordinal == device_ordinal)
+            .ok_or(RuntimeError::NoCudaDevice)?;
+
         let mut cur_ctx: CuContext = ptr::null_mut();
         let code = unsafe { (api.cu_ctx_get_current)(&mut cur_ctx) };
         if code == CUDA_SUCCESS && !cur_ctx.is_null() {
-            let devices = detect_cuda_devices()?;
-            let device = devices
-                .into_iter()
-                .find(|d| d.ordinal == device_ordinal)
-                .ok_or(RuntimeError::NoCudaDevice)?;
             return Ok(Self {
                 inner: Rc::new(SessionInner {
                     api,
                     ctx: cur_ctx,
-                    owns_ctx: false,
+                    ownership: CtxOwnership::Borrowed,
                     current_vram: Cell::new(0),
                     peak_vram: Cell::new(0),
                 }),
                 device,
             });
         }
-        Self::new(device_ordinal)
+
+        let mut dev: CuDevice = 0;
+        check_cu("cuDeviceGet", unsafe {
+            (api.cu_device_get)(&mut dev, device_ordinal)
+        })?;
+        let mut primary_ctx: CuContext = ptr::null_mut();
+        check_cu("cuDevicePrimaryCtxRetain", unsafe {
+            (api.cu_device_primary_ctx_retain)(&mut primary_ctx, dev)
+        })?;
+        check_cu("cuCtxSetCurrent", unsafe {
+            (api.cu_ctx_set_current)(primary_ctx)
+        })?;
+        Ok(Self {
+            inner: Rc::new(SessionInner {
+                api,
+                ctx: primary_ctx,
+                ownership: CtxOwnership::Primary(dev),
+                current_vram: Cell::new(0),
+                peak_vram: Cell::new(0),
+            }),
+            device,
+        })
     }
 
     /// Create a new non-blocking hardware CUDA stream on this session.
@@ -1061,7 +1101,11 @@ impl DeviceBuffer {
 impl Drop for DeviceBuffer {
     fn drop(&mut self) {
         if self.owns_mem && self.ptr != 0 {
-            let _ = unsafe { (self.session.api.cu_mem_free)(self.ptr) };
+            let mut cur_ctx: CuContext = ptr::null_mut();
+            let code = unsafe { (self.session.api.cu_ctx_get_current)(&mut cur_ctx) };
+            if code == CUDA_SUCCESS && cur_ctx == self.session.ctx {
+                let _ = unsafe { (self.session.api.cu_mem_free)(self.ptr) };
+            }
             let cur = self
                 .session
                 .current_vram
@@ -1145,7 +1189,11 @@ pub fn f16_bits_to_f32(bits: u16) -> f32 {
 impl Drop for LoadedModule {
     fn drop(&mut self) {
         if !self.module.is_null() {
-            let _ = unsafe { (self.session.api.cu_module_unload)(self.module) };
+            let mut cur_ctx: CuContext = ptr::null_mut();
+            let code = unsafe { (self.session.api.cu_ctx_get_current)(&mut cur_ctx) };
+            if code == CUDA_SUCCESS && cur_ctx == self.session.ctx {
+                let _ = unsafe { (self.session.api.cu_module_unload)(self.module) };
+            }
             self.module = ptr::null_mut();
         }
     }

@@ -4,13 +4,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use strata_cli::compile_source;
+use strata_opt::TuneKernelKind;
 use strata_runtime::autotuner::autotune_gemm;
+use strata_runtime::autotuner_tc::{
+    autotune_jagged_t158_moe, autotune_t158_gemm, autotune_tc_gemm,
+};
 use strata_runtime::{CudaSession, detect_cuda_devices};
 
-/// `strata tune <file.str> [--fn <name>] [--dims M=512,K=512,N=512] [--iters 10] [--cache .strata-cache/schedules.json] [--force]`
+/// `strata tune <file.str> [--fn <name>] [--kind tc|t158|jagged_moe|fp32] [--dims M=512,K=512,N=512] [--iters 10] [--cache .strata-cache/schedules.json] [--force]`
 pub fn cmd_tune(rest: &[String]) -> ExitCode {
     let mut path: Option<String> = None;
     let mut fn_name: Option<String> = None;
+    let mut kind = TuneKernelKind::TensorCoreGemm;
     let mut dims: BTreeMap<String, u32> = BTreeMap::new();
     let mut iters: usize = 10;
     let mut cache_path = PathBuf::from(".strata-cache/schedules.json");
@@ -25,6 +30,22 @@ pub fn cmd_tune(rest: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 };
                 fn_name = Some(v.clone());
+                i += 2;
+            }
+            "--kind" => {
+                let Some(v) = rest.get(i + 1) else {
+                    eprintln!("error: `--kind` requires `tc`, `t158`, `jagged_moe`, or `fp32`");
+                    return ExitCode::from(2);
+                };
+                match TuneKernelKind::parse_name(v) {
+                    Some(k) => kind = k,
+                    None => {
+                        eprintln!(
+                            "error: unknown `--kind` `{v}` (expected `tc`, `t158`, `jagged_moe`, or `fp32`)"
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
                 i += 2;
             }
             "--dims" => {
@@ -137,7 +158,32 @@ pub fn cmd_tune(rest: &[String]) -> ExitCode {
     };
 
     let kernel_sig = format!("{file_path}::{target_fn}");
-    match autotune_gemm(&session, &cache_path, &kernel_sig, m, k, n, iters, force) {
+    let tune_res = match kind {
+        TuneKernelKind::Fp32Gemm => {
+            autotune_gemm(&session, &cache_path, &kernel_sig, m, k, n, iters, force)
+        }
+        TuneKernelKind::TensorCoreGemm => {
+            autotune_tc_gemm(&session, &cache_path, &kernel_sig, m, k, n, iters, force)
+        }
+        TuneKernelKind::T158TwoBit => {
+            autotune_t158_gemm(&session, &cache_path, &kernel_sig, m, k, n, iters, force)
+        }
+        TuneKernelKind::JaggedT158Moe => {
+            let experts = dims.get("E").copied().unwrap_or(16);
+            autotune_jagged_t158_moe(
+                &session,
+                &cache_path,
+                &kernel_sig,
+                m,
+                k,
+                n,
+                experts,
+                iters,
+                force,
+            )
+        }
+    };
+    match tune_res {
         Ok(rep) => {
             let w = &rep.winner;
             println!(

@@ -47,6 +47,10 @@ pub type FnCuDeviceTotalMem = unsafe extern "system" fn(*mut usize, CuDevice) ->
 pub type FnCuCtxCreate = unsafe extern "system" fn(*mut CuContext, c_uint, CuDevice) -> CuResult;
 pub type FnCuCtxDestroy = unsafe extern "system" fn(CuContext) -> CuResult;
 pub type FnCuCtxGetCurrent = unsafe extern "system" fn(*mut CuContext) -> CuResult;
+pub type FnCuCtxSetCurrent = unsafe extern "system" fn(CuContext) -> CuResult;
+pub type FnCuDevicePrimaryCtxRetain =
+    unsafe extern "system" fn(*mut CuContext, CuDevice) -> CuResult;
+pub type FnCuDevicePrimaryCtxRelease = unsafe extern "system" fn(CuDevice) -> CuResult;
 pub type FnCuCtxSynchronize = unsafe extern "system" fn() -> CuResult;
 pub type FnCuMemAlloc = unsafe extern "system" fn(*mut CuDevicePtr, usize) -> CuResult;
 pub type FnCuMemFree = unsafe extern "system" fn(CuDevicePtr) -> CuResult;
@@ -185,6 +189,9 @@ pub struct CudaApi {
     pub cu_ctx_create: FnCuCtxCreate,
     pub cu_ctx_destroy: FnCuCtxDestroy,
     pub cu_ctx_get_current: FnCuCtxGetCurrent,
+    pub cu_ctx_set_current: FnCuCtxSetCurrent,
+    pub cu_device_primary_ctx_retain: FnCuDevicePrimaryCtxRetain,
+    pub cu_device_primary_ctx_release: FnCuDevicePrimaryCtxRelease,
     pub cu_ctx_synchronize: FnCuCtxSynchronize,
     pub cu_mem_alloc: FnCuMemAlloc,
     pub cu_mem_free: FnCuMemFree,
@@ -262,6 +269,13 @@ impl CudaApi {
                     cu_ctx_create: load_fn(lib, c"cuCtxCreate_v2", Some(c"cuCtxCreate"))?,
                     cu_ctx_destroy: load_fn(lib, c"cuCtxDestroy_v2", Some(c"cuCtxDestroy"))?,
                     cu_ctx_get_current: load_fn(lib, c"cuCtxGetCurrent", None)?,
+                    cu_ctx_set_current: load_fn(lib, c"cuCtxSetCurrent", None)?,
+                    cu_device_primary_ctx_retain: load_fn(lib, c"cuDevicePrimaryCtxRetain", None)?,
+                    cu_device_primary_ctx_release: load_fn(
+                        lib,
+                        c"cuDevicePrimaryCtxRelease_v2",
+                        Some(c"cuDevicePrimaryCtxRelease"),
+                    )?,
                     cu_ctx_synchronize: load_fn(lib, c"cuCtxSynchronize", None)?,
                     cu_mem_alloc: load_fn(lib, c"cuMemAlloc_v2", Some(c"cuMemAlloc"))?,
                     cu_mem_free: load_fn(lib, c"cuMemFree_v2", Some(c"cuMemFree"))?,

@@ -3,7 +3,7 @@ use std::fmt::Write;
 use strata_ir::{EpilogueOp, TileKernel, TileOp, UnaryOp};
 use strata_types::DType;
 
-use crate::emit_mma::emit_tensor_core_gemm_entry;
+use crate::emit_mma::{emit_tensor_core_gemm_entry, emit_tensor_core_gemm_entry_128};
 use crate::emit_t158::emit_t158_gemm_entry;
 use crate::target::PtxTarget;
 
@@ -56,6 +56,8 @@ pub(crate) fn emit_tiled_gemm_entry(kernel: &TileKernel, target: PtxTarget, out:
     if kernel.out_dtype == DType::Bf16 {
         out.push('\n');
         emit_tensor_core_gemm_entry(kernel, target, bias_param_idx, &epilogues, out);
+        out.push('\n');
+        emit_tensor_core_gemm_entry_128(kernel, target, bias_param_idx, &epilogues, out);
     }
 }
 

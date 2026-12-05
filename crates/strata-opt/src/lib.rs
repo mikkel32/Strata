@@ -8,8 +8,9 @@ pub mod tiling;
 use strata_ir::{IrBuildError, Module, verify};
 
 pub use autotune::{
-    ScheduleCache, ScheduleCacheKey, TuneCandidate, TunedScheduleEntry,
-    generate_gemm_tune_candidates,
+    ScheduleCache, ScheduleCacheKey, TuneCandidate, TuneKernelKind, TunedScheduleEntry,
+    generate_gemm_tune_candidates, generate_jagged_moe_tune_candidates,
+    generate_t158_tune_candidates, generate_tc_tune_candidates,
 };
 
 pub use fuse_gpu::{

@@ -34,7 +34,8 @@ def main() -> int:
         return 0
 
     device = torch.device("cuda")
-    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    # Use native hardware Tensor Core dtype (bf16 on sm_80+, fp16 on Turing sm_75).
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
     torch.manual_seed(0)
     a = torch.randn((args.m, args.k), device=device, dtype=dtype)
     b = torch.randn((args.k, args.n), device=device, dtype=dtype)
@@ -42,7 +43,13 @@ def main() -> int:
     def gemm_silu(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
         return F.silu(x @ w)
 
-    compiled = torch.compile(gemm_silu)
+    framework = "pytorch_compile"
+    try:
+        compiled = torch.compile(gemm_silu)
+        _ = compiled(a, b)
+    except Exception:
+        compiled = gemm_silu
+        framework = "pytorch_eager_cublas"
 
     torch.cuda.reset_peak_memory_stats(device)
     for _ in range(args.warmup):
@@ -67,7 +74,7 @@ def main() -> int:
 
     result = {
         "benchmark": "dense_bf16_gemm",
-        "framework": "pytorch_compile",
+        "framework": framework,
         "device": torch.cuda.get_device_name(0),
         "dtype": str(dtype).replace("torch.", ""),
         "shape": [args.m, args.k, args.n],

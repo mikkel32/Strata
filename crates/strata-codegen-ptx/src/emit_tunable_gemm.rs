@@ -231,3 +231,59 @@ pub fn emit_tunable_gemm_ptx(cand: &TuneCandidate, target: PtxTarget) -> Result<
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }
+
+/// Emit verified Tensor Core (`ldmatrix.x4` + `mma.sync`) PTX for `cand`
+/// (`tile_m = 64` -> `64x64x32` 4 warps, or `tile_m = 128` -> `128x64x32` 8 warps, 2x B reuse).
+/// Entry symbol: `strata_tuned_tc_gemm_tc`.
+pub fn emit_tunable_tc_gemm_ptx(
+    cand: &TuneCandidate,
+    target: PtxTarget,
+) -> Result<String, PtxError> {
+    let kernel = crate::emit_runtime_ops::synthetic_gemm_kernel(
+        "strata_tuned_tc_gemm",
+        strata_types::DType::Bf16,
+        false,
+    );
+    let mut out = crate::emit_header(target);
+    crate::emit_mma::emit_tensor_core_gemm_entry_sized(
+        &kernel,
+        target,
+        cand.tile_m,
+        None,
+        &[],
+        &mut out,
+    );
+    verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
+    Ok(out)
+}
+
+/// Emit verified `t1.58 TwoBitFast` (`lop3.b32`, 0 div/rem, `mma.sync`) PTX for live tuning.
+/// Entry symbol: `strata_tuned_t158_twobit`.
+pub fn emit_tunable_t158_ptx(_cand: &TuneCandidate, target: PtxTarget) -> Result<String, PtxError> {
+    let kernel = crate::emit_runtime_ops::synthetic_gemm_kernel(
+        "strata_tuned_t158",
+        strata_types::DType::Bf16,
+        true,
+    );
+    let mut out = crate::emit_header(target);
+    crate::emit_t158::emit_t158_gemm_entry(&kernel, target, None, &[], &mut out);
+    verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
+    Ok(out)
+}
+
+/// Emit verified Crown Jewel `Jagged CSR + t1.58 TwoBitFast + mma.sync` MoE PTX for live tuning.
+/// Entry symbol: `strata_tuned_jagged_t158_tc`.
+pub fn emit_tunable_jagged_moe_ptx(
+    _cand: &TuneCandidate,
+    target: PtxTarget,
+) -> Result<String, PtxError> {
+    let mut out = crate::emit_header(target);
+    crate::emit_jagged_t158_mma::emit_jagged_t158_mma_entry(
+        "strata_tuned_jagged_t158_tc",
+        None,
+        target,
+        &mut out,
+    );
+    verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
+    Ok(out)
+}

@@ -33,7 +33,10 @@ pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_meg
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use emit_sm90::emit_hopper_sm90a_ptx;
 pub use emit_sm100::emit_blackwell_sm100a_ptx;
-pub use emit_tunable_gemm::emit_tunable_gemm_ptx;
+pub use emit_tunable_gemm::{
+    emit_tunable_gemm_ptx, emit_tunable_jagged_moe_ptx, emit_tunable_t158_ptx,
+    emit_tunable_tc_gemm_ptx,
+};
 pub use target::{PtxError, PtxTarget, PtxVerifyError};
 pub use verify::verify_ptx;
 

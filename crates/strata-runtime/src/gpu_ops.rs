@@ -272,7 +272,7 @@ impl<'a> GpuKernelLib<'a> {
         let timing = self.session.launch_kernel_timed(
             &self.module,
             "strata_rt_flash_attn_fwd",
-            (seq.div_ceil(4), batch * heads, 1),
+            (seq.div_ceil(16), batch * heads, 1),
             (32, 4, 1),
             0,
             &mut params,
@@ -334,8 +334,8 @@ impl<'a> GpuKernelLib<'a> {
         let timing = self.session.launch_kernel_timed(
             &self.module,
             "strata_rt_flash_attn_bwd",
-            (seq.div_ceil(4), batch * heads, 1),
-            (32, 4, 1),
+            (seq.div_ceil(8), batch * heads, 1),
+            (32, 8, 1),
             0,
             &mut params,
         )?;
@@ -1194,7 +1194,7 @@ impl<'a> GpuKernelLib<'a> {
         ];
         self.launch(
             "strata_rt_gemm_ext",
-            (n.div_ceil(16), m.div_ceil(16), 1),
+            (n.div_ceil(64), m.div_ceil(64), 1),
             (16, 16, 1),
             &mut params,
         )
@@ -1283,7 +1283,7 @@ impl<'a> GpuKernelLib<'a> {
         ];
         self.launch(
             "strata_rt_flash_attn_fwd",
-            (seq.div_ceil(4), batch * heads, 1),
+            (seq.div_ceil(16), batch * heads, 1),
             (32, 4, 1),
             &mut params,
         )
@@ -1341,8 +1341,8 @@ impl<'a> GpuKernelLib<'a> {
         ];
         self.launch(
             "strata_rt_flash_attn_bwd",
-            (seq.div_ceil(4), batch * heads, 1),
-            (32, 4, 1),
+            (seq.div_ceil(8), batch * heads, 1),
+            (32, 8, 1),
             &mut params,
         )
     }
@@ -1373,7 +1373,7 @@ impl<'a> GpuKernelLib<'a> {
         ];
         self.launch(
             "strata_rt_gemm_ext",
-            (n.div_ceil(16), m.div_ceil(16), 1),
+            (n.div_ceil(64), m.div_ceil(64), 1),
             (16, 16, 1),
             &mut params,
         )

@@ -281,9 +281,9 @@ fn run_all_arena_suites(
         let us = time_gemm6(
             session,
             &loaded,
-            "dense_silu_tc",
-            (sz.div_ceil(64), sz.div_ceil(64), 1),
-            (128, 1, 1),
+            "dense_silu_tc_128",
+            (sz.div_ceil(64), sz.div_ceil(128), 1),
+            (256, 1, 1),
             d_a.as_device_ptr(),
             d_b.as_device_ptr(),
             d_c.as_device_ptr(),
@@ -296,7 +296,7 @@ fn run_all_arena_suites(
         rows.push(make_row(
             ArenaSample {
                 suite: "Suite A",
-                name: "Dense GEMM+SiLU (TensorCore ldmatrix+mma)".to_owned(),
+                name: "Dense GEMM+SiLU (TensorCore 128x64x32 mma)".to_owned(),
                 shape: format!("{sz}x{sz}x{sz}"),
                 flops,
                 hbm_bytes: hbm,
@@ -750,7 +750,7 @@ fn run_all_arena_suites(
     rows.push(make_row(
         ArenaSample {
             suite: "Suite E",
-            name: "FlashAttention-2 Fwd (SRAM Br=4 Bc=16, 0 T^2 HBM)".to_owned(),
+            name: "FlashAttention-2 Fwd (Reg-Tiled Br=16 Bc=16, 0 T^2 HBM)".to_owned(),
             shape: format!("B={fa_b},T={fa_t},H={fa_h},D={fa_d}"),
             flops: fa_fwd_flops,
             hbm_bytes: (fa_n as u64) * 4 * 4,

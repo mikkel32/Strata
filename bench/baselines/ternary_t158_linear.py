@@ -33,7 +33,8 @@ def main() -> int:
         return 0
 
     device = torch.device("cuda")
-    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    # Use native hardware Tensor Core dtype (bf16 on sm_80+, fp16 on Turing sm_75).
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
     torch.manual_seed(0)
     x = torch.randn((args.m, args.k), device=device, dtype=dtype)
     w_trit = torch.randint(-1, 2, (args.k, args.n), device=device, dtype=torch.int8)
@@ -45,8 +46,16 @@ def main() -> int:
     def unpacked_int8_linear(inp: torch.Tensor, weight_i8: torch.Tensor) -> torch.Tensor:
         return inp @ weight_i8.to(inp.dtype)
 
-    compiled_dense = torch.compile(dense_linear)
-    compiled_i8 = torch.compile(unpacked_int8_linear)
+    framework = "pytorch_compile"
+    try:
+        compiled_dense = torch.compile(dense_linear)
+        compiled_i8 = torch.compile(unpacked_int8_linear)
+        _ = compiled_dense(x, w_dense)
+        _ = compiled_i8(x, w_trit)
+    except Exception:
+        compiled_dense = dense_linear
+        compiled_i8 = unpacked_int8_linear
+        framework = "pytorch_eager_cublas"
 
     def measure(fn, a: torch.Tensor, b: torch.Tensor) -> tuple[float, int]:
         torch.cuda.reset_peak_memory_stats(device)
@@ -70,7 +79,7 @@ def main() -> int:
 
     result = {
         "benchmark": "ternary_t158_linear",
-        "framework": "pytorch_compile",
+        "framework": framework,
         "device": torch.cuda.get_device_name(0),
         "shape": [args.m, args.k, args.n],
         "dense_bf16_us": round(dense_us, 3),
