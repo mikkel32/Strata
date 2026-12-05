@@ -1,5 +1,7 @@
 use strata_ir::{BinaryOp, UnaryOp};
-use strata_types::{Bf16, DType, MemoryTier, PackT158Error, PackedT158};
+use strata_types::{
+    Bf16, DType, MemoryTier, PackT158Error, PackedFp4, PackedT158, PackedU2, TernaryLayout,
+};
 
 use crate::error::CpuExecError;
 use crate::value::{TensorData, TensorValue};
@@ -34,6 +36,11 @@ pub fn eval_fill(
             };
             TensorData::T1_58(PackedT158::pack(&vec![trit; n])?)
         }
+        DType::U2 => TensorData::U2(PackedU2::pack(&vec![
+            scalar.round().clamp(0.0, 3.0) as u8;
+            n
+        ])?),
+        DType::Fp4 => TensorData::Fp4(PackedFp4::quantize_f32(&vec![scalar as f32; n])?),
         DType::I32 => TensorData::I32(vec![scalar as i32; n]),
     };
     Ok(TensorValue { shape, tier, data })
@@ -110,10 +117,18 @@ pub fn eval_matmul(lhs: &TensorValue, rhs: &TensorValue) -> Result<TensorValue, 
             TensorData::Bf16(out)
         }
         (
-            TensorData::T1_58(_) | TensorData::I32(_),
-            TensorData::F32(_) | TensorData::Bf16(_) | TensorData::T1_58(_) | TensorData::I32(_),
+            TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_),
+            TensorData::F32(_)
+            | TensorData::Bf16(_)
+            | TensorData::T1_58(_)
+            | TensorData::U2(_)
+            | TensorData::Fp4(_)
+            | TensorData::I32(_),
         )
-        | (TensorData::F32(_) | TensorData::Bf16(_), TensorData::T1_58(_) | TensorData::I32(_)) => {
+        | (
+            TensorData::F32(_) | TensorData::Bf16(_),
+            TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_),
+        ) => {
             return Err(CpuExecError::Internal(
                 "non-float dtype cannot execute matmul directly".to_owned(),
             ));
@@ -174,10 +189,18 @@ pub fn eval_binary(
                 .collect(),
         ),
         (
-            TensorData::T1_58(_) | TensorData::I32(_),
-            TensorData::F32(_) | TensorData::Bf16(_) | TensorData::T1_58(_) | TensorData::I32(_),
+            TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_),
+            TensorData::F32(_)
+            | TensorData::Bf16(_)
+            | TensorData::T1_58(_)
+            | TensorData::U2(_)
+            | TensorData::Fp4(_)
+            | TensorData::I32(_),
         )
-        | (TensorData::F32(_) | TensorData::Bf16(_), TensorData::T1_58(_) | TensorData::I32(_)) => {
+        | (
+            TensorData::F32(_) | TensorData::Bf16(_),
+            TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_),
+        ) => {
             return Err(CpuExecError::Internal(
                 "non-float dtype cannot execute elementwise arithmetic".to_owned(),
             ));
@@ -238,7 +261,7 @@ pub fn eval_unary(kind: UnaryOp, input: &TensorValue) -> Result<TensorValue, Cpu
                 .map(|&x| Bf16::from_f32(apply(x.to_f32())))
                 .collect(),
         ),
-        TensorData::T1_58(_) | TensorData::I32(_) => {
+        TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_) => {
             return Err(CpuExecError::Internal(
                 "non-float dtype cannot execute unary activation".to_owned(),
             ));
@@ -263,10 +286,13 @@ pub fn eval_cast(input: &TensorValue, target: DType) -> Result<TensorValue, CpuE
         }
         (TensorData::Bf16(v), DType::Bf16) => TensorData::Bf16(v.clone()),
         (
-            TensorData::T1_58(_) | TensorData::I32(_),
-            DType::F32 | DType::Bf16 | DType::T1_58 | DType::I32,
+            TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_),
+            DType::F32 | DType::Bf16 | DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32,
         )
-        | (TensorData::F32(_) | TensorData::Bf16(_), DType::T1_58 | DType::I32) => {
+        | (
+            TensorData::F32(_) | TensorData::Bf16(_),
+            DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32,
+        ) => {
             return Err(CpuExecError::Internal(
                 "cast only converts between compute dtypes f32 and bf16".to_owned(),
             ));
@@ -295,7 +321,7 @@ pub fn eval_unpack_t158(input: &TensorValue, target: DType) -> Result<TensorValu
                 .map(|t| Bf16::from_f32(f32::from(t)))
                 .collect(),
         ),
-        DType::T1_58 | DType::I32 => {
+        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
             return Err(CpuExecError::Internal(
                 "unpack_t158 target must be f32 or bf16".to_owned(),
             ));
@@ -309,19 +335,84 @@ pub fn eval_unpack_t158(input: &TensorValue, target: DType) -> Result<TensorValu
 }
 
 pub fn eval_pack_t158(input: &TensorValue) -> Result<TensorValue, CpuExecError> {
+    eval_pack_t158_layout(input, TernaryLayout::Radix3x5)
+}
+
+pub fn eval_pack_t158_layout(
+    input: &TensorValue,
+    layout: TernaryLayout,
+) -> Result<TensorValue, CpuExecError> {
     let floats: Vec<f32> = match &input.data {
         TensorData::F32(v) => v.clone(),
         TensorData::Bf16(v) => v.iter().map(|&x| x.to_f32()).collect(),
-        TensorData::T1_58(_) | TensorData::I32(_) => {
+        TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_) => {
             return Err(CpuExecError::Internal(
                 "pack_t158 expects compute dtype f32 or bf16".to_owned(),
             ));
         }
     };
-    let packed = PackedT158::quantize_f32(&floats)?;
+    let packed = PackedT158::quantize_f32_with_layout(&floats, layout)?;
     Ok(TensorValue {
         shape: input.shape.clone(),
         tier: MemoryTier::Reg,
         data: TensorData::T1_58(packed),
+    })
+}
+
+pub fn eval_pack_subbyte(input: &TensorValue, target: DType) -> Result<TensorValue, CpuExecError> {
+    let floats: Vec<f32> = match &input.data {
+        TensorData::F32(v) => v.clone(),
+        TensorData::Bf16(v) => v.iter().map(|&x| x.to_f32()).collect(),
+        TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_) => {
+            return Err(CpuExecError::Internal(
+                "pack_subbyte expects compute dtype f32 or bf16".to_owned(),
+            ));
+        }
+    };
+    let data = match target {
+        DType::T1_58 => TensorData::T1_58(PackedT158::quantize_f32(&floats)?),
+        DType::U2 => TensorData::U2(PackedU2::quantize_f32(&floats)?),
+        DType::Fp4 => TensorData::Fp4(PackedFp4::quantize_f32(&floats)?),
+        DType::F32 | DType::Bf16 | DType::I32 => {
+            return Err(CpuExecError::Internal(format!(
+                "pack_subbyte target must be sub-byte, found `{target}`"
+            )));
+        }
+    };
+    Ok(TensorValue {
+        shape: input.shape.clone(),
+        tier: MemoryTier::Reg,
+        data,
+    })
+}
+
+pub fn eval_unpack_subbyte(
+    input: &TensorValue,
+    target: DType,
+) -> Result<TensorValue, CpuExecError> {
+    let floats: Vec<f32> = match &input.data {
+        TensorData::T1_58(p) => p.unpack()?.into_iter().map(f32::from).collect(),
+        TensorData::U2(p) => p.unpack().into_iter().map(f32::from).collect(),
+        TensorData::Fp4(p) => p.unpack_f32(),
+        TensorData::F32(_) | TensorData::Bf16(_) | TensorData::I32(_) => {
+            return Err(CpuExecError::Internal(format!(
+                "unpack_subbyte requires sub-byte input, found `{}`",
+                input.dtype()
+            )));
+        }
+    };
+    let data = match target {
+        DType::F32 => TensorData::F32(floats),
+        DType::Bf16 => TensorData::Bf16(floats.into_iter().map(Bf16::from_f32).collect()),
+        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
+            return Err(CpuExecError::Internal(
+                "unpack_subbyte target must be f32 or bf16".to_owned(),
+            ));
+        }
+    };
+    Ok(TensorValue {
+        shape: input.shape.clone(),
+        tier: MemoryTier::Reg,
+        data,
     })
 }

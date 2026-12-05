@@ -37,8 +37,8 @@ fn sink_bit_unpack_fn(
         .get(BlockId(0))
         .ok_or_else(|| IrBuildError::Internal("missing bb0".to_owned()))?;
 
-    // Map any REG value that came from spilling an unpacked `t1.58` tensor back to `(packed_src, target_dtype)`.
-    let mut packed_origin: HashMap<ValueId, (ValueId, DType)> = HashMap::new();
+    // Map any REG value that came from spilling an unpacked sub-byte tensor back to `(packed_src, target_dtype, is_t158)`.
+    let mut packed_origin: HashMap<ValueId, (ValueId, DType, bool)> = HashMap::new();
     for &iid in &entry.insts {
         let Some(inst) = func.insts.get(iid) else {
             continue;
@@ -48,9 +48,9 @@ fn sink_bit_unpack_fn(
             from: MemoryTier::Sram,
             to: MemoryTier::Reg,
         } = &inst.op
-            && let Some((packed_src, target_dt)) = trace_spilled_unpack(func, *src)
+            && let Some((packed_src, target_dt, is_t158)) = trace_spilled_unpack(func, *src)
         {
-            packed_origin.insert(inst.result, (packed_src, target_dt));
+            packed_origin.insert(inst.result, (packed_src, target_dt, is_t158));
         }
     }
 
@@ -99,18 +99,22 @@ fn sink_bit_unpack_fn(
             .clone();
         let new_tid = mb.intern_value_type(orig_vty)?;
 
-        if let Some(&(packed_src_orig, target_dt)) = packed_origin.get(&inst.result) {
+        if let Some(&(packed_src_orig, target_dt, is_t158)) = packed_origin.get(&inst.result) {
             let packed_mapped = *val_map
                 .get(&packed_src_orig)
                 .ok_or_else(|| IrBuildError::Internal("missing packed src".to_owned()))?;
-            let unpacked = fb.emit(
+            let unpack_op = if is_t158 {
                 Op::UnpackT158 {
                     input: packed_mapped,
                     target: target_dt,
-                },
-                new_tid,
-                inst.span,
-            )?;
+                }
+            } else {
+                Op::UnpackSubByte {
+                    input: packed_mapped,
+                    target: target_dt,
+                }
+            };
+            let unpacked = fb.emit(unpack_op, new_tid, inst.span)?;
             val_map.insert(inst.result, unpacked);
             sunk += 1;
             continue;
@@ -134,8 +138,8 @@ fn sink_bit_unpack_fn(
     Ok((fb.finish(new_ret)?, sunk))
 }
 
-/// Trace `SRAM -> HBM -> SRAM -> REG -> UnpackT158(packed)` or `SRAM -> REG -> UnpackT158(packed)`.
-fn trace_spilled_unpack(func: &Function, sram_val: ValueId) -> Option<(ValueId, DType)> {
+/// Trace `SRAM -> HBM -> SRAM -> REG -> Unpack(packed)` or `SRAM -> REG -> Unpack(packed)`.
+fn trace_spilled_unpack(func: &Function, sram_val: ValueId) -> Option<(ValueId, DType, bool)> {
     let mut cur = sram_val;
     for _ in 0..4 {
         let vdef = func.values.get(cur)?;
@@ -145,7 +149,8 @@ fn trace_spilled_unpack(func: &Function, sram_val: ValueId) -> Option<(ValueId, 
         let inst = func.insts.get(iid)?;
         match &inst.op {
             Op::MoveTier { src, .. } => cur = *src,
-            Op::UnpackT158 { input, target } => return Some((*input, *target)),
+            Op::UnpackT158 { input, target } => return Some((*input, *target, true)),
+            Op::UnpackSubByte { input, target } => return Some((*input, *target, false)),
             _ => return None,
         }
     }

@@ -283,6 +283,101 @@ fn inline_inst_list(
                 res_ty_id,
                 inst.span,
             )?,
+            Op::PackT158Layout { input, layout } => fb.emit(
+                Op::PackT158Layout {
+                    input: map_val(*input, val_map)?,
+                    layout: *layout,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
+            Op::UnpackSubByte { input, target } => fb.emit(
+                Op::UnpackSubByte {
+                    input: map_val(*input, val_map)?,
+                    target: *target,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
+            Op::PackSubByte { input, target } => fb.emit(
+                Op::PackSubByte {
+                    input: map_val(*input, val_map)?,
+                    target: *target,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
+            Op::RouteTopK { logits, top_k } => fb.emit(
+                Op::RouteTopK {
+                    logits: map_val(*logits, val_map)?,
+                    top_k: *top_k,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
+            Op::JaggedGather {
+                src,
+                route,
+                weighted,
+            } => fb.emit(
+                Op::JaggedGather {
+                    src: map_val(*src, val_map)?,
+                    route: map_val(*route, val_map)?,
+                    weighted: *weighted,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
+            Op::GroupedMatMul { lhs, rhs } => fb.emit(
+                Op::GroupedMatMul {
+                    lhs: map_val(*lhs, val_map)?,
+                    rhs: map_val(*rhs, val_map)?,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
+            Op::GroupedMatMulGradW { lhs, grad_out } => fb.emit(
+                Op::GroupedMatMulGradW {
+                    lhs: map_val(*lhs, val_map)?,
+                    grad_out: map_val(*grad_out, val_map)?,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
+            Op::JaggedScatterAdd {
+                src,
+                route,
+                weighted,
+            } => fb.emit(
+                Op::JaggedScatterAdd {
+                    src: map_val(*src, val_map)?,
+                    route: map_val(*route, val_map)?,
+                    weighted: *weighted,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
+            Op::RouteTopKGrad {
+                routed_out,
+                grad_y,
+                route,
+            } => fb.emit(
+                Op::RouteTopKGrad {
+                    routed_out: map_val(*routed_out, val_map)?,
+                    grad_y: map_val(*grad_y, val_map)?,
+                    route: map_val(*route, val_map)?,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
+            Op::JaggedFill { like, scalar } => fb.emit(
+                Op::JaggedFill {
+                    like: map_val(*like, val_map)?,
+                    scalar: *scalar,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
             Op::MakeTuple { elements } => {
                 let mut mapped = Vec::with_capacity(elements.len());
                 for &e in elements {
@@ -406,7 +501,7 @@ fn inline_inst_list(
                         ValueType::Tuple(_) => {
                             fb.emit(Op::MakeTuple { elements: carried }, res_ty_id, inst.span)?
                         }
-                        ValueType::Tensor(_) => {
+                        ValueType::Tensor(_) | ValueType::Jagged(_) => {
                             return Err(AutodiffError::Internal(
                                 "multi-carried loop with non-tuple result type".to_owned(),
                             ));

@@ -10,10 +10,16 @@ use crate::layout_ops::{
     eval_broadcast, eval_concat, eval_gather, eval_reduce, eval_reshape, eval_scatter_add,
     eval_slice, eval_transpose,
 };
-use crate::ops::{
-    eval_binary, eval_cast, eval_fill, eval_matmul, eval_pack_t158, eval_unary, eval_unpack_t158,
+use crate::moe_ops::{
+    eval_grouped_matmul, eval_grouped_matmul_grad_w, eval_jagged_binary, eval_jagged_fill,
+    eval_jagged_gather, eval_jagged_scatter_add, eval_jagged_unary, eval_route_topk,
+    eval_route_topk_grad,
 };
-use crate::value::{RuntimeValue, TensorData, TensorValue};
+use crate::ops::{
+    eval_binary, eval_cast, eval_fill, eval_matmul, eval_pack_subbyte, eval_pack_t158,
+    eval_pack_t158_layout, eval_unary, eval_unpack_subbyte, eval_unpack_t158,
+};
+use crate::value::{JaggedValue, RuntimeValue, TensorData, TensorValue};
 
 const MAX_CALL_DEPTH: usize = 64;
 
@@ -166,7 +172,15 @@ impl<'a> ExecFrame<'a> {
     fn lookup_tensor(&self, vid: ValueId) -> Result<&TensorValue, CpuExecError> {
         self.lookup_val(vid)?.as_tensor().ok_or_else(|| {
             CpuExecError::Internal(format!(
-                "expected tensor runtime value for {vid}, found tuple"
+                "expected tensor runtime value for {vid}, found jagged/tuple"
+            ))
+        })
+    }
+
+    fn lookup_jagged(&self, vid: ValueId) -> Result<&JaggedValue, CpuExecError> {
+        self.lookup_val(vid)?.as_jagged().ok_or_else(|| {
+            CpuExecError::Internal(format!(
+                "expected jagged runtime value for {vid}, found tensor/tuple"
             ))
         })
     }
@@ -196,6 +210,8 @@ impl<'a> ExecFrame<'a> {
                         ConstTensorData::F32(v) => TensorData::F32(v.clone()),
                         ConstTensorData::Bf16(v) => TensorData::Bf16(v.clone()),
                         ConstTensorData::T1_58(p) => TensorData::T1_58(p.clone()),
+                        ConstTensorData::U2(p) => TensorData::U2(p.clone()),
+                        ConstTensorData::Fp4(p) => TensorData::Fp4(p.clone()),
                         ConstTensorData::I32(v) => TensorData::I32(v.clone()),
                     };
                     RuntimeValue::Tensor(TensorValue {
@@ -227,14 +243,30 @@ impl<'a> ExecFrame<'a> {
                     self.lookup_tensor(*lhs)?,
                     self.lookup_tensor(*rhs)?,
                 )?),
-                Op::Binary { kind, lhs, rhs } => RuntimeValue::Tensor(eval_binary(
-                    *kind,
-                    self.lookup_tensor(*lhs)?,
-                    self.lookup_tensor(*rhs)?,
-                )?),
-                Op::Unary { kind, input } => {
-                    RuntimeValue::Tensor(eval_unary(*kind, self.lookup_tensor(*input)?)?)
+                Op::Binary { kind, lhs, rhs } => {
+                    match (self.lookup_val(*lhs)?, self.lookup_val(*rhs)?) {
+                        (RuntimeValue::Tensor(l), RuntimeValue::Tensor(r)) => {
+                            RuntimeValue::Tensor(eval_binary(*kind, l, r)?)
+                        }
+                        (RuntimeValue::Jagged(l), RuntimeValue::Jagged(r)) => {
+                            RuntimeValue::Jagged(eval_jagged_binary(*kind, l, r)?)
+                        }
+                        _ => {
+                            return Err(CpuExecError::Internal(
+                                "mismatched runtime operand kinds for binary op".to_owned(),
+                            ));
+                        }
+                    }
                 }
+                Op::Unary { kind, input } => match self.lookup_val(*input)? {
+                    RuntimeValue::Tensor(t) => RuntimeValue::Tensor(eval_unary(*kind, t)?),
+                    RuntimeValue::Jagged(j) => RuntimeValue::Jagged(eval_jagged_unary(*kind, j)?),
+                    RuntimeValue::Tuple(_) => {
+                        return Err(CpuExecError::Internal(
+                            "unary op cannot execute on tuple".to_owned(),
+                        ));
+                    }
+                },
                 Op::Reduce { kind, input, axis } => {
                     RuntimeValue::Tensor(eval_reduce(*kind, self.lookup_tensor(*input)?, *axis)?)
                 }
@@ -303,6 +335,58 @@ impl<'a> ExecFrame<'a> {
                 }
                 Op::PackT158 { input } => {
                     RuntimeValue::Tensor(eval_pack_t158(self.lookup_tensor(*input)?)?)
+                }
+                Op::PackT158Layout { input, layout } => RuntimeValue::Tensor(
+                    eval_pack_t158_layout(self.lookup_tensor(*input)?, *layout)?,
+                ),
+                Op::UnpackSubByte { input, target } => {
+                    RuntimeValue::Tensor(eval_unpack_subbyte(self.lookup_tensor(*input)?, *target)?)
+                }
+                Op::PackSubByte { input, target } => {
+                    RuntimeValue::Tensor(eval_pack_subbyte(self.lookup_tensor(*input)?, *target)?)
+                }
+                Op::RouteTopK { logits, top_k } => {
+                    RuntimeValue::Jagged(eval_route_topk(self.lookup_tensor(*logits)?, *top_k)?)
+                }
+                Op::JaggedGather {
+                    src,
+                    route,
+                    weighted,
+                } => RuntimeValue::Jagged(eval_jagged_gather(
+                    self.lookup_tensor(*src)?,
+                    self.lookup_jagged(*route)?,
+                    *weighted,
+                )?),
+                Op::GroupedMatMul { lhs, rhs } => RuntimeValue::Jagged(eval_grouped_matmul(
+                    self.lookup_jagged(*lhs)?,
+                    self.lookup_tensor(*rhs)?,
+                )?),
+                Op::GroupedMatMulGradW { lhs, grad_out } => {
+                    RuntimeValue::Tensor(eval_grouped_matmul_grad_w(
+                        self.lookup_jagged(*lhs)?,
+                        self.lookup_jagged(*grad_out)?,
+                    )?)
+                }
+                Op::JaggedScatterAdd {
+                    src,
+                    route,
+                    weighted,
+                } => RuntimeValue::Tensor(eval_jagged_scatter_add(
+                    self.lookup_jagged(*src)?,
+                    self.lookup_jagged(*route)?,
+                    *weighted,
+                )?),
+                Op::RouteTopKGrad {
+                    routed_out,
+                    grad_y,
+                    route,
+                } => RuntimeValue::Tensor(eval_route_topk_grad(
+                    self.lookup_jagged(*routed_out)?,
+                    self.lookup_tensor(*grad_y)?,
+                    self.lookup_jagged(*route)?,
+                )?),
+                Op::JaggedFill { like, scalar } => {
+                    RuntimeValue::Jagged(eval_jagged_fill(self.lookup_jagged(*like)?, *scalar)?)
                 }
                 Op::MakeTuple { elements } => {
                     let mut out = Vec::with_capacity(elements.len());

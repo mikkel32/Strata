@@ -259,12 +259,23 @@ fn remat_cost(fwd_fn: &Function, vid: ValueId) -> Option<u64> {
         | Op::Slice { .. }
         | Op::Concat { .. }
         | Op::Cast { .. } => Some(1),
-        Op::UnpackT158 { .. } | Op::PackT158 { .. } => Some(2),
+        Op::UnpackT158 { .. }
+        | Op::PackT158 { .. }
+        | Op::PackT158Layout { .. }
+        | Op::UnpackSubByte { .. }
+        | Op::PackSubByte { .. }
+        | Op::JaggedFill { .. } => Some(2),
         Op::Unary { .. } | Op::Binary { .. } => Some(2),
         Op::Reduce { .. } => Some(3),
         Op::MatMul { .. }
         | Op::Gather { .. }
         | Op::ScatterAdd { .. }
+        | Op::RouteTopK { .. }
+        | Op::JaggedGather { .. }
+        | Op::GroupedMatMul { .. }
+        | Op::GroupedMatMulGradW { .. }
+        | Op::JaggedScatterAdd { .. }
+        | Op::RouteTopKGrad { .. }
         | Op::MakeTuple { .. }
         | Op::TupleGet { .. }
         | Op::ForLoop { .. }
@@ -299,7 +310,16 @@ fn op_label(fwd_fn: &Function, vid: ValueId) -> &'static str {
         Op::ScatterAdd { .. } => "scatter_add",
         Op::Cast { .. } => "cast",
         Op::UnpackT158 { .. } => "unpack_t158",
-        Op::PackT158 { .. } => "pack_t158",
+        Op::PackT158 { .. } | Op::PackT158Layout { .. } => "pack_t158",
+        Op::UnpackSubByte { .. } => "unpack_subbyte",
+        Op::PackSubByte { .. } => "pack_subbyte",
+        Op::RouteTopK { .. } => "route_topk",
+        Op::JaggedGather { .. } => "jagged_gather",
+        Op::GroupedMatMul { .. } => "grouped_matmul",
+        Op::GroupedMatMulGradW { .. } => "grouped_matmul_grad_w",
+        Op::JaggedScatterAdd { .. } => "jagged_scatter_add",
+        Op::RouteTopKGrad { .. } => "route_topk_grad",
+        Op::JaggedFill { .. } => "jagged_fill",
         Op::MakeTuple { .. } => "make_tuple",
         Op::TupleGet { .. } => "tuple_get",
         Op::ForLoop { .. } => "for_loop",
@@ -324,7 +344,10 @@ pub(crate) fn op_operands(op: &Op) -> Vec<ValueId> {
     match op {
         Op::ConstTensor { .. } | Op::Fill { .. } => Vec::new(),
         Op::MoveTier { src, .. } => vec![*src],
-        Op::MatMul { lhs, rhs } | Op::Binary { lhs, rhs, .. } | Op::Concat { lhs, rhs, .. } => {
+        Op::MatMul { lhs, rhs }
+        | Op::Binary { lhs, rhs, .. }
+        | Op::Concat { lhs, rhs, .. }
+        | Op::GroupedMatMul { lhs, rhs } => {
             vec![*lhs, *rhs]
         }
         Op::Unary { input, .. }
@@ -335,7 +358,21 @@ pub(crate) fn op_operands(op: &Op) -> Vec<ValueId> {
         | Op::Slice { input, .. }
         | Op::Cast { input, .. }
         | Op::UnpackT158 { input, .. }
-        | Op::PackT158 { input } => vec![*input],
+        | Op::PackT158 { input }
+        | Op::PackT158Layout { input, .. }
+        | Op::UnpackSubByte { input, .. }
+        | Op::PackSubByte { input, .. } => vec![*input],
+        Op::RouteTopK { logits, .. } => vec![*logits],
+        Op::JaggedGather { src, route, .. } | Op::JaggedScatterAdd { src, route, .. } => {
+            vec![*src, *route]
+        }
+        Op::GroupedMatMulGradW { lhs, grad_out } => vec![*lhs, *grad_out],
+        Op::RouteTopKGrad {
+            routed_out,
+            grad_y,
+            route,
+        } => vec![*routed_out, *grad_y, *route],
+        Op::JaggedFill { like, .. } => vec![*like],
         Op::Gather { src, indices, .. } => vec![*src, *indices],
         Op::ScatterAdd {
             dst, indices, src, ..

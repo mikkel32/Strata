@@ -11,7 +11,10 @@ pub(crate) fn direct_operands(func: &Function, op: &Op) -> Vec<ValueId> {
     match op {
         Op::ConstTensor { .. } | Op::Fill { .. } => Vec::new(),
         Op::MoveTier { src, .. } => vec![*src],
-        Op::MatMul { lhs, rhs } | Op::Binary { lhs, rhs, .. } | Op::Concat { lhs, rhs, .. } => {
+        Op::MatMul { lhs, rhs }
+        | Op::Binary { lhs, rhs, .. }
+        | Op::Concat { lhs, rhs, .. }
+        | Op::GroupedMatMul { lhs, rhs } => {
             vec![*lhs, *rhs]
         }
         Op::Unary { input, .. }
@@ -22,7 +25,21 @@ pub(crate) fn direct_operands(func: &Function, op: &Op) -> Vec<ValueId> {
         | Op::Slice { input, .. }
         | Op::Cast { input, .. }
         | Op::UnpackT158 { input, .. }
-        | Op::PackT158 { input } => vec![*input],
+        | Op::PackT158 { input }
+        | Op::PackT158Layout { input, .. }
+        | Op::UnpackSubByte { input, .. }
+        | Op::PackSubByte { input, .. } => vec![*input],
+        Op::RouteTopK { logits, .. } => vec![*logits],
+        Op::JaggedGather { src, route, .. } | Op::JaggedScatterAdd { src, route, .. } => {
+            vec![*src, *route]
+        }
+        Op::GroupedMatMulGradW { lhs, grad_out } => vec![*lhs, *grad_out],
+        Op::RouteTopKGrad {
+            routed_out,
+            grad_y,
+            route,
+        } => vec![*routed_out, *grad_y, *route],
+        Op::JaggedFill { like, .. } => vec![*like],
         Op::Gather { src, indices, .. } => vec![*src, *indices],
         Op::ScatterAdd {
             dst, indices, src, ..
@@ -133,6 +150,61 @@ pub(crate) fn remap_op(op: &Op, map: &HashMap<ValueId, ValueId>) -> Result<Op, I
         },
         Op::PackT158 { input } => Op::PackT158 {
             input: get(*input)?,
+        },
+        Op::PackT158Layout { input, layout } => Op::PackT158Layout {
+            input: get(*input)?,
+            layout: *layout,
+        },
+        Op::UnpackSubByte { input, target } => Op::UnpackSubByte {
+            input: get(*input)?,
+            target: *target,
+        },
+        Op::PackSubByte { input, target } => Op::PackSubByte {
+            input: get(*input)?,
+            target: *target,
+        },
+        Op::RouteTopK { logits, top_k } => Op::RouteTopK {
+            logits: get(*logits)?,
+            top_k: *top_k,
+        },
+        Op::JaggedGather {
+            src,
+            route,
+            weighted,
+        } => Op::JaggedGather {
+            src: get(*src)?,
+            route: get(*route)?,
+            weighted: *weighted,
+        },
+        Op::GroupedMatMul { lhs, rhs } => Op::GroupedMatMul {
+            lhs: get(*lhs)?,
+            rhs: get(*rhs)?,
+        },
+        Op::GroupedMatMulGradW { lhs, grad_out } => Op::GroupedMatMulGradW {
+            lhs: get(*lhs)?,
+            grad_out: get(*grad_out)?,
+        },
+        Op::JaggedScatterAdd {
+            src,
+            route,
+            weighted,
+        } => Op::JaggedScatterAdd {
+            src: get(*src)?,
+            route: get(*route)?,
+            weighted: *weighted,
+        },
+        Op::RouteTopKGrad {
+            routed_out,
+            grad_y,
+            route,
+        } => Op::RouteTopKGrad {
+            routed_out: get(*routed_out)?,
+            grad_y: get(*grad_y)?,
+            route: get(*route)?,
+        },
+        Op::JaggedFill { like, scalar } => Op::JaggedFill {
+            like: get(*like)?,
+            scalar: *scalar,
         },
         Op::MakeTuple { elements } => {
             let mut out = Vec::with_capacity(elements.len());

@@ -4,8 +4,6 @@ use crate::span::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FutureDType {
-    U2,
-    Fp4,
     Fp8,
 }
 
@@ -13,8 +11,6 @@ impl FutureDType {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::U2 => "u2",
-            Self::Fp4 => "fp4",
             Self::Fp8 => "fp8",
         }
     }
@@ -22,7 +18,6 @@ impl FutureDType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FutureKeyword {
-    Jagged,
     Tile,
 }
 
@@ -30,7 +25,6 @@ impl FutureKeyword {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Jagged => "Jagged",
             Self::Tile => "tile",
         }
     }
@@ -38,8 +32,7 @@ impl FutureKeyword {
     #[must_use]
     pub const fn target_phase(self) -> &'static str {
         match self {
-            Self::Jagged => "Milestone 3 (Sparse MoE Jagged Tensors)",
-            Self::Tile => "Milestone 2 (TileIR Lowering)",
+            Self::Tile => "TileIR (use `strata opt --tile`)",
         }
     }
 }
@@ -56,6 +49,7 @@ pub enum TokenKind {
     Init,
     Yield,
     TensorType,
+    JaggedType,
     TensorLit,
     Fill,
 
@@ -63,6 +57,8 @@ pub enum TokenKind {
     F32,
     Bf16,
     T1_58,
+    U2,
+    Fp4,
     I32,
 
     // Active memory tiers
@@ -117,11 +113,14 @@ impl fmt::Display for TokenKind {
             Self::Init => f.write_str("`init`"),
             Self::Yield => f.write_str("`yield`"),
             Self::TensorType => f.write_str("`Tensor`"),
+            Self::JaggedType => f.write_str("`Jagged`"),
             Self::TensorLit => f.write_str("`tensor`"),
             Self::Fill => f.write_str("`fill`"),
             Self::F32 => f.write_str("`f32`"),
             Self::Bf16 => f.write_str("`bf16`"),
             Self::T1_58 => f.write_str("`t1.58`"),
+            Self::U2 => f.write_str("`u2`"),
+            Self::Fp4 => f.write_str("`fp4`"),
             Self::I32 => f.write_str("`i32`"),
             Self::Hbm => f.write_str("`HBM`"),
             Self::Sram => f.write_str("`SRAM`"),

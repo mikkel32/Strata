@@ -157,6 +157,24 @@ fn fmt_op(module: &Module, func: &Function, op: &Op) -> String {
                 }
                 Err(_) => format!("const_tensor_t158({}B) <invalid>", packed.byte_len()),
             },
+            ConstTensorData::U2(packed) => {
+                let elems = packed
+                    .unpack()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("const_tensor_u2({}B) [{elems}]", packed.byte_len())
+            }
+            ConstTensorData::Fp4(packed) => {
+                let elems = packed
+                    .unpack_f32()
+                    .iter()
+                    .map(|v| format!("{v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("const_tensor_fp4({}B) [{elems}]", packed.byte_len())
+            }
             ConstTensorData::I32(vals) => {
                 let elems = vals
                     .iter()
@@ -208,6 +226,42 @@ fn fmt_op(module: &Module, func: &Function, op: &Op) -> String {
         Op::Cast { input, target } => format!("cast<{target}> {input}"),
         Op::UnpackT158 { input, target } => format!("unpack_t158<{target}> {input}"),
         Op::PackT158 { input } => format!("pack_t158 {input}"),
+        Op::PackT158Layout { input, layout } => format!("pack_t158.{layout} {input}"),
+        Op::UnpackSubByte { input, target } => format!("unpack_subbyte<{target}> {input}"),
+        Op::PackSubByte { input, target } => format!("pack_subbyte<{target}> {input}"),
+        Op::RouteTopK { logits, top_k } => format!("route_topk {logits}, k={top_k}"),
+        Op::JaggedGather {
+            src,
+            route,
+            weighted,
+        } => {
+            if *weighted {
+                format!("jagged_gather.weighted {src}, {route}")
+            } else {
+                format!("jagged_gather {src}, {route}")
+            }
+        }
+        Op::GroupedMatMul { lhs, rhs } => format!("grouped_matmul {lhs}, {rhs}"),
+        Op::GroupedMatMulGradW { lhs, grad_out } => {
+            format!("grouped_matmul_grad_w {lhs}, {grad_out}")
+        }
+        Op::JaggedScatterAdd {
+            src,
+            route,
+            weighted,
+        } => {
+            if *weighted {
+                format!("jagged_scatter_add {src}, {route}")
+            } else {
+                format!("jagged_scatter_add.unweighted {src}, {route}")
+            }
+        }
+        Op::RouteTopKGrad {
+            routed_out,
+            grad_y,
+            route,
+        } => format!("route_topk_grad {routed_out}, {grad_y}, {route}"),
+        Op::JaggedFill { like, scalar } => format!("jagged_fill {like}, {scalar}"),
         Op::MakeTuple { elements } => {
             let list = elements
                 .iter()

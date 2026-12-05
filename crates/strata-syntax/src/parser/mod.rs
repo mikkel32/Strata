@@ -1,8 +1,8 @@
 mod expr;
 
 use crate::ast::{
-    DTypeSyntax, DimAst, DimAstKind, DimBinOp, FunctionDecl, MemoryTierSyntax, ParamDecl, Program,
-    ShapeExpr, TensorTypeExpr, TypeExpr,
+    DTypeSyntax, DimAst, DimAstKind, DimBinOp, FunctionDecl, JaggedTypeExpr, MemoryTierSyntax,
+    ParamDecl, Program, ShapeExpr, TensorTypeExpr, TypeExpr,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::lex;
@@ -246,6 +246,11 @@ impl Parser {
     }
 
     pub(crate) fn parse_type(&mut self) -> Option<TypeExpr> {
+        if self.current().kind == TokenKind::JaggedType {
+            return self
+                .parse_jagged_type()
+                .map(|j| TypeExpr::Jagged(Box::new(j)));
+        }
         if self.current().kind == TokenKind::LParen {
             let start = self.bump().span;
             let mut elements = Vec::new();
@@ -330,6 +335,74 @@ impl Parser {
         })
     }
 
+    /// Parse `Jagged<T, [E, *], top_k: K[, Tier]>` or `Jagged<T, [E, *, D], top_k: K[, Tier]>`.
+    fn parse_jagged_type(&mut self) -> Option<JaggedTypeExpr> {
+        let start = self.bump().span; // `Jagged`
+        self.expect(
+            &TokenKind::LAngle,
+            "add `<DType, [E, *], top_k: K>` after `Jagged`",
+        )?;
+        let dtype = self.parse_dtype()?;
+        self.expect(&TokenKind::Comma, "add `,` after Jagged element type")?;
+        self.expect(
+            &TokenKind::LBracket,
+            "wrap Jagged dims in `[E, *]` or `[E, *, D]`",
+        )?;
+        let num_experts = self.parse_dim_bp(0)?;
+        self.expect(
+            &TokenKind::Comma,
+            "add `,` after expert count in Jagged shape",
+        )?;
+        self.expect(
+            &TokenKind::Star,
+            "use `*` for the ragged token dimension in `Jagged`",
+        )?;
+        let hidden_dim = if self.current().kind == TokenKind::Comma {
+            self.bump();
+            if self.current().kind != TokenKind::RBracket {
+                Some(self.parse_dim_bp(0)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.expect(&TokenKind::RBracket, "close Jagged shape with `]`")?;
+        self.expect(&TokenKind::Comma, "add `, top_k: K` after Jagged shape")?;
+        let kw = self.expect_ident("`top_k` label")?;
+        if kw.node != "top_k" {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0101",
+                    format!("expected `top_k`, found `{}`", kw.node),
+                    kw.span,
+                )
+                .with_label(kw.span, "expected `top_k: K`")
+                .with_help("write `Jagged<f32, [E, *], top_k: 2>`"),
+            );
+            return None;
+        }
+        self.expect(&TokenKind::Colon, "add `:` after `top_k`")?;
+        let top_k = self.parse_dim_bp(0)?;
+        let tier = if self.current().kind == TokenKind::Comma {
+            self.bump();
+            Some(self.parse_tier()?)
+        } else {
+            None
+        };
+        let end = self
+            .expect(&TokenKind::RAngle, "close `Jagged<...>` type with `>`")?
+            .span;
+        Some(JaggedTypeExpr {
+            dtype,
+            num_experts,
+            hidden_dim,
+            top_k,
+            tier,
+            span: start.merge(end),
+        })
+    }
+
     pub(crate) fn parse_dtype(&mut self) -> Option<Spanned<DTypeSyntax>> {
         let tok = self.current().clone();
         match tok.kind {
@@ -345,6 +418,14 @@ impl Parser {
                 self.bump();
                 Some(Spanned::new(DTypeSyntax::T1_58, tok.span))
             }
+            TokenKind::U2 => {
+                self.bump();
+                Some(Spanned::new(DTypeSyntax::U2, tok.span))
+            }
+            TokenKind::Fp4 => {
+                self.bump();
+                Some(Spanned::new(DTypeSyntax::Fp4, tok.span))
+            }
             TokenKind::I32 => {
                 self.bump();
                 Some(Spanned::new(DTypeSyntax::I32, tok.span))
@@ -357,11 +438,8 @@ impl Parser {
                         format!("sub-byte type `{}` is not supported yet", dt.as_str()),
                         tok.span,
                     )
-                    .with_label(
-                        tok.span,
-                        "reserved for Phase 1 / Milestone 3 (Extended Sub-Byte Types)",
-                    )
-                    .with_help("use `f32`, `bf16`, `t1.58`, or `i32`"),
+                    .with_label(tok.span, "reserved for future FP8 extension (Phase 1+)")
+                    .with_help("use `f32`, `bf16`, `t1.58`, `u2`, `fp4`, or `i32`"),
                 );
                 None
             }
@@ -370,13 +448,13 @@ impl Parser {
                     Diagnostic::error(
                         "E0101",
                         format!(
-                            "expected element type (`f32`, `bf16`, `t1.58`, `i32`), found {}",
+                            "expected element type (`f32`, `bf16`, `t1.58`, `u2`, `fp4`, `i32`), found {}",
                             tok.kind
                         ),
                         tok.span,
                     )
                     .with_label(tok.span, "expected dtype here")
-                    .with_help("specify `f32`, `bf16`, `t1.58`, or `i32`"),
+                    .with_help("specify `f32`, `bf16`, `t1.58`, `u2`, `fp4`, or `i32`"),
                 );
                 None
             }

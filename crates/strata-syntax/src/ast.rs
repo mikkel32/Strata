@@ -27,6 +27,8 @@ pub enum DTypeSyntax {
     F32,
     Bf16,
     T1_58,
+    U2,
+    Fp4,
     I32,
 }
 
@@ -46,8 +48,19 @@ pub struct TensorTypeExpr {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JaggedTypeExpr {
+    pub dtype: Spanned<DTypeSyntax>,
+    pub num_experts: DimAst,
+    pub hidden_dim: Option<DimAst>,
+    pub top_k: DimAst,
+    pub tier: Option<Spanned<MemoryTierSyntax>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeExpr {
     Tensor(TensorTypeExpr),
+    Jagged(Box<JaggedTypeExpr>),
     Tuple {
         elements: Vec<TensorTypeExpr>,
         span: Span,
@@ -59,6 +72,7 @@ impl TypeExpr {
     pub const fn span(&self) -> Span {
         match self {
             Self::Tensor(t) => t.span,
+            Self::Jagged(j) => j.span,
             Self::Tuple { span, .. } => *span,
         }
     }

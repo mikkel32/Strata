@@ -4,8 +4,9 @@ use strata_syntax::ast::{
 use strata_syntax::{Diagnostic, Span, Spanned};
 
 use crate::check::{FnChecker, lower_dim_ast, lower_tensor_type_expr};
-use crate::dtype::{Bf16, DType, PackedT158};
+use crate::dtype::{Bf16, DType};
 use crate::shape::DimExpr;
+use crate::subbyte::{PackedFp4, PackedT158, PackedU2};
 use crate::ty::{
     TensorType, TypedBinaryOp, TypedConstData, TypedExpr, TypedExprKind, TypedUnaryOp, ValueType,
 };
@@ -22,6 +23,24 @@ impl<'a> FnChecker<'a> {
         match (expected, actual) {
             (ValueType::Tensor(exp), ValueType::Tensor(act)) => {
                 self.check_expected_tensor_type(exp, act, actual_span, expected_span, context);
+            }
+            (ValueType::Jagged(exp), ValueType::Jagged(act)) => {
+                if !act.matches_annotation(exp) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0201",
+                            format!(
+                                "jagged type mismatch in {context}: expected `{}`, found `{}`",
+                                exp.format_with(self.dim_params),
+                                act.format_with(self.dim_params)
+                            ),
+                            actual_span,
+                        )
+                        .with_label(actual_span, "jagged shape/dtype/top_k/tier mismatch")
+                        .with_secondary_label(expected_span, "expected jagged type here")
+                        .with_help("align `Jagged<DType, [E, *, D], top_k: K, Tier>`"),
+                    );
+                }
             }
             (ValueType::Tuple(exp), ValueType::Tuple(act)) => {
                 if exp.len() != act.len() {
@@ -165,6 +184,21 @@ impl<'a> FnChecker<'a> {
         let typed = self.check_expr(expr)?;
         match &typed.ty {
             ValueType::Tensor(t) => Some((typed.clone(), t.clone())),
+            ValueType::Jagged(_) => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0203",
+                        format!(
+                            "`{op_name}` expects a dense Tensor, found `{}`",
+                            typed.ty.format_with(self.dim_params)
+                        ),
+                        typed.span,
+                    )
+                    .with_label(typed.span, "expected a dense `Tensor<...>`")
+                    .with_help("use `grouped_matmul` or `jagged_scatter_add` on `Jagged` tensors"),
+                );
+                None
+            }
             ValueType::Tuple(_) => {
                 self.diagnostics.push(
                     Diagnostic::error(
@@ -236,15 +270,11 @@ impl<'a> FnChecker<'a> {
                 })
             }
             ExprKind::Unary { op, operand } => {
-                let (inner, inner_ty) = self.require_tensor_expr(operand, "neg")?;
+                let inner = self.check_expr(operand)?;
                 match op {
-                    UnaryAstOp::Neg => self.check_unary_operand(
-                        "neg",
-                        TypedUnaryOp::Neg,
-                        inner,
-                        &inner_ty,
-                        expr.span,
-                    ),
+                    UnaryAstOp::Neg => {
+                        self.check_unary_value("neg", TypedUnaryOp::Neg, inner, expr.span)
+                    }
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => {
@@ -255,46 +285,32 @@ impl<'a> FnChecker<'a> {
                     BinaryAstOp::Div => "div",
                     BinaryAstOp::MatMul => "matmul",
                 };
-                let (l, lty) = self.require_tensor_expr(lhs, op_name)?;
-                let (r, rty) = self.require_tensor_expr(rhs, op_name)?;
                 match op {
-                    BinaryAstOp::Add => self.check_binary_operands(
-                        "add",
-                        TypedBinaryOp::Add,
-                        l,
-                        &lty,
-                        r,
-                        &rty,
-                        expr.span,
-                    ),
-                    BinaryAstOp::Sub => self.check_binary_operands(
-                        "sub",
-                        TypedBinaryOp::Sub,
-                        l,
-                        &lty,
-                        r,
-                        &rty,
-                        expr.span,
-                    ),
-                    BinaryAstOp::Mul => self.check_binary_operands(
-                        "mul",
-                        TypedBinaryOp::Mul,
-                        l,
-                        &lty,
-                        r,
-                        &rty,
-                        expr.span,
-                    ),
-                    BinaryAstOp::Div => self.check_binary_operands(
-                        "div",
-                        TypedBinaryOp::Div,
-                        l,
-                        &lty,
-                        r,
-                        &rty,
-                        expr.span,
-                    ),
-                    BinaryAstOp::MatMul => self.check_matmul_operands(l, &lty, r, &rty, expr.span),
+                    BinaryAstOp::MatMul => {
+                        let (l, lty) = self.require_tensor_expr(lhs, op_name)?;
+                        let (r, rty) = self.require_tensor_expr(rhs, op_name)?;
+                        self.check_matmul_operands(l, &lty, r, &rty, expr.span)
+                    }
+                    BinaryAstOp::Add => {
+                        let l = self.check_expr(lhs)?;
+                        let r = self.check_expr(rhs)?;
+                        self.check_binary_values("add", TypedBinaryOp::Add, l, r, expr.span)
+                    }
+                    BinaryAstOp::Sub => {
+                        let l = self.check_expr(lhs)?;
+                        let r = self.check_expr(rhs)?;
+                        self.check_binary_values("sub", TypedBinaryOp::Sub, l, r, expr.span)
+                    }
+                    BinaryAstOp::Mul => {
+                        let l = self.check_expr(lhs)?;
+                        let r = self.check_expr(rhs)?;
+                        self.check_binary_values("mul", TypedBinaryOp::Mul, l, r, expr.span)
+                    }
+                    BinaryAstOp::Div => {
+                        let l = self.check_expr(lhs)?;
+                        let r = self.check_expr(rhs)?;
+                        self.check_binary_values("div", TypedBinaryOp::Div, l, r, expr.span)
+                    }
                 }
             }
             ExprKind::Call {
@@ -575,6 +591,56 @@ impl<'a> FnChecker<'a> {
                     }
                 }
             }
+            DType::U2 => {
+                let mut vals = Vec::with_capacity(values.len());
+                for v in values {
+                    if !v.node.is_finite() || v.node.fract() != 0.0 || v.node < 0.0 || v.node > 3.0
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0207",
+                                format!("invalid `u2` literal `{}`", v.node),
+                                v.span,
+                            )
+                            .with_label(v.span, "must be integer `0`, `1`, `2`, or `3`")
+                            .with_help("use unsigned 2-bit integers `0..=3` in `u2` literals"),
+                        );
+                        return None;
+                    }
+                    vals.push(v.node as u8);
+                }
+                match PackedU2::pack(&vals) {
+                    Ok(packed) => TypedConstData::U2(packed),
+                    Err(err) => {
+                        self.diagnostics
+                            .push(Diagnostic::error("E0207", err.to_string(), span));
+                        return None;
+                    }
+                }
+            }
+            DType::Fp4 => {
+                let mut raw = Vec::with_capacity(values.len());
+                for v in values {
+                    let f = v.node as f32;
+                    if !f.is_finite() {
+                        self.diagnostics.push(
+                            Diagnostic::error("E0207", "non-finite `fp4` literal", v.span)
+                                .with_label(v.span, "must be finite")
+                                .with_help("use finite numeric values in `fp4` literals"),
+                        );
+                        return None;
+                    }
+                    raw.push(f);
+                }
+                match PackedFp4::quantize_f32(&raw) {
+                    Ok(packed) => TypedConstData::Fp4(packed),
+                    Err(err) => {
+                        self.diagnostics
+                            .push(Diagnostic::error("E0207", err.to_string(), span));
+                        return None;
+                    }
+                }
+            }
             DType::I32 => {
                 let mut out = Vec::with_capacity(values.len());
                 for v in values {
@@ -637,6 +703,20 @@ impl<'a> FnChecker<'a> {
             );
             return None;
         }
+        if ty.dtype == DType::U2
+            && (value.node.fract() != 0.0 || value.node < 0.0 || value.node > 3.0)
+        {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0207",
+                    format!("invalid `u2` fill value `{}`", value.node),
+                    value.span,
+                )
+                .with_label(value.span, "expected integer in `0..=3`")
+                .with_help("`u2` tensors only represent values in `{0, 1, 2, 3}`"),
+            );
+            return None;
+        }
         if ty.dtype == DType::I32 && value.node.fract() != 0.0 {
             self.diagnostics.push(
                 Diagnostic::error(
@@ -659,23 +739,36 @@ impl<'a> FnChecker<'a> {
 
 fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
     match (actual, expected) {
-        (DType::T1_58, DType::F32 | DType::Bf16) => {
+        (DType::T1_58 | DType::U2 | DType::Fp4, DType::F32 | DType::Bf16) => {
             format!("unpack in registers first via `unpack<{expected}>(...)`")
         }
         (DType::F32 | DType::Bf16, DType::T1_58) => {
             "quantize and pack in registers via `pack_t158(...)`".to_owned()
         }
+        (DType::F32 | DType::Bf16, DType::U2) => {
+            "quantize and pack in registers via `pack_u2(...)`".to_owned()
+        }
+        (DType::F32 | DType::Bf16, DType::Fp4) => {
+            "quantize and pack in registers via `pack_fp4(...)`".to_owned()
+        }
+        (DType::T1_58, DType::U2 | DType::Fp4)
+        | (DType::U2, DType::T1_58 | DType::Fp4)
+        | (DType::Fp4, DType::T1_58 | DType::U2) => {
+            format!("unpack to `f32` first, then re-pack to `{expected}`")
+        }
         (DType::F32, DType::Bf16) | (DType::Bf16, DType::F32) => {
             format!("convert element type in registers via `cast<{expected}>(...)`")
         }
-        (DType::I32, DType::F32 | DType::Bf16 | DType::T1_58)
-        | (DType::F32 | DType::Bf16 | DType::T1_58, DType::I32) => {
-            "`i32` tensors are index-only tensors and cannot be cast to floating/ternary tensors"
+        (DType::I32, DType::F32 | DType::Bf16 | DType::T1_58 | DType::U2 | DType::Fp4)
+        | (DType::F32 | DType::Bf16 | DType::T1_58 | DType::U2 | DType::Fp4, DType::I32) => {
+            "`i32` tensors are index-only tensors and cannot be cast to floating/sub-byte tensors"
                 .to_owned()
         }
         (DType::F32, DType::F32)
         | (DType::Bf16, DType::Bf16)
         | (DType::T1_58, DType::T1_58)
+        | (DType::U2, DType::U2)
+        | (DType::Fp4, DType::Fp4)
         | (DType::I32, DType::I32) => "element types already match".to_owned(),
     }
 }

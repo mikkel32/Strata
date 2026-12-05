@@ -152,6 +152,106 @@ pub struct TileModule {
     pub kernels: Vec<TileKernel>,
 }
 
+/// Single warp-assigned tile of a zero-padding `Jagged` grouped GEMM (`expert_id` slice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JaggedWorkTile {
+    pub expert_id: u32,
+    pub token_offset: u32,
+    pub token_count: u32,
+    pub n_tile_idx: u32,
+    pub assigned_warp: u32,
+}
+
+/// Warp-balanced `TileIR` work-distribution schedule across uneven tokens-per-expert loads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JaggedDispatchPlan {
+    pub num_experts: u32,
+    pub tile_m: u32,
+    pub tile_n: u32,
+    pub num_warps: u32,
+    pub total_tiles: u32,
+    pub active_experts: u32,
+    pub max_warp_load: u32,
+    pub min_warp_load: u32,
+    pub tiles: Vec<JaggedWorkTile>,
+}
+
+/// Build a zero-padding, warp-balanced LPT (Longest-Processing-Time-first) tile schedule
+/// for grouped MoE GEMM with uneven token counts per expert. Empty experts emit zero tiles.
+#[must_use]
+pub fn schedule_jagged_work_tiles(
+    expert_counts: &[u32],
+    hidden_out: u32,
+    tile_m: u32,
+    tile_n: u32,
+    num_warps: u32,
+) -> JaggedDispatchPlan {
+    let tm = tile_m.max(1);
+    let tn = tile_n.max(1);
+    let warps = num_warps.max(1);
+    let n_tiles = hidden_out.div_ceil(tn).max(1);
+
+    let mut raw_tiles = Vec::new();
+    let mut active_experts = 0_u32;
+    for (e_idx, &count) in expert_counts.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        active_experts += 1;
+        let mut offset = 0_u32;
+        while offset < count {
+            let chunk = (count - offset).min(tm);
+            for n_idx in 0..n_tiles {
+                raw_tiles.push(JaggedWorkTile {
+                    expert_id: e_idx as u32,
+                    token_offset: offset,
+                    token_count: chunk,
+                    n_tile_idx: n_idx,
+                    assigned_warp: 0,
+                });
+            }
+            offset += chunk;
+        }
+    }
+
+    // LPT greedy bin-packing: place heaviest token tiles first on the least-loaded warp.
+    raw_tiles.sort_by(|a, b| {
+        b.token_count
+            .cmp(&a.token_count)
+            .then_with(|| a.expert_id.cmp(&b.expert_id))
+            .then_with(|| a.token_offset.cmp(&b.token_offset))
+            .then_with(|| a.n_tile_idx.cmp(&b.n_tile_idx))
+    });
+
+    let mut warp_loads = vec![0_u32; warps as usize];
+    for tile in &mut raw_tiles {
+        let mut best_warp = 0_usize;
+        let mut best_load = u32::MAX;
+        for (w, &load) in warp_loads.iter().enumerate() {
+            if load < best_load {
+                best_load = load;
+                best_warp = w;
+            }
+        }
+        tile.assigned_warp = best_warp as u32;
+        warp_loads[best_warp] = warp_loads[best_warp].saturating_add(tile.token_count);
+    }
+
+    let max_warp_load = warp_loads.iter().copied().max().unwrap_or(0);
+    let min_warp_load = warp_loads.iter().copied().min().unwrap_or(0);
+    JaggedDispatchPlan {
+        num_experts: expert_counts.len() as u32,
+        tile_m: tm,
+        tile_n: tn,
+        num_warps: warps,
+        total_tiles: raw_tiles.len() as u32,
+        active_experts,
+        max_warp_load,
+        min_warp_load,
+        tiles: raw_tiles,
+    }
+}
+
 /// Format a `TileIR` module deterministically into human-readable tiled schedule text.
 #[must_use]
 pub fn print_tile_module(module: &TileModule) -> String {

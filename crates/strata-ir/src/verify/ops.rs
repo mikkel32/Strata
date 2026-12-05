@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use strata_syntax::Span;
 use strata_types::{
-    DType, DimExpr, DimVarId, MemoryTier, ReduceKind, Shape, SliceStart, TensorType, ValueType,
+    DType, DimExpr, DimVarId, JaggedType, MemoryTier, ReduceKind, Shape, SliceStart, TensorType,
+    ValueType,
 };
 
 use crate::id::{FuncId, InstId, ValueId};
@@ -79,9 +80,38 @@ impl<'a> InstVerifier<'a> {
     ) -> Option<&'b TensorType> {
         match res {
             ValueType::Tensor(t) => Some(t),
-            ValueType::Tuple(_) => {
+            ValueType::Jagged(_) | ValueType::Tuple(_) => {
                 self.err(format!(
                     "{op_name} must produce a single Tensor, found `{res}`"
+                ));
+                None
+            }
+        }
+    }
+
+    fn jagged_operand(&mut self, vid: ValueId, op_name: &str) -> Option<&'a JaggedType> {
+        let vty = self.value_operand(vid)?;
+        match vty {
+            ValueType::Jagged(j) => Some(j),
+            ValueType::Tensor(_) | ValueType::Tuple(_) => {
+                self.err(format!(
+                    "{op_name} expected Jagged operand for {vid}, found `{vty}`"
+                ));
+                None
+            }
+        }
+    }
+
+    fn expect_jagged_result<'b>(
+        &mut self,
+        res: &'b ValueType,
+        op_name: &str,
+    ) -> Option<&'b JaggedType> {
+        match res {
+            ValueType::Jagged(j) => Some(j),
+            ValueType::Tensor(_) | ValueType::Tuple(_) => {
+                self.err(format!(
+                    "{op_name} must produce a Jagged value, found `{res}`"
                 ));
                 None
             }
@@ -124,16 +154,32 @@ impl<'a> InstVerifier<'a> {
                     self.verify_matmul(*lhs, *rhs, res_ty);
                 }
             }
-            Op::Binary { kind, lhs, rhs } => {
-                if let Some(res_ty) = self.expect_tensor_result(res_vty, kind.mnemonic()) {
-                    self.verify_binary(kind.mnemonic(), *lhs, *rhs, res_ty);
+            Op::Binary { kind, lhs, rhs } => match res_vty {
+                ValueType::Tensor(res_ty) => {
+                    self.verify_binary(kind.mnemonic(), *lhs, *rhs, res_ty)
                 }
-            }
-            Op::Unary { kind, input } => {
-                if let Some(res_ty) = self.expect_tensor_result(res_vty, kind.mnemonic()) {
-                    self.verify_unary(kind.mnemonic(), *input, res_ty);
+                ValueType::Jagged(res_j) => {
+                    self.verify_jagged_binary(kind.mnemonic(), *lhs, *rhs, res_j);
                 }
-            }
+                ValueType::Tuple(_) => {
+                    self.err(format!(
+                        "{} cannot produce tuple `{res_vty}`",
+                        kind.mnemonic()
+                    ));
+                }
+            },
+            Op::Unary { kind, input } => match res_vty {
+                ValueType::Tensor(res_ty) => self.verify_unary(kind.mnemonic(), *input, res_ty),
+                ValueType::Jagged(res_j) => {
+                    self.verify_jagged_unary(kind.mnemonic(), *input, res_j)
+                }
+                ValueType::Tuple(_) => {
+                    self.err(format!(
+                        "{} cannot produce tuple `{res_vty}`",
+                        kind.mnemonic()
+                    ));
+                }
+            },
             Op::Reduce { kind, input, axis } => {
                 if let Some(res_ty) = self.expect_tensor_result(res_vty, kind.mnemonic()) {
                     self.verify_reduce(*kind, *input, *axis, res_ty);
@@ -194,9 +240,58 @@ impl<'a> InstVerifier<'a> {
                     self.verify_unpack(*input, *target, res_ty);
                 }
             }
-            Op::PackT158 { input } => {
+            Op::PackT158 { input } | Op::PackT158Layout { input, .. } => {
                 if let Some(res_ty) = self.expect_tensor_result(res_vty, "pack_t158") {
                     self.verify_pack(*input, res_ty);
+                }
+            }
+            Op::UnpackSubByte { input, target } => {
+                if let Some(res_ty) = self.expect_tensor_result(res_vty, "unpack_subbyte") {
+                    self.verify_unpack_subbyte(*input, *target, res_ty);
+                }
+            }
+            Op::PackSubByte { input, target } => {
+                if let Some(res_ty) = self.expect_tensor_result(res_vty, "pack_subbyte") {
+                    self.verify_pack_subbyte(*input, *target, res_ty);
+                }
+            }
+            Op::RouteTopK { logits, top_k } => {
+                if let Some(res_j) = self.expect_jagged_result(res_vty, "route_topk") {
+                    self.verify_route_topk(*logits, *top_k, res_j);
+                }
+            }
+            Op::JaggedGather { src, route, .. } => {
+                if let Some(res_j) = self.expect_jagged_result(res_vty, "jagged_gather") {
+                    self.verify_jagged_gather(*src, *route, res_j);
+                }
+            }
+            Op::GroupedMatMul { lhs, rhs } => {
+                if let Some(res_j) = self.expect_jagged_result(res_vty, "grouped_matmul") {
+                    self.verify_grouped_matmul(*lhs, *rhs, res_j);
+                }
+            }
+            Op::GroupedMatMulGradW { lhs, grad_out } => {
+                if let Some(res_ty) = self.expect_tensor_result(res_vty, "grouped_matmul_grad_w") {
+                    self.verify_grouped_matmul_grad_w(*lhs, *grad_out, res_ty);
+                }
+            }
+            Op::JaggedScatterAdd { src, route, .. } => {
+                if let Some(res_ty) = self.expect_tensor_result(res_vty, "jagged_scatter_add") {
+                    self.verify_jagged_scatter_add(*src, *route, res_ty);
+                }
+            }
+            Op::RouteTopKGrad {
+                routed_out,
+                grad_y,
+                route,
+            } => {
+                if let Some(res_ty) = self.expect_tensor_result(res_vty, "route_topk_grad") {
+                    self.verify_route_topk_grad(*routed_out, *grad_y, *route, res_ty);
+                }
+            }
+            Op::JaggedFill { like, scalar } => {
+                if let Some(res_j) = self.expect_jagged_result(res_vty, "jagged_fill") {
+                    self.verify_jagged_fill(*like, *scalar, res_j);
                 }
             }
             Op::MakeTuple { elements } => self.verify_make_tuple(elements, res_vty),
@@ -928,7 +1023,272 @@ impl<'a> InstVerifier<'a> {
                     self.err(err.to_string());
                 }
             }
-            ConstTensorData::I32(_) => {}
+            ConstTensorData::U2(_) | ConstTensorData::Fp4(_) | ConstTensorData::I32(_) => {}
+        }
+    }
+
+    fn verify_unpack_subbyte(&mut self, input: ValueId, target: DType, res_ty: &TensorType) {
+        let Some(in_ty) = self.tensor_operand(input) else {
+            return;
+        };
+        if in_ty.tier != MemoryTier::Reg || res_ty.tier != MemoryTier::Reg {
+            self.err("unpack_subbyte requires REG operand and result");
+        }
+        if !in_ty.dtype.is_sub_byte() || !target.is_compute_capable() {
+            self.err(format!(
+                "unpack_subbyte requires sub-byte -> compute dtype, found `{}` -> `{target}`",
+                in_ty.dtype
+            ));
+        }
+        if res_ty.dtype != target || res_ty.shape != in_ty.shape {
+            self.err("unpack_subbyte result dtype/shape mismatch");
+        }
+    }
+
+    fn verify_pack_subbyte(&mut self, input: ValueId, target: DType, res_ty: &TensorType) {
+        let Some(in_ty) = self.tensor_operand(input) else {
+            return;
+        };
+        if in_ty.tier != MemoryTier::Reg || res_ty.tier != MemoryTier::Reg {
+            self.err("pack_subbyte requires REG operand and result");
+        }
+        if !in_ty.dtype.is_compute_capable() || !target.is_sub_byte() {
+            self.err(format!(
+                "pack_subbyte requires compute -> sub-byte dtype, found `{}` -> `{target}`",
+                in_ty.dtype
+            ));
+        }
+        if res_ty.dtype != target || res_ty.shape != in_ty.shape {
+            self.err("pack_subbyte result dtype/shape mismatch");
+        }
+    }
+
+    fn verify_jagged_binary(&mut self, name: &str, lhs: ValueId, rhs: ValueId, res_j: &JaggedType) {
+        let lj = self.jagged_operand(lhs, name);
+        let rj = self.jagged_operand(rhs, name);
+        let (Some(lj), Some(rj)) = (lj, rj) else {
+            return;
+        };
+        if lj.tier != MemoryTier::Reg || rj.tier != MemoryTier::Reg || res_j.tier != MemoryTier::Reg
+        {
+            self.err(format!("{name} on Jagged requires REG tier"));
+        }
+        if !lj.dtype.is_compute_capable() || lj.hidden_dim.is_none() {
+            self.err(format!("{name} requires float Jagged with hidden_dim"));
+        }
+        if !lj.matches_annotation(rj) || !lj.matches_annotation(res_j) {
+            self.err(format!(
+                "{name} Jagged type mismatch: `{lj}`, `{rj}` -> `{res_j}`"
+            ));
+        }
+    }
+
+    fn verify_jagged_unary(&mut self, name: &str, input: ValueId, res_j: &JaggedType) {
+        let Some(ij) = self.jagged_operand(input, name) else {
+            return;
+        };
+        if ij.tier != MemoryTier::Reg || res_j.tier != MemoryTier::Reg {
+            self.err(format!("{name} on Jagged requires REG tier"));
+        }
+        if !ij.dtype.is_compute_capable() || ij.hidden_dim.is_none() {
+            self.err(format!("{name} requires float Jagged with hidden_dim"));
+        }
+        if !ij.matches_annotation(res_j) {
+            self.err(format!("{name} Jagged type mismatch: `{ij}` -> `{res_j}`"));
+        }
+    }
+
+    fn verify_route_topk(&mut self, logits: ValueId, top_k: usize, res_j: &JaggedType) {
+        let Some(lty) = self.tensor_operand(logits) else {
+            return;
+        };
+        if lty.tier != MemoryTier::Reg || res_j.tier != MemoryTier::Reg {
+            self.err("route_topk requires REG operand and result");
+        }
+        if !lty.dtype.is_compute_capable() || lty.shape.rank() != 2 || top_k == 0 {
+            self.err("route_topk requires 2D float logits and top_k >= 1");
+            return;
+        }
+        if res_j.dtype != lty.dtype
+            || res_j.num_experts != lty.shape.dims()[1]
+            || res_j.hidden_dim.is_some()
+            || res_j.top_k != DimExpr::constant(top_k as u64)
+        {
+            self.err(format!(
+                "route_topk result `{res_j}` disagrees with logits `{lty}`"
+            ));
+        }
+    }
+
+    fn verify_jagged_gather(&mut self, src: ValueId, route: ValueId, res_j: &JaggedType) {
+        let sty = self.tensor_operand(src);
+        let rj = self.jagged_operand(route, "jagged_gather");
+        let (Some(sty), Some(rj)) = (sty, rj) else {
+            return;
+        };
+        if sty.tier != MemoryTier::Reg
+            || rj.tier != MemoryTier::Reg
+            || res_j.tier != MemoryTier::Reg
+        {
+            self.err("jagged_gather requires REG operands and result");
+        }
+        if sty.shape.rank() != 2 || rj.hidden_dim.is_some() || sty.dtype != rj.dtype {
+            self.err("jagged_gather requires 2D tokens and matching routing plan");
+            return;
+        }
+        let expected = rj.with_hidden(sty.shape.dims()[1].clone());
+        if !res_j.matches_annotation(&expected) {
+            self.err(format!(
+                "jagged_gather expected `{expected}`, found `{res_j}`"
+            ));
+        }
+    }
+
+    fn verify_grouped_matmul(&mut self, lhs: ValueId, rhs: ValueId, res_j: &JaggedType) {
+        let lj = self.jagged_operand(lhs, "grouped_matmul");
+        let rty = self.tensor_operand(rhs);
+        let (Some(lj), Some(rty)) = (lj, rty) else {
+            return;
+        };
+        if lj.tier != MemoryTier::Reg
+            || rty.tier != MemoryTier::Reg
+            || res_j.tier != MemoryTier::Reg
+        {
+            self.err("grouped_matmul requires REG operands and result");
+        }
+        let Some(d_in) = &lj.hidden_dim else {
+            self.err("grouped_matmul requires Jagged tensor with hidden_dim");
+            return;
+        };
+        if rty.shape.rank() != 3 || !rty.dtype.is_compute_capable() || lj.dtype != rty.dtype {
+            self.err("grouped_matmul requires 3D float expert weights [E, D_in, D_out]");
+            return;
+        }
+        if rty.shape.dims()[0] != lj.num_experts || &rty.shape.dims()[1] != d_in {
+            self.err("grouped_matmul expert/hidden dimension mismatch");
+        }
+        let expected = lj.with_hidden(rty.shape.dims()[2].clone());
+        if !res_j.matches_annotation(&expected) {
+            self.err(format!(
+                "grouped_matmul expected `{expected}`, found `{res_j}`"
+            ));
+        }
+    }
+
+    fn verify_grouped_matmul_grad_w(
+        &mut self,
+        lhs: ValueId,
+        grad_out: ValueId,
+        res_ty: &TensorType,
+    ) {
+        let lj = self.jagged_operand(lhs, "grouped_matmul_grad_w");
+        let gj = self.jagged_operand(grad_out, "grouped_matmul_grad_w");
+        let (Some(lj), Some(gj)) = (lj, gj) else {
+            return;
+        };
+        let (Some(d_in), Some(d_out)) = (&lj.hidden_dim, &gj.hidden_dim) else {
+            self.err("grouped_matmul_grad_w requires hidden_dim on both operands");
+            return;
+        };
+        if lj.tier != MemoryTier::Reg
+            || gj.tier != MemoryTier::Reg
+            || res_ty.tier != MemoryTier::Reg
+        {
+            self.err("grouped_matmul_grad_w requires REG operands and result");
+        }
+        let expected = TensorType::new(
+            lj.dtype,
+            Shape::new(vec![lj.num_experts.clone(), d_in.clone(), d_out.clone()]),
+            MemoryTier::Reg,
+        );
+        if lj.num_experts != gj.num_experts
+            || lj.top_k != gj.top_k
+            || lj.dtype != gj.dtype
+            || res_ty != &expected
+        {
+            self.err(format!(
+                "grouped_matmul_grad_w expected `{expected}`, found `{res_ty}`"
+            ));
+        }
+    }
+
+    fn verify_jagged_scatter_add(&mut self, src: ValueId, route: ValueId, res_ty: &TensorType) {
+        let sj = self.jagged_operand(src, "jagged_scatter_add");
+        let rj = self.jagged_operand(route, "jagged_scatter_add");
+        let (Some(sj), Some(rj)) = (sj, rj) else {
+            return;
+        };
+        if sj.tier != MemoryTier::Reg
+            || rj.tier != MemoryTier::Reg
+            || res_ty.tier != MemoryTier::Reg
+        {
+            self.err("jagged_scatter_add requires REG operands and result");
+        }
+        let Some(d_out) = &sj.hidden_dim else {
+            self.err("jagged_scatter_add src must carry hidden features");
+            return;
+        };
+        if rj.hidden_dim.is_some()
+            || sj.dtype != rj.dtype
+            || sj.num_experts != rj.num_experts
+            || sj.top_k != rj.top_k
+        {
+            self.err("jagged_scatter_add routing/dtype mismatch");
+            return;
+        }
+        if res_ty.dtype != sj.dtype || res_ty.shape.rank() != 2 || &res_ty.shape.dims()[1] != d_out
+        {
+            self.err(format!(
+                "jagged_scatter_add result shape/dtype mismatch `{res_ty}`"
+            ));
+        }
+    }
+
+    fn verify_route_topk_grad(
+        &mut self,
+        routed_out: ValueId,
+        grad_y: ValueId,
+        route: ValueId,
+        res_ty: &TensorType,
+    ) {
+        let roj = self.jagged_operand(routed_out, "route_topk_grad");
+        let gy = self.tensor_operand(grad_y);
+        let rj = self.jagged_operand(route, "route_topk_grad");
+        let (Some(roj), Some(gy), Some(rj)) = (roj, gy, rj) else {
+            return;
+        };
+        if roj.tier != MemoryTier::Reg
+            || gy.tier != MemoryTier::Reg
+            || rj.tier != MemoryTier::Reg
+            || res_ty.tier != MemoryTier::Reg
+        {
+            self.err("route_topk_grad requires REG operands and result");
+        }
+        if gy.shape.rank() != 2 || roj.hidden_dim.as_ref() != Some(&gy.shape.dims()[1]) {
+            self.err("route_topk_grad grad_y shape disagrees with routed_out");
+            return;
+        }
+        let expected = TensorType::new(
+            gy.dtype,
+            Shape::new(vec![gy.shape.dims()[0].clone(), rj.num_experts.clone()]),
+            MemoryTier::Reg,
+        );
+        if res_ty != &expected {
+            self.err(format!(
+                "route_topk_grad expected `{expected}`, found `{res_ty}`"
+            ));
+        }
+    }
+
+    fn verify_jagged_fill(&mut self, like: ValueId, scalar: f64, res_j: &JaggedType) {
+        let Some(lj) = self.jagged_operand(like, "jagged_fill") else {
+            return;
+        };
+        if !scalar.is_finite() {
+            self.err("jagged_fill scalar must be finite");
+        }
+        if !lj.matches_annotation(res_j) || lj.hidden_dim.is_none() {
+            self.err("jagged_fill result must match `like` jagged tensor with hidden_dim");
         }
     }
 }

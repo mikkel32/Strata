@@ -147,7 +147,7 @@ pub fn differentiate(
             .type_of(p.ty)
             .ok_or_else(|| AutodiffError::Internal("missing flat param type".to_owned()))?;
         let grad_dtype = match pty.dtype {
-            DType::F32 | DType::T1_58 => DType::F32,
+            DType::F32 | DType::T1_58 | DType::U2 | DType::Fp4 => DType::F32,
             DType::Bf16 => DType::Bf16,
             DType::I32 => {
                 return Err(AutodiffError::NonDifferentiableParam {
@@ -291,6 +291,30 @@ pub(crate) struct VjpContext<'a> {
 }
 
 impl<'a> VjpContext<'a> {
+    pub(crate) fn flat_value_ty(&self, vid: ValueId) -> Result<ValueType, AutodiffError> {
+        let tid = self
+            .flat_fn
+            .values
+            .get(vid)
+            .ok_or_else(|| AutodiffError::Internal(format!("missing flat value {vid}")))?
+            .ty;
+        self.flat_mod
+            .value_type_of(tid)
+            .cloned()
+            .ok_or_else(|| AutodiffError::Internal(format!("missing flat value type {vid}")))
+    }
+
+    pub(crate) fn emitted_value_ty(&self, vid: ValueId) -> Result<ValueType, AutodiffError> {
+        let tid = self
+            .fb
+            .value_type_id(vid)
+            .ok_or_else(|| AutodiffError::Internal(format!("missing emitted value {vid}")))?;
+        self.mb
+            .value_type_of(tid)
+            .cloned()
+            .ok_or_else(|| AutodiffError::Internal(format!("missing emitted value type {vid}")))
+    }
+
     pub(crate) fn flat_tensor_ty(&self, vid: ValueId) -> Result<TensorType, AutodiffError> {
         let tid = self
             .flat_fn
@@ -375,6 +399,21 @@ impl<'a> VjpContext<'a> {
             self.adjoints.insert(target_orig_vid, grad);
             return Ok(());
         };
+        let existing_vty = self.emitted_value_ty(existing)?;
+        if let ValueType::Jagged(jty) = existing_vty {
+            let tid = self.mb.intern_value_type(ValueType::Jagged(jty))?;
+            let summed = self.fb.emit(
+                Op::Binary {
+                    kind: BinaryOp::Add,
+                    lhs: existing,
+                    rhs: grad,
+                },
+                tid,
+                span,
+            )?;
+            self.adjoints.insert(target_orig_vid, summed);
+            return Ok(());
+        }
         let ty = self.emitted_tensor_ty(existing)?;
         let grad_matched = self.match_dtype(grad, &ty, span)?;
         let summed = match ty.tier {
@@ -619,6 +658,71 @@ impl<'a> VjpContext<'a> {
         }
     }
 
+    pub(crate) fn emit_fill_val(
+        &mut self,
+        vty: &ValueType,
+        like_emitted: ValueId,
+        scalar: f64,
+        span: Span,
+    ) -> Result<ValueId, AutodiffError> {
+        match vty {
+            ValueType::Tensor(t) => self.emit_fill_reg(t, scalar, span),
+            ValueType::Jagged(j) => {
+                let tid = self.mb.intern_value_type(ValueType::Jagged(j.clone()))?;
+                Ok(self.fb.emit(
+                    Op::JaggedFill {
+                        like: like_emitted,
+                        scalar,
+                    },
+                    tid,
+                    span,
+                )?)
+            }
+            ValueType::Tuple(_) => Err(AutodiffError::Internal(
+                "cannot fill scalar for tuple type".to_owned(),
+            )),
+        }
+    }
+
+    pub(crate) fn emit_bin_val(
+        &mut self,
+        kind: BinaryOp,
+        lhs: ValueId,
+        rhs: ValueId,
+        vty: &ValueType,
+        span: Span,
+    ) -> Result<ValueId, AutodiffError> {
+        match vty {
+            ValueType::Tensor(t) => self.emit_bin_reg(kind, lhs, rhs, t, span),
+            ValueType::Jagged(j) => {
+                let tid = self.mb.intern_value_type(ValueType::Jagged(j.clone()))?;
+                Ok(self.fb.emit(Op::Binary { kind, lhs, rhs }, tid, span)?)
+            }
+            ValueType::Tuple(_) => Err(AutodiffError::Internal(
+                "cannot emit binary op for tuple type".to_owned(),
+            )),
+        }
+    }
+
+    pub(crate) fn emit_unary_val(
+        &mut self,
+        kind: UnaryOp,
+        input: ValueId,
+        vty: &ValueType,
+        span: Span,
+    ) -> Result<ValueId, AutodiffError> {
+        match vty {
+            ValueType::Tensor(t) => self.emit_unary_reg(kind, input, t, span),
+            ValueType::Jagged(j) => {
+                let tid = self.mb.intern_value_type(ValueType::Jagged(j.clone()))?;
+                Ok(self.fb.emit(Op::Unary { kind, input }, tid, span)?)
+            }
+            ValueType::Tuple(_) => Err(AutodiffError::Internal(
+                "cannot emit unary op for tuple type".to_owned(),
+            )),
+        }
+    }
+
     pub(crate) fn emit_fill_reg(
         &mut self,
         ty: &TensorType,
@@ -758,6 +862,61 @@ pub(crate) fn clone_inst_with_map(
         },
         Op::PackT158 { input } => Op::PackT158 {
             input: get(*input)?,
+        },
+        Op::PackT158Layout { input, layout } => Op::PackT158Layout {
+            input: get(*input)?,
+            layout: *layout,
+        },
+        Op::UnpackSubByte { input, target } => Op::UnpackSubByte {
+            input: get(*input)?,
+            target: *target,
+        },
+        Op::PackSubByte { input, target } => Op::PackSubByte {
+            input: get(*input)?,
+            target: *target,
+        },
+        Op::RouteTopK { logits, top_k } => Op::RouteTopK {
+            logits: get(*logits)?,
+            top_k: *top_k,
+        },
+        Op::JaggedGather {
+            src,
+            route,
+            weighted,
+        } => Op::JaggedGather {
+            src: get(*src)?,
+            route: get(*route)?,
+            weighted: *weighted,
+        },
+        Op::GroupedMatMul { lhs, rhs } => Op::GroupedMatMul {
+            lhs: get(*lhs)?,
+            rhs: get(*rhs)?,
+        },
+        Op::GroupedMatMulGradW { lhs, grad_out } => Op::GroupedMatMulGradW {
+            lhs: get(*lhs)?,
+            grad_out: get(*grad_out)?,
+        },
+        Op::JaggedScatterAdd {
+            src,
+            route,
+            weighted,
+        } => Op::JaggedScatterAdd {
+            src: get(*src)?,
+            route: get(*route)?,
+            weighted: *weighted,
+        },
+        Op::RouteTopKGrad {
+            routed_out,
+            grad_y,
+            route,
+        } => Op::RouteTopKGrad {
+            routed_out: get(*routed_out)?,
+            grad_y: get(*grad_y)?,
+            route: get(*route)?,
+        },
+        Op::JaggedFill { like, scalar } => Op::JaggedFill {
+            like: get(*like)?,
+            scalar: *scalar,
         },
         Op::MakeTuple { elements } => {
             let mut out = Vec::with_capacity(elements.len());

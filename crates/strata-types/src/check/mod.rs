@@ -1,13 +1,14 @@
 mod calls;
 mod expr;
 mod layout;
+mod moe;
 mod ops;
 
 use std::collections::{HashMap, HashSet};
 
 use strata_syntax::ast::{
-    DimAst, DimAstKind, DimBinOp, FunctionDecl, LetPattern, Program, ShapeExpr, Stmt,
-    TensorTypeExpr, TypeExpr,
+    DimAst, DimAstKind, DimBinOp, FunctionDecl, JaggedTypeExpr, LetPattern, Program, ShapeExpr,
+    Stmt, TensorTypeExpr, TypeExpr,
 };
 use strata_syntax::{Diagnostic, Span};
 
@@ -15,8 +16,8 @@ use crate::dtype::DType;
 use crate::shape::{DimExpr, DimParam, DimVarId, Shape};
 use crate::tier::MemoryTier;
 use crate::ty::{
-    FnParam, FnSignature, TensorType, TypedExpr, TypedFunction, TypedPattern, TypedProgram,
-    TypedStmt, ValueType,
+    FnParam, FnSignature, JaggedType, TensorType, TypedExpr, TypedFunction, TypedPattern,
+    TypedProgram, TypedStmt, ValueType,
 };
 
 /// Type-check an entire parsed Strata program, verifying all symbolic shapes,
@@ -148,6 +149,9 @@ pub(crate) fn lower_value_type_expr(
         TypeExpr::Tensor(t) => {
             lower_tensor_type_expr(t, dim_map, diagnostics).map(ValueType::Tensor)
         }
+        TypeExpr::Jagged(j) => {
+            lower_jagged_type_expr(j, dim_map, diagnostics).map(ValueType::Jagged)
+        }
         TypeExpr::Tuple { elements, .. } => {
             let mut out = Vec::with_capacity(elements.len());
             for elem in elements {
@@ -156,6 +160,32 @@ pub(crate) fn lower_value_type_expr(
             Some(ValueType::Tuple(out))
         }
     }
+}
+
+pub(crate) fn lower_jagged_type_expr(
+    ty_expr: &JaggedTypeExpr,
+    dim_map: &HashMap<String, DimVarId>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<JaggedType> {
+    let dtype = DType::from_syntax(ty_expr.dtype.node);
+    let num_experts = lower_dim_ast(&ty_expr.num_experts, dim_map, diagnostics)?;
+    let hidden_dim = match &ty_expr.hidden_dim {
+        Some(h) => Some(lower_dim_ast(h, dim_map, diagnostics)?),
+        None => None,
+    };
+    let top_k = lower_dim_ast(&ty_expr.top_k, dim_map, diagnostics)?;
+    let tier = ty_expr
+        .tier
+        .as_ref()
+        .map_or(MemoryTier::Reg, |t| MemoryTier::from_syntax(t.node));
+    Some(JaggedType {
+        dtype,
+        num_experts,
+        hidden_dim,
+        top_k,
+        num_tokens: None,
+        tier,
+    })
 }
 
 pub(crate) fn lower_tensor_type_expr(
@@ -411,7 +441,15 @@ impl<'a> FnChecker<'a> {
                 ann.span(),
                 "let binding",
             );
-            expected_ty
+            // Preserve inferred `num_tokens` on `Jagged` values when annotation matches.
+            if matches!(
+                (&expected_ty, &val_expr.ty),
+                (ValueType::Jagged(_), ValueType::Jagged(_))
+            ) {
+                val_expr.ty.clone()
+            } else {
+                expected_ty
+            }
         } else {
             val_expr.ty.clone()
         };

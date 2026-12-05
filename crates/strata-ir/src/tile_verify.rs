@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use strata_types::DType;
-
 use crate::tile::{
-    EpilogueOp, RegTile, SramRingBuffer, TileBufId, TileKernel, TileModule, TileOp, TileRegId,
+    EpilogueOp, JaggedDispatchPlan, RegTile, SramRingBuffer, TileBufId, TileKernel, TileModule,
+    TileOp, TileRegId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,7 +196,7 @@ fn verify_tile_kernel(
                         "UnpackSubByteInReg register dtypes disagree with op annotation".to_owned(),
                     );
                 }
-                if *src_dtype != DType::T1_58 || !dst_dtype.is_compute_capable() {
+                if !src_dtype.is_sub_byte() || !dst_dtype.is_compute_capable() {
                     err(format!(
                         "UnpackSubByteInReg requires sub-byte -> compute dtype, found `{src_dtype}` -> `{dst_dtype}`"
                     ));
@@ -289,5 +288,80 @@ fn verify_tile_kernel(
                 }
             }
         }
+    }
+}
+
+/// Verify that a `JaggedDispatchPlan` covers every active expert token exactly once per N-tile,
+/// skips empty experts (zero padding), and assigns every tile to a legal warp.
+pub fn verify_jagged_dispatch_plan(
+    plan: &JaggedDispatchPlan,
+    expert_counts: &[u32],
+    hidden_out: u32,
+) -> Result<(), Vec<TileVerifyError>> {
+    let mut errors = Vec::new();
+    let n_tiles = hidden_out.div_ceil(plan.tile_n.max(1)).max(1);
+    let mut covered: HashMap<(u32, u32), u32> = HashMap::new();
+
+    for tile in &plan.tiles {
+        let Some(&ecount) = expert_counts.get(tile.expert_id as usize) else {
+            errors.push(TileVerifyError {
+                kernel: "jagged_dispatch".to_owned(),
+                message: format!("tile references invalid expert {}", tile.expert_id),
+            });
+            continue;
+        };
+        if ecount == 0 {
+            errors.push(TileVerifyError {
+                kernel: "jagged_dispatch".to_owned(),
+                message: format!(
+                    "zero-token expert {} was illegally dispatched",
+                    tile.expert_id
+                ),
+            });
+        }
+        if tile.token_count == 0
+            || tile.token_count > plan.tile_m
+            || tile.token_offset + tile.token_count > ecount
+        {
+            errors.push(TileVerifyError {
+                kernel: "jagged_dispatch".to_owned(),
+                message: format!(
+                    "expert {} tile [{}..+{}) out of bounds for count {ecount}",
+                    tile.expert_id, tile.token_offset, tile.token_count
+                ),
+            });
+        }
+        if tile.n_tile_idx >= n_tiles || tile.assigned_warp >= plan.num_warps {
+            errors.push(TileVerifyError {
+                kernel: "jagged_dispatch".to_owned(),
+                message: format!(
+                    "tile n_idx={} or warp={} out of bounds",
+                    tile.n_tile_idx, tile.assigned_warp
+                ),
+            });
+        }
+        *covered
+            .entry((tile.expert_id, tile.n_tile_idx))
+            .or_insert(0) += tile.token_count;
+    }
+
+    for (e_idx, &ecount) in expert_counts.iter().enumerate() {
+        for n_idx in 0..n_tiles {
+            let got = covered.get(&(e_idx as u32, n_idx)).copied().unwrap_or(0);
+            if got != ecount {
+                errors.push(TileVerifyError {
+                    kernel: "jagged_dispatch".to_owned(),
+                    message: format!(
+                        "expert {e_idx} n_tile {n_idx} covered {got} tokens, expected {ecount}"
+                    ),
+                });
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
     }
 }

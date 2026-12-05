@@ -301,4 +301,185 @@ mod tests {
         // Also check finite-difference parity on continuous params x (0) and w2 (2) of the t1.58 MLP!
         assert_finite_diff_matches(src, "mlp_ste_loss", &args, &[0, 2], 1e-6);
     }
+
+    #[test]
+    fn jagged_sparse_moe_forward_and_backward_parity_vs_dense_reference() {
+        let src = r#"
+            fn moe_loss(
+                x_hbm: Tensor<f32, [5, 4], HBM>,
+                logits_hbm: Tensor<f32, [5, 4], HBM>,
+                w1_hbm: Tensor<f32, [4, 4, 6], HBM>,
+                w2_hbm: Tensor<f32, [4, 6, 4], HBM>,
+            ) -> Tensor<f32, [1, 1], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                let logits = load_reg(load_sram(logits_hbm));
+                let w1 = load_reg(load_sram(w1_hbm));
+                let w2 = load_reg(load_sram(w2_hbm));
+
+                let route: Jagged<f32, [4, *], top_k: 2, REG> = route_topk(logits, 2);
+                let routed: Jagged<f32, [4, *, 4], top_k: 2, REG> = jagged_gather(x, route);
+                let h = silu(grouped_matmul(routed, w1));
+                let out_routed = grouped_matmul(h, w2);
+                let y = jagged_scatter_add(out_routed, route);
+                let sq = mul(y, y);
+                let loss = reduce_sum(reduce_sum(sq, 0), 1);
+                return store_hbm(store_sram(loss));
+            }
+        "#;
+
+        // 5 tokens, 4 experts, top-2 routing. Deliberately make Expert 3 never in top-2
+        // (logits[:, 3] = -5.0) to prove zero-padding skipping of empty experts!
+        let x_data: Vec<f32> = (0..20).map(|i| ((i as f32) * 0.31).sin() * 0.7).collect();
+        let logits_data: Vec<f32> = vec![
+            1.2, -0.4, 0.5, -5.0, // top2: E0, E2
+            -0.3, 1.5, 0.8, -5.0, // top2: E1, E2
+            0.9, 0.2, -0.7, -5.0, // top2: E0, E1
+            -0.8, 0.4, 1.1, -5.0, // top2: E2, E1
+            1.4, -0.2, 0.3, -5.0, // top2: E0, E2
+        ];
+        let w1_data: Vec<f32> = (0..96).map(|i| ((i as f32) * 0.19).cos() * 0.35).collect();
+        let w2_data: Vec<f32> = (0..96).map(|i| ((i as f32) * 0.27).sin() * 0.35).collect();
+
+        let args = [
+            tensor_f32(vec![5, 4], MemoryTier::Hbm, x_data.clone()),
+            tensor_f32(vec![5, 4], MemoryTier::Hbm, logits_data.clone()),
+            tensor_f32(vec![4, 4, 6], MemoryTier::Hbm, w1_data.clone()),
+            tensor_f32(vec![4, 6, 4], MemoryTier::Hbm, w2_data.clone()),
+        ];
+
+        // 1. Exact dense reference MoE forward pass (evaluating every expert densely then top-2 masking).
+        let mut dense_loss = 0.0_f64;
+        for t in 0..5 {
+            let row = &logits_data[t * 4..(t + 1) * 4];
+            let mut pairs: Vec<(usize, f64)> = row
+                .iter()
+                .enumerate()
+                .map(|(e, &v)| (e, f64::from(v)))
+                .collect();
+            pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let top = &pairs[..2];
+            let m = top[0].1.max(top[1].1);
+            let e0 = (top[0].1 - m).exp();
+            let e1 = (top[1].1 - m).exp();
+            let gates = [e0 / (e0 + e1), e1 / (e0 + e1)];
+
+            let mut y_t = [0.0_f64; 4];
+            for (slot, &(exp_id, _)) in top.iter().enumerate() {
+                let mut h = [0.0_f64; 6];
+                for j in 0..6 {
+                    let mut acc = 0.0_f64;
+                    for p in 0..4 {
+                        acc += f64::from(x_data[t * 4 + p])
+                            * f64::from(w1_data[exp_id * 24 + p * 6 + j]);
+                    }
+                    h[j] = acc / (1.0 + (-acc).exp());
+                }
+                for out_c in 0..4 {
+                    let mut acc = 0.0_f64;
+                    for j in 0..6 {
+                        acc += h[j] * f64::from(w2_data[exp_id * 24 + j * 4 + out_c]);
+                    }
+                    y_t[out_c] += gates[slot] * acc;
+                }
+            }
+            for &v in &y_t {
+                dense_loss += v * v;
+            }
+        }
+
+        let fwd_mod = compile(src);
+        let (grad_mod, report) =
+            differentiate(&fwd_mod, &GradConfig::for_fn("moe_loss")).expect("diff moe");
+        let out_val =
+            run_function_value(&grad_mod, &report.grad_fn_name, &args).expect("run moe grad");
+        let tuple = out_val.as_tuple().expect("tuple");
+        assert_eq!(tuple.len(), 5); // (loss, dx, dlogits, dw1, dw2)
+
+        let jagged_loss = f64::from(tuple[0].to_f32_vec().expect("loss")[0]);
+        assert!(
+            (jagged_loss - dense_loss).abs() <= 1e-5,
+            "Jagged MoE forward ({jagged_loss}) diverged from dense reference ({dense_loss})"
+        );
+
+        // Expert 3 received 0 tokens, so its weight gradients must be strictly zero.
+        let dw1 = tuple[3].to_f32_vec().expect("dw1");
+        let dw2 = tuple[4].to_f32_vec().expect("dw2");
+        assert!(
+            dw1[3 * 24..4 * 24].iter().all(|&v| v == 0.0),
+            "unused expert 3 must have zero dw1"
+        );
+        assert!(
+            dw2[3 * 24..4 * 24].iter().all(|&v| v == 0.0),
+            "unused expert 3 must have zero dw2"
+        );
+
+        // 2. Full central finite-difference gradient check wrt ALL 4 inputs (x, router_logits, w1, w2)!
+        assert_finite_diff_matches(src, "moe_loss", &args, &[0, 1, 2, 3], 1e-6);
+    }
+
+    #[test]
+    fn u2_fp4_and_three_t158_layouts_execute_and_propagate_ste_gradients() {
+        let src = r#"
+            fn subbyte_ste_loss(
+                x_hbm: Tensor<f32, [2, 8], HBM>,
+                w_t158_hbm: Tensor<f32, [8, 4], HBM>,
+                w_u2_hbm: Tensor<f32, [8, 4], HBM>,
+                w_fp4_hbm: Tensor<f32, [8, 4], HBM>,
+            ) -> Tensor<f32, [1, 1], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                let wt = unpack<f32>(pack_t158_sparse(load_reg(load_sram(w_t158_hbm))));
+                let wt_fast = unpack<f32>(pack_t158_fast(load_reg(load_sram(w_t158_hbm))));
+                let wu = unpack<f32>(pack_u2(load_reg(load_sram(w_u2_hbm))));
+                let wf = unpack<f32>(pack_fp4(load_reg(load_sram(w_fp4_hbm))));
+                let y = add(matmul(x, add(wt, wt_fast)), add(matmul(x, wu), matmul(x, wf)));
+                let loss = reduce_sum(reduce_sum(mul(y, y), 0), 1);
+                return store_hbm(store_sram(loss));
+            }
+        "#;
+        let fwd_mod = compile(src);
+        let (grad_mod, report) =
+            differentiate(&fwd_mod, &GradConfig::for_fn("subbyte_ste_loss")).expect("diff subbyte");
+        let args = [
+            tensor_f32(
+                vec![2, 8],
+                MemoryTier::Hbm,
+                (0..16).map(|i| ((i as f32) * 0.25).sin()).collect(),
+            ),
+            tensor_f32(
+                vec![8, 4],
+                MemoryTier::Hbm,
+                (0..32)
+                    .map(|i| {
+                        if i % 5 == 0 {
+                            0.8
+                        } else if i % 5 == 1 {
+                            -0.9
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect(),
+            ),
+            tensor_f32(
+                vec![8, 4],
+                MemoryTier::Hbm,
+                (0..32).map(|i| (i % 4) as f32).collect(),
+            ),
+            tensor_f32(
+                vec![8, 4],
+                MemoryTier::Hbm,
+                (0..32).map(|i| ((i as f32) * 0.3).cos() * 2.0).collect(),
+            ),
+        ];
+        let out = run_function_value(&grad_mod, &report.grad_fn_name, &args).expect("run ste");
+        let tuple = out.as_tuple().expect("tuple");
+        assert_eq!(tuple.len(), 5);
+        for (grad_slot, grad_tensor) in tuple.iter().enumerate().skip(1) {
+            let g = grad_tensor.to_f32_vec().expect("grad");
+            assert!(
+                g.iter().any(|&v| v.abs() > 1e-4),
+                "STE gradient slot {grad_slot} must be non-zero"
+            );
+        }
+    }
 }

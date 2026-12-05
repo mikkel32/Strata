@@ -3,11 +3,12 @@ use std::fmt;
 
 use strata_syntax::Span;
 
-use crate::dtype::{Bf16, DType, PackedT158};
+use crate::dtype::{Bf16, DType};
 use crate::shape::{DimExpr, DimParam, DimVarId, Shape};
+use crate::subbyte::{PackedFp4, PackedT158, PackedU2, TernaryLayout};
 use crate::tier::MemoryTier;
 
-/// Full static type of a Strata tensor value: element type, symbolic shape, and memory tier.
+/// Full static type of a dense Strata tensor value: element type, symbolic shape, and memory tier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TensorType {
     pub dtype: DType,
@@ -74,10 +75,92 @@ impl fmt::Display for TensorType {
     }
 }
 
-/// Type of any SSA value in Strata: either a single tensor or a flat tuple of tensors.
+/// Zero-padding ragged routed tensor type for sparse Mixture-of-Experts execution:
+/// `Jagged<DType, [E, *], top_k: K, Tier>` (routing plan) or
+/// `Jagged<DType, [E, *, D], top_k: K, Tier>` (packed routed token features).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct JaggedType {
+    pub dtype: DType,
+    pub num_experts: DimExpr,
+    pub hidden_dim: Option<DimExpr>,
+    pub top_k: DimExpr,
+    pub num_tokens: Option<DimExpr>,
+    pub tier: MemoryTier,
+}
+
+impl JaggedType {
+    #[must_use]
+    pub fn with_hidden(&self, hidden: DimExpr) -> Self {
+        Self {
+            dtype: self.dtype,
+            num_experts: self.num_experts.clone(),
+            hidden_dim: Some(hidden),
+            top_k: self.top_k.clone(),
+            num_tokens: self.num_tokens.clone(),
+            tier: self.tier,
+        }
+    }
+
+    /// Structural match ignoring `num_tokens` inference metadata when comparing against user annotations.
+    #[must_use]
+    pub fn matches_annotation(&self, ann: &Self) -> bool {
+        self.dtype == ann.dtype
+            && self.num_experts == ann.num_experts
+            && self.hidden_dim == ann.hidden_dim
+            && self.top_k == ann.top_k
+            && self.tier == ann.tier
+    }
+
+    #[must_use]
+    pub fn substitute(&self, env: &BTreeMap<DimVarId, DimExpr>) -> Option<Self> {
+        let hidden_dim = match &self.hidden_dim {
+            Some(h) => Some(h.substitute(env)?),
+            None => None,
+        };
+        let num_tokens = match &self.num_tokens {
+            Some(t) => Some(t.substitute(env)?),
+            None => None,
+        };
+        Some(Self {
+            dtype: self.dtype,
+            num_experts: self.num_experts.substitute(env)?,
+            hidden_dim,
+            top_k: self.top_k.substitute(env)?,
+            num_tokens,
+            tier: self.tier,
+        })
+    }
+
+    #[must_use]
+    pub fn format_with(&self, params: &[DimParam]) -> String {
+        let shape_str = match &self.hidden_dim {
+            Some(h) => format!(
+                "[{}, *, {}]",
+                self.num_experts.format_with(params),
+                h.format_with(params)
+            ),
+            None => format!("[{}, *]", self.num_experts.format_with(params)),
+        };
+        format!(
+            "Jagged<{}, {shape_str}, top_k: {}, {}>",
+            self.dtype,
+            self.top_k.format_with(params),
+            self.tier
+        )
+    }
+}
+
+impl fmt::Display for JaggedType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.format_with(&[]))
+    }
+}
+
+/// Type of any SSA value in Strata: dense tensor, ragged routed `Jagged` tensor, or flat tuple.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ValueType {
     Tensor(TensorType),
+    Jagged(JaggedType),
     Tuple(Vec<TensorType>),
 }
 
@@ -86,15 +169,23 @@ impl ValueType {
     pub fn as_tensor(&self) -> Option<&TensorType> {
         match self {
             Self::Tensor(t) => Some(t),
-            Self::Tuple(_) => None,
+            Self::Jagged(_) | Self::Tuple(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_jagged(&self) -> Option<&JaggedType> {
+        match self {
+            Self::Jagged(j) => Some(j),
+            Self::Tensor(_) | Self::Tuple(_) => None,
         }
     }
 
     #[must_use]
     pub fn as_tuple(&self) -> Option<&[TensorType]> {
         match self {
-            Self::Tensor(_) => None,
             Self::Tuple(elems) => Some(elems),
+            Self::Tensor(_) | Self::Jagged(_) => None,
         }
     }
 
@@ -102,6 +193,7 @@ impl ValueType {
     pub fn substitute(&self, env: &BTreeMap<DimVarId, DimExpr>) -> Option<Self> {
         match self {
             Self::Tensor(t) => Some(Self::Tensor(t.substitute(env)?)),
+            Self::Jagged(j) => Some(Self::Jagged(j.substitute(env)?)),
             Self::Tuple(elems) => {
                 let mut out = Vec::with_capacity(elems.len());
                 for elem in elems {
@@ -116,6 +208,7 @@ impl ValueType {
     pub fn format_with(&self, params: &[DimParam]) -> String {
         match self {
             Self::Tensor(t) => t.format_with(params),
+            Self::Jagged(j) => j.format_with(params),
             Self::Tuple(elems) => {
                 let inner = elems
                     .iter()
@@ -198,7 +291,6 @@ impl fmt::Display for ReduceKind {
     }
 }
 
-/// Start offset for `slice`: either a constant index or an affine function of a bounded loop index.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SliceStart {
     Const(u64),
@@ -224,6 +316,8 @@ pub enum TypedConstData {
     F32(Vec<f32>),
     Bf16(Vec<Bf16>),
     T1_58(PackedT158),
+    U2(PackedU2),
+    Fp4(PackedFp4),
     I32(Vec<i32>),
 }
 
@@ -334,6 +428,31 @@ pub enum TypedExprKind {
     },
     PackT158 {
         input: Box<TypedExpr>,
+        layout: TernaryLayout,
+    },
+    UnpackSubByte {
+        input: Box<TypedExpr>,
+        target: DType,
+    },
+    PackSubByte {
+        input: Box<TypedExpr>,
+        target: DType,
+    },
+    RouteTopK {
+        logits: Box<TypedExpr>,
+        top_k: usize,
+    },
+    JaggedGather {
+        src: Box<TypedExpr>,
+        route: Box<TypedExpr>,
+    },
+    GroupedMatMul {
+        lhs: Box<TypedExpr>,
+        rhs: Box<TypedExpr>,
+    },
+    JaggedScatterAdd {
+        src: Box<TypedExpr>,
+        route: Box<TypedExpr>,
     },
     Call {
         callee_index: usize,

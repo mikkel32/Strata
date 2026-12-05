@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use strata_types::{
-    TypedBinaryOp, TypedConstData, TypedExpr, TypedExprKind, TypedFunction, TypedPattern,
-    TypedProgram, TypedStmt, TypedUnaryOp, ValueType,
+    TernaryLayout, TypedBinaryOp, TypedConstData, TypedExpr, TypedExprKind, TypedFunction,
+    TypedPattern, TypedProgram, TypedStmt, TypedUnaryOp, ValueType,
 };
 
 use crate::builder::{FunctionBuilder, IrBuildError, LoopBounds, ModuleBuilder};
@@ -96,6 +96,8 @@ fn lower_expr(
                 TypedConstData::F32(v) => ConstTensorData::F32(v.clone()),
                 TypedConstData::Bf16(v) => ConstTensorData::Bf16(v.clone()),
                 TypedConstData::T1_58(p) => ConstTensorData::T1_58(p.clone()),
+                TypedConstData::U2(p) => ConstTensorData::U2(p.clone()),
+                TypedConstData::Fp4(p) => ConstTensorData::Fp4(p.clone()),
                 TypedConstData::I32(v) => ConstTensorData::I32(v.clone()),
             };
             fb.emit(Op::ConstTensor { data: ir_data }, ty_id, expr.span)
@@ -294,9 +296,83 @@ fn lower_expr(
                 expr.span,
             )
         }
-        TypedExprKind::PackT158 { input } => {
+        TypedExprKind::PackT158 { input, layout } => {
             let inp = lower_expr(mod_builder, fb, env, input)?;
-            fb.emit(Op::PackT158 { input: inp }, ty_id, expr.span)
+            match layout {
+                TernaryLayout::Radix3x5 => fb.emit(Op::PackT158 { input: inp }, ty_id, expr.span),
+                TernaryLayout::TwoBitFast | TernaryLayout::BitcosSparse => fb.emit(
+                    Op::PackT158Layout {
+                        input: inp,
+                        layout: *layout,
+                    },
+                    ty_id,
+                    expr.span,
+                ),
+            }
+        }
+        TypedExprKind::UnpackSubByte { input, target } => {
+            let inp = lower_expr(mod_builder, fb, env, input)?;
+            fb.emit(
+                Op::UnpackSubByte {
+                    input: inp,
+                    target: *target,
+                },
+                ty_id,
+                expr.span,
+            )
+        }
+        TypedExprKind::PackSubByte { input, target } => {
+            let inp = lower_expr(mod_builder, fb, env, input)?;
+            fb.emit(
+                Op::PackSubByte {
+                    input: inp,
+                    target: *target,
+                },
+                ty_id,
+                expr.span,
+            )
+        }
+        TypedExprKind::RouteTopK { logits, top_k } => {
+            let l = lower_expr(mod_builder, fb, env, logits)?;
+            fb.emit(
+                Op::RouteTopK {
+                    logits: l,
+                    top_k: *top_k,
+                },
+                ty_id,
+                expr.span,
+            )
+        }
+        TypedExprKind::JaggedGather { src, route } => {
+            let s = lower_expr(mod_builder, fb, env, src)?;
+            let r = lower_expr(mod_builder, fb, env, route)?;
+            fb.emit(
+                Op::JaggedGather {
+                    src: s,
+                    route: r,
+                    weighted: false,
+                },
+                ty_id,
+                expr.span,
+            )
+        }
+        TypedExprKind::GroupedMatMul { lhs, rhs } => {
+            let l = lower_expr(mod_builder, fb, env, lhs)?;
+            let r = lower_expr(mod_builder, fb, env, rhs)?;
+            fb.emit(Op::GroupedMatMul { lhs: l, rhs: r }, ty_id, expr.span)
+        }
+        TypedExprKind::JaggedScatterAdd { src, route } => {
+            let s = lower_expr(mod_builder, fb, env, src)?;
+            let r = lower_expr(mod_builder, fb, env, route)?;
+            fb.emit(
+                Op::JaggedScatterAdd {
+                    src: s,
+                    route: r,
+                    weighted: true,
+                },
+                ty_id,
+                expr.span,
+            )
         }
         TypedExprKind::Call {
             callee_index,

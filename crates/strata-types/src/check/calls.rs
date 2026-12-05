@@ -74,16 +74,19 @@ impl<'a> FnChecker<'a> {
         let (input, ity) = self.require_tensor_expr(&args[0], "unpack")?;
 
         let mut ok = self.require_reg("unpack", &ity, input.span);
-        if ity.dtype != DType::T1_58 {
+        if !ity.dtype.is_sub_byte() {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0203",
-                    format!("`unpack` expects `t1.58` input, found `{}`", ity.dtype),
+                    format!(
+                        "`unpack` expects sub-byte input (`t1.58`, `u2`, or `fp4`), found `{}`",
+                        ity.dtype
+                    ),
                     input.span,
                 )
                 .with_label(
                     input.span,
-                    format!("dtype `{}` (expected `t1.58`)", ity.dtype),
+                    format!("dtype `{}` (expected `t1.58`, `u2`, or `fp4`)", ity.dtype),
                 )
                 .with_help("use `cast<T>(x)` for `f32 <-> bf16` conversions"),
             );
@@ -108,11 +111,19 @@ impl<'a> FnChecker<'a> {
             return None;
         }
         let out_ty = ity.with_dtype(target);
-        Some(TypedExpr {
-            kind: TypedExprKind::UnpackT158 {
+        let kind = match ity.dtype {
+            DType::T1_58 => TypedExprKind::UnpackT158 {
                 input: Box::new(input),
                 target,
             },
+            DType::U2 | DType::Fp4 => TypedExprKind::UnpackSubByte {
+                input: Box::new(input),
+                target,
+            },
+            DType::F32 | DType::Bf16 | DType::I32 => return None,
+        };
+        Some(TypedExpr {
+            kind,
             ty: ValueType::Tensor(out_ty),
             span: call_span,
         })
@@ -120,15 +131,17 @@ impl<'a> FnChecker<'a> {
 
     pub(crate) fn check_pack_t158(
         &mut self,
+        op_name: &str,
+        layout: crate::subbyte::TernaryLayout,
         generic_args: &[GenericArg],
         args: &[Expr],
         call_span: Span,
     ) -> Option<TypedExpr> {
-        self.reject_generic_args("pack_t158", generic_args);
-        self.check_arity("pack_t158", 1, args, call_span)?;
-        let (input, ity) = self.require_tensor_expr(&args[0], "pack_t158")?;
-        let mut ok = self.require_reg("pack_t158", &ity, input.span);
-        ok &= self.require_compute_dtype("pack_t158", &ity, input.span);
+        self.reject_generic_args(op_name, generic_args);
+        self.check_arity(op_name, 1, args, call_span)?;
+        let (input, ity) = self.require_tensor_expr(&args[0], op_name)?;
+        let mut ok = self.require_reg(op_name, &ity, input.span);
+        ok &= self.require_compute_dtype(op_name, &ity, input.span);
         if !ok {
             return None;
         }
@@ -136,6 +149,7 @@ impl<'a> FnChecker<'a> {
         Some(TypedExpr {
             kind: TypedExprKind::PackT158 {
                 input: Box::new(input),
+                layout,
             },
             ty: ValueType::Tensor(out_ty),
             span: call_span,

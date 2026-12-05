@@ -1,4 +1,4 @@
-use strata_types::{Bf16, DType, MemoryTier, PackedT158, ReduceKind};
+use strata_types::{Bf16, DType, MemoryTier, PackedFp4, PackedT158, PackedU2, ReduceKind};
 
 use crate::error::CpuExecError;
 use crate::value::{TensorData, TensorValue};
@@ -51,7 +51,26 @@ fn remap_elements(
             for i in 0..out_len {
                 out.push(trits[map_src_idx(i)]);
             }
-            Ok(TensorData::T1_58(PackedT158::pack(&out)?))
+            Ok(TensorData::T1_58(PackedT158::pack_with_layout(
+                &out,
+                p.layout(),
+            )?))
+        }
+        TensorData::U2(p) => {
+            let vals = p.unpack();
+            let mut out = Vec::with_capacity(out_len);
+            for i in 0..out_len {
+                out.push(vals[map_src_idx(i)]);
+            }
+            Ok(TensorData::U2(PackedU2::pack(&out)?))
+        }
+        TensorData::Fp4(p) => {
+            let vals = p.unpack_f32();
+            let mut out = Vec::with_capacity(out_len);
+            for i in 0..out_len {
+                out.push(vals[map_src_idx(i)]);
+            }
+            Ok(TensorData::Fp4(PackedFp4::quantize_f32(&out)?))
         }
         TensorData::I32(v) => {
             let mut out = Vec::with_capacity(out_len);
@@ -85,7 +104,7 @@ pub fn eval_reduce(
     let vals_f32: Vec<f32> = match &input.data {
         TensorData::F32(v) => v.clone(),
         TensorData::Bf16(v) => v.iter().map(|b| b.to_f32()).collect(),
-        TensorData::T1_58(_) | TensorData::I32(_) => {
+        TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_) => {
             return Err(CpuExecError::Internal(
                 "reduce requires floating-point tensor".to_owned(),
             ));
@@ -129,7 +148,7 @@ pub fn eval_reduce(
     let data = match input.dtype() {
         DType::F32 => TensorData::F32(acc_out),
         DType::Bf16 => TensorData::Bf16(acc_out.into_iter().map(Bf16::from_f32).collect()),
-        DType::T1_58 | DType::I32 => {
+        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
             return Err(CpuExecError::Internal(
                 "reduce requires floating-point tensor".to_owned(),
             ));
@@ -313,7 +332,37 @@ pub fn eval_concat(
                     out.push(b[flatten(&coords, &rhs_strides)]);
                 }
             }
-            TensorData::T1_58(PackedT158::pack(&out)?)
+            TensorData::T1_58(PackedT158::pack_with_layout(&out, pa.layout())?)
+        }
+        (TensorData::U2(pa), TensorData::U2(pb)) => {
+            let a = pa.unpack();
+            let b = pb.unpack();
+            let mut out = Vec::with_capacity(out_len);
+            for out_idx in 0..out_len {
+                let mut coords = unflatten(out_idx, &out_shape, &out_strides);
+                if coords[axis] < split {
+                    out.push(a[flatten(&coords, &lhs_strides)]);
+                } else {
+                    coords[axis] -= split;
+                    out.push(b[flatten(&coords, &rhs_strides)]);
+                }
+            }
+            TensorData::U2(PackedU2::pack(&out)?)
+        }
+        (TensorData::Fp4(pa), TensorData::Fp4(pb)) => {
+            let a = pa.unpack_f32();
+            let b = pb.unpack_f32();
+            let mut out = Vec::with_capacity(out_len);
+            for out_idx in 0..out_len {
+                let mut coords = unflatten(out_idx, &out_shape, &out_strides);
+                if coords[axis] < split {
+                    out.push(a[flatten(&coords, &lhs_strides)]);
+                } else {
+                    coords[axis] -= split;
+                    out.push(b[flatten(&coords, &rhs_strides)]);
+                }
+            }
+            TensorData::Fp4(PackedFp4::quantize_f32(&out)?)
         }
         (TensorData::I32(a), TensorData::I32(b)) => {
             let mut out = Vec::with_capacity(out_len);
@@ -328,10 +377,54 @@ pub fn eval_concat(
             }
             TensorData::I32(out)
         }
-        (TensorData::F32(_), TensorData::Bf16(_) | TensorData::T1_58(_) | TensorData::I32(_))
-        | (TensorData::Bf16(_), TensorData::F32(_) | TensorData::T1_58(_) | TensorData::I32(_))
-        | (TensorData::T1_58(_), TensorData::F32(_) | TensorData::Bf16(_) | TensorData::I32(_))
-        | (TensorData::I32(_), TensorData::F32(_) | TensorData::Bf16(_) | TensorData::T1_58(_)) => {
+        (
+            TensorData::F32(_),
+            TensorData::Bf16(_)
+            | TensorData::T1_58(_)
+            | TensorData::U2(_)
+            | TensorData::Fp4(_)
+            | TensorData::I32(_),
+        )
+        | (
+            TensorData::Bf16(_),
+            TensorData::F32(_)
+            | TensorData::T1_58(_)
+            | TensorData::U2(_)
+            | TensorData::Fp4(_)
+            | TensorData::I32(_),
+        )
+        | (
+            TensorData::T1_58(_),
+            TensorData::F32(_)
+            | TensorData::Bf16(_)
+            | TensorData::U2(_)
+            | TensorData::Fp4(_)
+            | TensorData::I32(_),
+        )
+        | (
+            TensorData::U2(_),
+            TensorData::F32(_)
+            | TensorData::Bf16(_)
+            | TensorData::T1_58(_)
+            | TensorData::Fp4(_)
+            | TensorData::I32(_),
+        )
+        | (
+            TensorData::Fp4(_),
+            TensorData::F32(_)
+            | TensorData::Bf16(_)
+            | TensorData::T1_58(_)
+            | TensorData::U2(_)
+            | TensorData::I32(_),
+        )
+        | (
+            TensorData::I32(_),
+            TensorData::F32(_)
+            | TensorData::Bf16(_)
+            | TensorData::T1_58(_)
+            | TensorData::U2(_)
+            | TensorData::Fp4(_),
+        ) => {
             return Err(CpuExecError::DTypeMismatch {
                 expected: lhs.dtype(),
                 found: rhs.dtype(),
@@ -444,10 +537,18 @@ pub fn eval_scatter_add(
             TensorData::Bf16(acc.into_iter().map(Bf16::from_f32).collect())
         }
         (
-            TensorData::T1_58(_) | TensorData::I32(_),
-            TensorData::F32(_) | TensorData::Bf16(_) | TensorData::T1_58(_) | TensorData::I32(_),
+            TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_),
+            TensorData::F32(_)
+            | TensorData::Bf16(_)
+            | TensorData::T1_58(_)
+            | TensorData::U2(_)
+            | TensorData::Fp4(_)
+            | TensorData::I32(_),
         )
-        | (TensorData::F32(_) | TensorData::Bf16(_), TensorData::T1_58(_) | TensorData::I32(_))
+        | (
+            TensorData::F32(_) | TensorData::Bf16(_),
+            TensorData::T1_58(_) | TensorData::U2(_) | TensorData::Fp4(_) | TensorData::I32(_),
+        )
         | (TensorData::F32(_), TensorData::Bf16(_))
         | (TensorData::Bf16(_), TensorData::F32(_)) => {
             return Err(CpuExecError::DTypeMismatch {

@@ -40,8 +40,21 @@ impl F64Tensor {
 }
 
 #[derive(Debug, Clone)]
+struct F64Jagged {
+    num_tokens: usize,
+    num_experts: usize,
+    hidden_dim: Option<usize>,
+    offsets: Vec<u32>,
+    token_indices: Vec<u32>,
+    expert_indices: Vec<u32>,
+    gates: Vec<f64>,
+    data: Option<Vec<f64>>,
+}
+
+#[derive(Debug, Clone)]
 enum F64Val {
     Tensor(F64Tensor),
+    Jagged(F64Jagged),
     Tuple(Vec<F64Tensor>),
 }
 
@@ -80,6 +93,10 @@ pub fn run_function_f64(
             TensorData::T1_58(p) => {
                 F64Data::Float(p.unpack()?.into_iter().map(f64::from).collect())
             }
+            TensorData::U2(p) => F64Data::Float(p.unpack().into_iter().map(f64::from).collect()),
+            TensorData::Fp4(p) => {
+                F64Data::Float(p.unpack_f32().into_iter().map(f64::from).collect())
+            }
             TensorData::I32(v) => F64Data::I32(v.clone()),
         };
         f64_args.push(F64Tensor {
@@ -90,7 +107,7 @@ pub fn run_function_f64(
     let res = eval_fn_f64(module, func_id, &dim_env, &f64_args, 0)?;
     match res {
         F64Val::Tensor(t) => Ok(t.as_floats()?.to_vec()),
-        F64Val::Tuple(_) => Err(CpuExecError::Internal(
+        F64Val::Jagged(_) | F64Val::Tuple(_) => Err(CpuExecError::Internal(
             "run_function_f64 expects single-tensor return".to_owned(),
         )),
     }
@@ -128,7 +145,7 @@ pub fn run_function_f64_inputs(
     let res = eval_fn_f64(module, func_id, &dim_env, &f64_args, 0)?;
     match res {
         F64Val::Tensor(t) => Ok(t.as_floats()?.to_vec()),
-        F64Val::Tuple(_) => Err(CpuExecError::Internal(
+        F64Val::Jagged(_) | F64Val::Tuple(_) => Err(CpuExecError::Internal(
             "run_function_f64_inputs expects single-tensor return".to_owned(),
         )),
     }
@@ -187,6 +204,12 @@ fn eval_list_f64(
             _ => Err(CpuExecError::Internal(format!("missing f64 tensor {vid}"))),
         }
     };
+    let get_j = |vid: ValueId, e: &HashMap<ValueId, F64Val>| -> Result<F64Jagged, CpuExecError> {
+        match e.get(&vid) {
+            Some(F64Val::Jagged(j)) => Ok(j.clone()),
+            _ => Err(CpuExecError::Internal(format!("missing f64 jagged {vid}"))),
+        }
+    };
 
     for &iid in insts {
         let inst = func
@@ -212,6 +235,12 @@ fn eval_list_f64(
                     ConstTensorData::T1_58(p) => {
                         F64Data::Float(p.unpack()?.into_iter().map(f64::from).collect())
                     }
+                    ConstTensorData::U2(p) => {
+                        F64Data::Float(p.unpack().into_iter().map(f64::from).collect())
+                    }
+                    ConstTensorData::Fp4(p) => {
+                        F64Data::Float(p.unpack_f32().into_iter().map(f64::from).collect())
+                    }
                     ConstTensorData::I32(v) => F64Data::I32(v.clone()),
                 };
                 F64Val::Tensor(F64Tensor { shape, data: d })
@@ -226,14 +255,17 @@ fn eval_list_f64(
                     strata_types::DType::I32 => F64Data::I32(vec![*scalar as i32; n]),
                     strata_types::DType::F32
                     | strata_types::DType::Bf16
-                    | strata_types::DType::T1_58 => F64Data::Float(vec![*scalar; n]),
+                    | strata_types::DType::T1_58
+                    | strata_types::DType::U2
+                    | strata_types::DType::Fp4 => F64Data::Float(vec![*scalar; n]),
                 };
                 F64Val::Tensor(F64Tensor { shape, data: d })
             }
             Op::MoveTier { src, .. }
             | Op::Cast { input: src, .. }
-            | Op::UnpackT158 { input: src, .. } => F64Val::Tensor(get_t(*src, env)?),
-            Op::PackT158 { input } => {
+            | Op::UnpackT158 { input: src, .. }
+            | Op::UnpackSubByte { input: src, .. } => F64Val::Tensor(get_t(*src, env)?),
+            Op::PackT158 { input } | Op::PackT158Layout { input, .. } => {
                 let t = get_t(*input, env)?;
                 let q = t
                     .as_floats()?
@@ -251,6 +283,245 @@ fn eval_list_f64(
                 F64Val::Tensor(F64Tensor {
                     shape: t.shape,
                     data: F64Data::Float(q),
+                })
+            }
+            Op::PackSubByte { input, target } => {
+                let t = get_t(*input, env)?;
+                let q = match target {
+                    strata_types::DType::U2 => t
+                        .as_floats()?
+                        .iter()
+                        .map(|&v| v.round().clamp(0.0, 3.0))
+                        .collect(),
+                    strata_types::DType::Fp4 => {
+                        let f32s: Vec<f32> = t.as_floats()?.iter().map(|&v| v as f32).collect();
+                        strata_types::PackedFp4::quantize_f32(&f32s)?
+                            .unpack_f32()
+                            .into_iter()
+                            .map(f64::from)
+                            .collect()
+                    }
+                    strata_types::DType::T1_58
+                    | strata_types::DType::F32
+                    | strata_types::DType::Bf16
+                    | strata_types::DType::I32 => t.as_floats()?.to_vec(),
+                };
+                F64Val::Tensor(F64Tensor {
+                    shape: t.shape,
+                    data: F64Data::Float(q),
+                })
+            }
+            Op::RouteTopK { logits, top_k } => {
+                let l = get_t(*logits, env)?;
+                let t_count = l.shape[0];
+                let e_count = l.shape[1];
+                let lv = l.as_floats()?;
+                let mut buckets: Vec<Vec<(u32, f64)>> = vec![Vec::new(); e_count];
+                for t in 0..t_count {
+                    let row = &lv[t * e_count..(t + 1) * e_count];
+                    let mut pairs: Vec<(usize, f64)> = row.iter().copied().enumerate().collect();
+                    pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    let top = &pairs[..*top_k];
+                    let max_v = top
+                        .iter()
+                        .map(|&(_, v)| v)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let exps: Vec<f64> = top.iter().map(|&(_, v)| (v - max_v).exp()).collect();
+                    let denom: f64 = exps.iter().sum();
+                    for (&(e, _), &ev) in top.iter().zip(&exps) {
+                        buckets[e].push((t as u32, ev / denom));
+                    }
+                }
+                let mut offsets = Vec::with_capacity(e_count + 1);
+                let mut token_indices = Vec::with_capacity(t_count * top_k);
+                let mut expert_indices = Vec::with_capacity(t_count * top_k);
+                let mut gates = Vec::with_capacity(t_count * top_k);
+                let mut cur = 0_u32;
+                offsets.push(0);
+                for (e, b) in buckets.into_iter().enumerate() {
+                    for (tok, g) in b {
+                        token_indices.push(tok);
+                        expert_indices.push(e as u32);
+                        gates.push(g);
+                        cur += 1;
+                    }
+                    offsets.push(cur);
+                }
+                F64Val::Jagged(F64Jagged {
+                    num_tokens: t_count,
+                    num_experts: e_count,
+                    hidden_dim: None,
+                    offsets,
+                    token_indices,
+                    expert_indices,
+                    gates,
+                    data: None,
+                })
+            }
+            Op::JaggedGather {
+                src,
+                route,
+                weighted,
+            } => {
+                let s = get_t(*src, env)?;
+                let r = get_j(*route, env)?;
+                let d = s.shape[1];
+                let sv = s.as_floats()?;
+                let mut packed = vec![0.0_f64; r.token_indices.len() * d];
+                for (slot, (&tok, &g)) in r.token_indices.iter().zip(&r.gates).enumerate() {
+                    let t = tok as usize;
+                    let w = if *weighted { g } else { 1.0 };
+                    for c in 0..d {
+                        packed[slot * d + c] = sv[t * d + c] * w;
+                    }
+                }
+                F64Val::Jagged(F64Jagged {
+                    hidden_dim: Some(d),
+                    data: Some(packed),
+                    ..r
+                })
+            }
+            Op::GroupedMatMul { lhs, rhs } => {
+                let l = get_j(*lhs, env)?;
+                let r = get_t(*rhs, env)?;
+                let d_in = l
+                    .hidden_dim
+                    .ok_or_else(|| CpuExecError::Internal("missing d_in".to_owned()))?;
+                let d_out = r.shape[2];
+                let lv = l
+                    .data
+                    .as_ref()
+                    .ok_or_else(|| CpuExecError::Internal("missing lhs data".to_owned()))?;
+                let rv = r.as_floats()?;
+                let mut out = vec![0.0_f64; l.token_indices.len() * d_out];
+                for e in 0..l.num_experts {
+                    let st = l.offsets[e] as usize;
+                    let en = l.offsets[e + 1] as usize;
+                    for slot in st..en {
+                        for j in 0..d_out {
+                            let mut acc = 0.0_f64;
+                            for p in 0..d_in {
+                                acc += lv[slot * d_in + p] * rv[e * d_in * d_out + p * d_out + j];
+                            }
+                            out[slot * d_out + j] = acc;
+                        }
+                    }
+                }
+                F64Val::Jagged(F64Jagged {
+                    hidden_dim: Some(d_out),
+                    data: Some(out),
+                    ..l
+                })
+            }
+            Op::GroupedMatMulGradW { lhs, grad_out } => {
+                let l = get_j(*lhs, env)?;
+                let g = get_j(*grad_out, env)?;
+                let d_in = l
+                    .hidden_dim
+                    .ok_or_else(|| CpuExecError::Internal("missing d_in".to_owned()))?;
+                let d_out = g
+                    .hidden_dim
+                    .ok_or_else(|| CpuExecError::Internal("missing d_out".to_owned()))?;
+                let lv = l
+                    .data
+                    .as_ref()
+                    .ok_or_else(|| CpuExecError::Internal("missing lv".to_owned()))?;
+                let gv = g
+                    .data
+                    .as_ref()
+                    .ok_or_else(|| CpuExecError::Internal("missing gv".to_owned()))?;
+                let mut dw = vec![0.0_f64; l.num_experts * d_in * d_out];
+                for e in 0..l.num_experts {
+                    let st = l.offsets[e] as usize;
+                    let en = l.offsets[e + 1] as usize;
+                    for slot in st..en {
+                        for p in 0..d_in {
+                            for j in 0..d_out {
+                                dw[e * d_in * d_out + p * d_out + j] +=
+                                    lv[slot * d_in + p] * gv[slot * d_out + j];
+                            }
+                        }
+                    }
+                }
+                F64Val::Tensor(F64Tensor {
+                    shape: vec![l.num_experts, d_in, d_out],
+                    data: F64Data::Float(dw),
+                })
+            }
+            Op::JaggedScatterAdd {
+                src,
+                route,
+                weighted,
+            } => {
+                let s = get_j(*src, env)?;
+                let r = get_j(*route, env)?;
+                let d = s
+                    .hidden_dim
+                    .ok_or_else(|| CpuExecError::Internal("missing d".to_owned()))?;
+                let sv = s
+                    .data
+                    .as_ref()
+                    .ok_or_else(|| CpuExecError::Internal("missing sv".to_owned()))?;
+                let mut out = vec![0.0_f64; r.num_tokens * d];
+                for (slot, (&tok, &g)) in r.token_indices.iter().zip(&r.gates).enumerate() {
+                    let t = tok as usize;
+                    let w = if *weighted { g } else { 1.0 };
+                    for c in 0..d {
+                        out[t * d + c] += w * sv[slot * d + c];
+                    }
+                }
+                F64Val::Tensor(F64Tensor {
+                    shape: vec![r.num_tokens, d],
+                    data: F64Data::Float(out),
+                })
+            }
+            Op::RouteTopKGrad {
+                routed_out,
+                grad_y,
+                route,
+            } => {
+                let ro = get_j(*routed_out, env)?;
+                let gy = get_t(*grad_y, env)?;
+                let r = get_j(*route, env)?;
+                let d = ro
+                    .hidden_dim
+                    .ok_or_else(|| CpuExecError::Internal("missing d".to_owned()))?;
+                let rv = ro
+                    .data
+                    .as_ref()
+                    .ok_or_else(|| CpuExecError::Internal("missing rv".to_owned()))?;
+                let gyv = gy.as_floats()?;
+                let mut dg = vec![0.0_f64; r.token_indices.len()];
+                let mut wsum = vec![0.0_f64; r.num_tokens];
+                for slot in 0..r.token_indices.len() {
+                    let t = r.token_indices[slot] as usize;
+                    let mut dot = 0.0_f64;
+                    for c in 0..d {
+                        dot += gyv[t * d + c] * rv[slot * d + c];
+                    }
+                    dg[slot] = dot;
+                    wsum[t] += r.gates[slot] * dot;
+                }
+                let mut dl = vec![0.0_f64; r.num_tokens * r.num_experts];
+                for (slot, &dg_val) in dg.iter().enumerate() {
+                    let t = r.token_indices[slot] as usize;
+                    let e = r.expert_indices[slot] as usize;
+                    dl[t * r.num_experts + e] += r.gates[slot] * (dg_val - wsum[t]);
+                }
+                F64Val::Tensor(F64Tensor {
+                    shape: vec![r.num_tokens, r.num_experts],
+                    data: F64Data::Float(dl),
+                })
+            }
+            Op::JaggedFill { like, scalar } => {
+                let l = get_j(*like, env)?;
+                let d = l
+                    .hidden_dim
+                    .ok_or_else(|| CpuExecError::Internal("missing d".to_owned()))?;
+                let n = l.token_indices.len() * d;
+                F64Val::Jagged(F64Jagged {
+                    data: Some(vec![*scalar; n]),
+                    ..l
                 })
             }
             Op::MatMul { lhs, rhs } => {
@@ -285,64 +556,103 @@ fn eval_list_f64(
                 })
             }
             Op::Binary { kind, lhs, rhs } => {
-                let a = get_t(*lhs, env)?;
-                let b = get_t(*rhs, env)?;
-                let out = a
-                    .as_floats()?
-                    .iter()
-                    .zip(b.as_floats()?)
-                    .map(|(&x, &y)| match kind {
-                        BinaryOp::Add => x + y,
-                        BinaryOp::Sub => x - y,
-                        BinaryOp::Mul => x * y,
-                        BinaryOp::Div => x / y,
-                        BinaryOp::EqMask => {
-                            if (x - y).abs() == 0.0 {
-                                1.0
-                            } else {
-                                0.0
-                            }
+                let apply = |x: f64, y: f64| match kind {
+                    BinaryOp::Add => x + y,
+                    BinaryOp::Sub => x - y,
+                    BinaryOp::Mul => x * y,
+                    BinaryOp::Div => x / y,
+                    BinaryOp::EqMask => {
+                        if (x - y).abs() == 0.0 {
+                            1.0
+                        } else {
+                            0.0
                         }
-                    })
-                    .collect();
-                F64Val::Tensor(F64Tensor {
-                    shape: a.shape,
-                    data: F64Data::Float(out),
-                })
+                    }
+                };
+                match (env.get(lhs).cloned(), env.get(rhs).cloned()) {
+                    (Some(F64Val::Tensor(a)), Some(F64Val::Tensor(b))) => {
+                        let out = a
+                            .as_floats()?
+                            .iter()
+                            .zip(b.as_floats()?)
+                            .map(|(&x, &y)| apply(x, y))
+                            .collect();
+                        F64Val::Tensor(F64Tensor {
+                            shape: a.shape,
+                            data: F64Data::Float(out),
+                        })
+                    }
+                    (Some(F64Val::Jagged(a)), Some(F64Val::Jagged(b))) => {
+                        let av = a
+                            .data
+                            .as_ref()
+                            .ok_or_else(|| CpuExecError::Internal("missing a".to_owned()))?;
+                        let bv = b
+                            .data
+                            .as_ref()
+                            .ok_or_else(|| CpuExecError::Internal("missing b".to_owned()))?;
+                        let out = av.iter().zip(bv).map(|(&x, &y)| apply(x, y)).collect();
+                        F64Val::Jagged(F64Jagged {
+                            data: Some(out),
+                            ..a
+                        })
+                    }
+                    _ => {
+                        return Err(CpuExecError::Internal(
+                            "mismatched f64 binary operands".to_owned(),
+                        ));
+                    }
+                }
             }
             Op::Unary { kind, input } => {
-                let a = get_t(*input, env)?;
-                let out = a
-                    .as_floats()?
-                    .iter()
-                    .map(|&x| match kind {
-                        UnaryOp::Neg => -x,
-                        UnaryOp::Exp => x.exp(),
-                        UnaryOp::Log => x.ln(),
-                        UnaryOp::Rsqrt => 1.0 / x.sqrt(),
-                        UnaryOp::Sin => x.sin(),
-                        UnaryOp::Cos => x.cos(),
-                        UnaryOp::Tanh => x.tanh(),
-                        UnaryOp::Relu => x.max(0.0),
-                        UnaryOp::Silu => x / (1.0 + (-x).exp()),
-                        UnaryOp::Gelu => {
-                            let c: f64 = 0.797_884_560_802_865_4;
-                            let k: f64 = 0.044_715;
-                            0.5 * x * (1.0 + (c * (x + k * x * x * x)).tanh())
+                let apply = |x: f64| match kind {
+                    UnaryOp::Neg => -x,
+                    UnaryOp::Exp => x.exp(),
+                    UnaryOp::Log => x.ln(),
+                    UnaryOp::Rsqrt => 1.0 / x.sqrt(),
+                    UnaryOp::Sin => x.sin(),
+                    UnaryOp::Cos => x.cos(),
+                    UnaryOp::Tanh => x.tanh(),
+                    UnaryOp::Relu => x.max(0.0),
+                    UnaryOp::Silu => x / (1.0 + (-x).exp()),
+                    UnaryOp::Gelu => {
+                        let c: f64 = 0.797_884_560_802_865_4;
+                        let k: f64 = 0.044_715;
+                        0.5 * x * (1.0 + (c * (x + k * x * x * x)).tanh())
+                    }
+                    UnaryOp::GtZero => {
+                        if x > 0.0 {
+                            1.0
+                        } else {
+                            0.0
                         }
-                        UnaryOp::GtZero => {
-                            if x > 0.0 {
-                                1.0
-                            } else {
-                                0.0
-                            }
-                        }
-                    })
-                    .collect();
-                F64Val::Tensor(F64Tensor {
-                    shape: a.shape,
-                    data: F64Data::Float(out),
-                })
+                    }
+                };
+                match env.get(input).cloned() {
+                    Some(F64Val::Tensor(a)) => {
+                        let out = a.as_floats()?.iter().map(|&x| apply(x)).collect();
+                        F64Val::Tensor(F64Tensor {
+                            shape: a.shape,
+                            data: F64Data::Float(out),
+                        })
+                    }
+                    Some(F64Val::Jagged(a)) => {
+                        let av = a
+                            .data
+                            .as_ref()
+                            .ok_or_else(|| CpuExecError::Internal("missing a".to_owned()))?;
+                        let out = av.iter().map(|&x| apply(x)).collect();
+                        F64Val::Jagged(F64Jagged {
+                            data: Some(out),
+                            ..a
+                        })
+                    }
+                    _ => {
+                        return Err(CpuExecError::Internal(
+                            "invalid f64 unary operand".to_owned(),
+                        ));
+                    }
+                }
             }
             Op::Reduce { kind, input, axis } => {
                 let a = get_t(*input, env)?;

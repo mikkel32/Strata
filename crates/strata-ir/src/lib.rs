@@ -16,10 +16,11 @@ pub use ir::{
 pub use lower::lower_program;
 pub use printer::print_module;
 pub use tile::{
-    EpilogueOp, RegTile, SramRingBuffer, TileBufId, TileKernel, TileModule, TileOp, TileParam,
-    TileRegId, TileSchedule, print_tile_module,
+    EpilogueOp, JaggedDispatchPlan, JaggedWorkTile, RegTile, SramRingBuffer, TileBufId, TileKernel,
+    TileModule, TileOp, TileParam, TileRegId, TileSchedule, print_tile_module,
+    schedule_jagged_work_tiles,
 };
-pub use tile_verify::{TileVerifyError, verify_tile_module};
+pub use tile_verify::{TileVerifyError, verify_jagged_dispatch_plan, verify_tile_module};
 pub use verify::{VerifyError, verify};
 
 #[cfg(test)]
@@ -222,5 +223,29 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("element count 3 does not match shape `[2, 2]` (4)"));
         assert!(msg.contains("function expects `Tensor<f32, [2, 2], HBM>`"));
+    }
+
+    #[test]
+    fn warp_balanced_jagged_dispatch_plan_skips_empty_experts_and_balances_warps() {
+        let counts = [128_u32, 0, 5, 37, 0, 19];
+        let plan = crate::schedule_jagged_work_tiles(&counts, 64, 16, 32, 4);
+        assert!(
+            crate::verify_jagged_dispatch_plan(&plan, &counts, 64).is_ok(),
+            "jagged dispatch plan must pass verifier"
+        );
+        assert_eq!(plan.active_experts, 4);
+        assert!(
+            plan.tiles
+                .iter()
+                .all(|t| t.expert_id != 1 && t.expert_id != 4),
+            "empty experts must generate zero tiles"
+        );
+        // LPT bin-packing guarantees imbalance <= max single tile size (16).
+        assert!(
+            plan.max_warp_load - plan.min_warp_load <= 16,
+            "warp load imbalance too large: max={} min={}",
+            plan.max_warp_load,
+            plan.min_warp_load
+        );
     }
 }

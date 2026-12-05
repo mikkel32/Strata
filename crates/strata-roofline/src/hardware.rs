@@ -107,7 +107,8 @@ impl HardwareProfile {
     pub const fn peak_tflops_for_dtype(self, dtype: DType) -> f64 {
         match dtype {
             DType::F32 | DType::I32 => self.fp32_tflops,
-            DType::Bf16 | DType::T1_58 => self.bf16_tc_tflops,
+            DType::Bf16 | DType::T1_58 | DType::U2 => self.bf16_tc_tflops,
+            DType::Fp4 => self.fp8_int8_tc_tops,
         }
     }
 

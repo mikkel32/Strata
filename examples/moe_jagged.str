@@ -1,0 +1,61 @@
+// Strata Milestone 3 Example — Zero-Padding Jagged Sparse Ternary MoE Layer
+// Demonstrates:
+//   1. Type-safe `Jagged<f32, [4, *], top_k: 2, REG>` CSR routing with zero dense padding
+//   2. Multi-layout `t1.58` sparse ternary weights (`pack_t158_sparse`) + `fp4`/`u2` support
+//   3. End-to-end differentiable `route_topk -> jagged_gather -> grouped_matmul -> jagged_scatter_add`
+
+fn sparse_ternary_moe(
+    x_hbm: Tensor<f32, [4, 4], HBM>,
+    logits_hbm: Tensor<f32, [4, 4], HBM>,
+    w_gate_master_hbm: Tensor<f32, [4, 4, 4], HBM>,
+    w_down_hbm: Tensor<f32, [4, 4, 4], HBM>,
+) -> Tensor<f32, [4, 4], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let logits = load_reg(load_sram(logits_hbm));
+
+    // Pack sparse ternary expert weights with BitcosSparse layout (sub-1.58 bpw at >37.5% zeros)
+    let w_gate_q = store_hbm(store_sram(pack_t158_sparse(load_reg(load_sram(w_gate_master_hbm)))));
+    let w_gate = unpack<f32>(load_reg(load_sram(w_gate_q)));
+    let w_down = load_reg(load_sram(w_down_hbm));
+
+    let route: Jagged<f32, [4, *], top_k: 2, REG> = route_topk(logits, 2);
+    let routed: Jagged<f32, [4, *, 4], top_k: 2, REG> = jagged_gather(x, route);
+    let hidden = silu(grouped_matmul(routed, w_gate));
+    let expert_out = grouped_matmul(hidden, w_down);
+    let combined = jagged_scatter_add(expert_out, route);
+    return store_hbm(store_sram(combined));
+}
+
+fn moe_loss(
+    x_hbm: Tensor<f32, [4, 4], HBM>,
+    logits_hbm: Tensor<f32, [4, 4], HBM>,
+    w_gate_master_hbm: Tensor<f32, [4, 4, 4], HBM>,
+    w_down_hbm: Tensor<f32, [4, 4, 4], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    let y = load_reg(load_sram(sparse_ternary_moe(x_hbm, logits_hbm, w_gate_master_hbm, w_down_hbm)));
+    let loss = reduce_mean(reduce_mean(mul(y, y), 0), 1);
+    return store_hbm(store_sram(loss));
+}
+
+fn main() -> Tensor<f32, [4, 4], HBM> {
+    let x = tensor<f32, [4, 4], HBM>([
+        0.5, -0.25, 1.0, 0.25,
+        -0.5, 0.75, 0.25, -1.0,
+        0.25, 0.5, -0.75, 0.5,
+        1.0, -0.5, 0.25, 0.75
+    ]);
+    let logits = tensor<f32, [4, 4], HBM>([
+        1.2, 0.4, -0.5, -3.0,
+        -0.2, 1.5, 0.8, -3.0,
+        0.9, -0.1, 0.6, -3.0,
+        -0.4, 0.7, 1.3, -3.0
+    ]);
+    let w_gate = tensor<f32, [4, 4, 4], HBM>([
+        1.0, 0.0, -1.0, 0.0,  0.0, 1.0, 0.0, 0.0,  -1.0, 0.0, 0.0, 1.0,  0.0, 0.0, 1.0, 0.0,
+        0.0, 1.0, 0.0, -1.0,  1.0, 0.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  -1.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, 0.0,   0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,  0.0, 1.0, 0.0, -1.0,
+        0.0, 0.0, 0.0, 0.0,   0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0
+    ]);
+    let w_down = fill<f32, [4, 4, 4], HBM>(0.25);
+    return sparse_ternary_moe(x, logits, w_gate, w_down);
+}

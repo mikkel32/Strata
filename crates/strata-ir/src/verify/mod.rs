@@ -78,6 +78,20 @@ pub fn verify(module: &Module) -> Result<(), Vec<VerifyError>> {
 fn verify_value_type(ty_id: TypeId, ty: &ValueType, errors: &mut Vec<VerifyError>) {
     match ty {
         ValueType::Tensor(t) => verify_tensor_type(ty_id, t, errors),
+        ValueType::Jagged(j) => {
+            if j.num_experts.as_const() == Some(0) || j.top_k.as_const() == Some(0) {
+                errors.push(VerifyError::module_err(format!(
+                    "{ty_id} ({j}) must have positive num_experts and top_k"
+                )));
+            }
+            if let Some(h) = &j.hidden_dim
+                && h.as_const() == Some(0)
+            {
+                errors.push(VerifyError::module_err(format!(
+                    "{ty_id} ({j}) cannot have zero hidden_dim"
+                )));
+            }
+        }
         ValueType::Tuple(elems) => {
             if elems.len() < 2 {
                 errors.push(VerifyError::module_err(format!(
@@ -146,12 +160,12 @@ fn verify_function(module: &Module, func: &Function, errors: &mut Vec<VerifyErro
     for (idx, param) in func.params.iter().enumerate() {
         match module.types.get(param.ty) {
             Some(ValueType::Tensor(_)) => {}
-            Some(ValueType::Tuple(_)) => {
+            Some(ValueType::Jagged(_) | ValueType::Tuple(_)) => {
                 errors.push(VerifyError::fn_err(
                     func,
                     Some(param.span),
                     format!(
-                        "param `{}` must be a single Tensor, not a tuple",
+                        "param `{}` must be a single Tensor, not a jagged/tuple value",
                         param.name
                     ),
                 ));
@@ -246,7 +260,7 @@ fn verify_function(module: &Module, func: &Function, errors: &mut Vec<VerifyErro
                     ));
                 } else if let (Some(actual_ty), Some(expected_ty)) =
                     (value_type(module, func, ret_val), ret_ty)
-                    && actual_ty != expected_ty
+                    && !value_types_compatible(expected_ty, actual_ty)
                 {
                     errors.push(VerifyError::fn_err(
                         func,
@@ -356,13 +370,20 @@ pub(crate) fn require_defined_tensor<'m>(
     let vty = require_defined_value_type(module, func, vid, defined, span, errors)?;
     match vty {
         ValueType::Tensor(t) => Some(t),
-        ValueType::Tuple(_) => {
+        ValueType::Jagged(_) | ValueType::Tuple(_) => {
             errors.push(VerifyError::fn_err(
                 func,
                 Some(span),
-                format!("expected single Tensor operand for {vid}, found tuple `{vty}`"),
+                format!("expected single Tensor operand for {vid}, found `{vty}`"),
             ));
             None
         }
+    }
+}
+
+pub(crate) fn value_types_compatible(expected: &ValueType, actual: &ValueType) -> bool {
+    match (expected, actual) {
+        (ValueType::Jagged(e), ValueType::Jagged(a)) => a.matches_annotation(e),
+        _ => expected == actual,
     }
 }

@@ -68,15 +68,15 @@ mod tests {
 
     #[test]
     fn rejects_future_phase_constructs_with_clear_diagnostics() {
-        let src_fp4 = "fn f(x: Tensor<fp4, [4, 4], HBM>) -> Tensor<fp4, [4, 4], HBM> { return x; }";
-        let errs = parse(src_fp4).expect_err("fp4 must be rejected in Phase 0");
-        let rendered = errs[0].render("test.str", src_fp4, false);
+        let src_fp8 = "fn f(x: Tensor<fp8, [4, 4], HBM>) -> Tensor<fp8, [4, 4], HBM> { return x; }";
+        let errs = parse(src_fp8).expect_err("fp8 must be rejected explicitly");
+        let rendered = errs[0].render("test.str", src_fp8, false);
         assert!(rendered.contains("E0100"));
         assert!(rendered.contains("Phase 1"));
 
         let src_step =
             "@step fn f(x: Tensor<f32, [2, 2], HBM>) -> Tensor<f32, [2, 2], HBM> { return x; }";
-        let errs = parse(src_step).expect_err("@step must be rejected in Phase 0");
+        let errs = parse(src_step).expect_err("@step must be rejected in M3");
         let rendered = errs[0].render("test.str", src_step, false);
         assert!(rendered.contains("Phase 4"));
     }

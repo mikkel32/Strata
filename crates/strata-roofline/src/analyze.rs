@@ -522,6 +522,31 @@ fn walk_insts(
                     }
                 }
             }
+            Op::GroupedMatMul { lhs, rhs } => {
+                let lj = func
+                    .values
+                    .get(*lhs)
+                    .and_then(|v| module.value_type_of(v.ty))
+                    .and_then(strata_types::ValueType::as_jagged);
+                let rty = val_tensor_ty(module, func, *rhs);
+                if let (Some(j), Some(r)) = (lj, rty)
+                    && let (Some(t_dim), Some(d_in_dim)) = (&j.num_tokens, &j.hidden_dim)
+                {
+                    acc.primary_compute_dtype = Some(j.dtype);
+                    let t_val = eval_dim(t_dim, dim_env, func)?;
+                    let k_val = eval_dim(&j.top_k, dim_env, func)?;
+                    let d_in = eval_dim(d_in_dim, dim_env, func)?;
+                    let d_out = eval_dim(&r.shape.dims()[2], dim_env, func)?;
+                    // Zero-padding sparse MoE executes exactly 2 * (T * K) * D_in * D_out FLOPs.
+                    let flops = 2_u64
+                        .saturating_mul(t_val)
+                        .saturating_mul(k_val)
+                        .saturating_mul(d_in)
+                        .saturating_mul(d_out)
+                        .saturating_mul(trip_mult);
+                    acc.flops = acc.flops.saturating_add(flops);
+                }
+            }
             Op::ConstTensor { .. }
             | Op::Fill { .. }
             | Op::Broadcast { .. }
@@ -534,6 +559,15 @@ fn walk_insts(
             | Op::Cast { .. }
             | Op::UnpackT158 { .. }
             | Op::PackT158 { .. }
+            | Op::PackT158Layout { .. }
+            | Op::UnpackSubByte { .. }
+            | Op::PackSubByte { .. }
+            | Op::RouteTopK { .. }
+            | Op::JaggedGather { .. }
+            | Op::GroupedMatMulGradW { .. }
+            | Op::JaggedScatterAdd { .. }
+            | Op::RouteTopKGrad { .. }
+            | Op::JaggedFill { .. }
             | Op::MakeTuple { .. }
             | Op::TupleGet { .. } => {}
         }
@@ -550,7 +584,7 @@ fn is_from_unpack(func: &Function, vid: ValueId) -> bool {
     };
     matches!(
         func.insts.get(iid).map(|i| &i.op),
-        Some(Op::UnpackT158 { .. })
+        Some(Op::UnpackT158 { .. } | Op::UnpackSubByte { .. })
     )
 }
 

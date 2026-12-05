@@ -249,4 +249,24 @@ let state = for i in 0..N step S init(acc = init_val) {
 - Fixed-point `TensorIR -> TensorIR` pipeline: **Bit-Unpack Sinking** -> **Redundant `MoveTier` Elimination & Fusion** -> **CSE** -> **DCE**, verifying IR after every pass.
 - Roofline-guided tile/split-K/pipeline auto-search lowers matmul + epilogue + `t1.58` kernels to verified `TileIR` with CPU golden-oracle parity (`f32 <= 1e-5`, `bf16 <= 1e-2`).
 
+---
+
+## 8. Milestone 3 Extensions — Multi-Layout Sub-Byte Codecs & `Jagged` Sparse MoE
+
+### 8.1 Multi-Layout `t1.58` Packing & First-Class `u2` / `fp4`
+- Logical `t1.58` ternary semantics (`{-1, 0, +1}`) are decoupled from physical storage layouts:
+  - `Radix3x5` (`pack_t158`): dense 5-trits-per-byte base-3 encoding (`1.60` bits/weight).
+  - `TwoBitFast` (`pack_t158_fast`): 2-bit shift/mask layout (`00=0, 01=+1, 11=-1`, `2.00` bits/weight) minimizing ALU unpack latency.
+  - `BitcosSparse` (`pack_t158_sparse`): nonzero bitmap (`ceil(N/8)`) + packed sign bits (`ceil(nnz/8)`), compressing strictly below `1.58` bits/weight whenever zero sparsity exceeds `37.5%`.
+- First-class `u2` (unsigned 2-bit integers `0..=3`, 4/byte, `pack_u2`) and `fp4` (OCP MXFP4 E2M1 magnitude grid `[0, 0.5, 1, 1.5, 2, 3, 4, 6]` with 16-element FP32 block scale, `pack_fp4`) unpack in `REG` via `unpack<f32|bf16>` and support Straight-Through Estimator (STE) backward gradients.
+
+### 8.2 Zero-Padding `Jagged` Routed Tensors & Sparse MoE Ops
+- Type-safe ragged routed types:
+  - Routing plan: `Jagged<DType, [E, *], top_k: K[, Tier]>`
+  - Routed token features: `Jagged<DType, [E, *, D], top_k: K[, Tier]>`
+- Runtime storage uses CSR expert `offsets[0..=E]`, `token_indices[T*K]`, `expert_indices[T*K]`, normalized top-K softmax `gates[T*K]`, and contiguous `(T*K)*D` features with **zero dense padding**.
+- Differentiable `TensorIR` ops: `route_topk`, `jagged_gather`, `grouped_matmul`, `grouped_matmul_grad_w`, `jagged_scatter_add`, `route_topk_grad`, `jagged_fill`, plus elementwise `Binary`/`Unary` ops on `Jagged`.
+- `TileIR` provides LPT warp-balanced tile scheduling (`schedule_jagged_work_tiles` + `verify_jagged_dispatch_plan`) skipping empty experts.
+
+
 

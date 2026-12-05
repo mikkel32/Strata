@@ -2,8 +2,8 @@ use std::fmt;
 
 use strata_syntax::Span;
 use strata_types::{
-    Bf16, DType, DimExpr, DimParam, MemoryTier, PackedT158, ReduceKind, Shape, SliceStart,
-    TensorType, ValueType,
+    Bf16, DType, DimExpr, DimParam, MemoryTier, PackedFp4, PackedT158, PackedU2, ReduceKind, Shape,
+    SliceStart, TensorType, TernaryLayout, ValueType,
 };
 
 use crate::id::{Arena, BlockId, FuncId, InstId, TypeId, ValueId};
@@ -158,6 +158,8 @@ pub enum ConstTensorData {
     F32(Vec<f32>),
     Bf16(Vec<Bf16>),
     T1_58(PackedT158),
+    U2(PackedU2),
+    Fp4(PackedFp4),
     I32(Vec<i32>),
 }
 
@@ -168,6 +170,8 @@ impl ConstTensorData {
             Self::F32(_) => DType::F32,
             Self::Bf16(_) => DType::Bf16,
             Self::T1_58(_) => DType::T1_58,
+            Self::U2(_) => DType::U2,
+            Self::Fp4(_) => DType::Fp4,
             Self::I32(_) => DType::I32,
         }
     }
@@ -178,6 +182,8 @@ impl ConstTensorData {
             Self::F32(v) => v.len(),
             Self::Bf16(v) => v.len(),
             Self::T1_58(p) => p.len(),
+            Self::U2(p) => p.len(),
+            Self::Fp4(p) => p.len(),
             Self::I32(v) => v.len(),
         }
     }
@@ -274,6 +280,49 @@ pub enum Op {
     },
     PackT158 {
         input: ValueId,
+    },
+    PackT158Layout {
+        input: ValueId,
+        layout: TernaryLayout,
+    },
+    UnpackSubByte {
+        input: ValueId,
+        target: DType,
+    },
+    PackSubByte {
+        input: ValueId,
+        target: DType,
+    },
+    RouteTopK {
+        logits: ValueId,
+        top_k: usize,
+    },
+    JaggedGather {
+        src: ValueId,
+        route: ValueId,
+        weighted: bool,
+    },
+    GroupedMatMul {
+        lhs: ValueId,
+        rhs: ValueId,
+    },
+    GroupedMatMulGradW {
+        lhs: ValueId,
+        grad_out: ValueId,
+    },
+    JaggedScatterAdd {
+        src: ValueId,
+        route: ValueId,
+        weighted: bool,
+    },
+    RouteTopKGrad {
+        routed_out: ValueId,
+        grad_y: ValueId,
+        route: ValueId,
+    },
+    JaggedFill {
+        like: ValueId,
+        scalar: f64,
     },
     MakeTuple {
         elements: Vec<ValueId>,

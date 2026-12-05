@@ -128,7 +128,45 @@ impl<'a> FnChecker<'a> {
             "scatter_add" => self.check_scatter_add(generic_args, args, call_span),
             "cast" => self.check_cast(generic_args, args, call_span),
             "unpack" => self.check_unpack(generic_args, args, call_span),
-            "pack_t158" => self.check_pack_t158(generic_args, args, call_span),
+            "pack_t158" => self.check_pack_t158(
+                "pack_t158",
+                crate::subbyte::TernaryLayout::Radix3x5,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "pack_t158_fast" => self.check_pack_t158(
+                "pack_t158_fast",
+                crate::subbyte::TernaryLayout::TwoBitFast,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "pack_t158_sparse" => self.check_pack_t158(
+                "pack_t158_sparse",
+                crate::subbyte::TernaryLayout::BitcosSparse,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "pack_u2" => self.check_pack_subbyte(
+                "pack_u2",
+                crate::dtype::DType::U2,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "pack_fp4" => self.check_pack_subbyte(
+                "pack_fp4",
+                crate::dtype::DType::Fp4,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "route_topk" => self.check_route_topk(generic_args, args, call_span),
+            "jagged_gather" => self.check_jagged_gather(generic_args, args, call_span),
+            "grouped_matmul" => self.check_grouped_matmul(generic_args, args, call_span),
+            "jagged_scatter_add" => self.check_jagged_scatter_add(generic_args, args, call_span),
             _ => self.check_user_call(callee, generic_args, args, call_span),
         }
     }
@@ -256,7 +294,7 @@ impl<'a> FnChecker<'a> {
     ) -> bool {
         if !ty.dtype.is_compute_capable() {
             let hint = match ty.dtype {
-                crate::dtype::DType::T1_58 => {
+                crate::dtype::DType::T1_58 | crate::dtype::DType::U2 | crate::dtype::DType::Fp4 => {
                     "unpack in registers first via `unpack<f32>(x)` or `unpack<bf16>(x)`"
                 }
                 crate::dtype::DType::I32 => {
@@ -536,6 +574,92 @@ impl<'a> FnChecker<'a> {
         })
     }
 
+    pub(crate) fn check_binary_values(
+        &mut self,
+        op_name: &str,
+        op: TypedBinaryOp,
+        lhs: TypedExpr,
+        rhs: TypedExpr,
+        span: Span,
+    ) -> Option<TypedExpr> {
+        match (lhs.ty.clone(), rhs.ty.clone()) {
+            (ValueType::Tensor(lty), ValueType::Tensor(rty)) => {
+                self.check_binary_operands(op_name, op, lhs, &lty, rhs, &rty, span)
+            }
+            (ValueType::Jagged(lj), ValueType::Jagged(rj)) => {
+                if lj.tier != MemoryTier::Reg || rj.tier != MemoryTier::Reg {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0202",
+                            format!("`{op_name}` on `Jagged` requires `REG` operands"),
+                            span,
+                        )
+                        .with_label(span, "expected `REG` jagged tensors")
+                        .with_help("keep routed jagged tensors in `REG`"),
+                    );
+                    return None;
+                }
+                if lj.hidden_dim.is_none() || rj.hidden_dim.is_none() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0203",
+                            format!("`{op_name}` cannot operate on a `Jagged` routing plan without features"),
+                            span,
+                        )
+                        .with_label(span, "expected `Jagged<T, [E, *, D], top_k: K>`")
+                        .with_help("call `jagged_gather` or `grouped_matmul` first"),
+                    );
+                    return None;
+                }
+                if !lj.matches_annotation(&rj) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0201",
+                            format!(
+                                "jagged shape/dtype mismatch in `{op_name}`: `{}` vs `{}`",
+                                lj.format_with(self.dim_params),
+                                rj.format_with(self.dim_params)
+                            ),
+                            span,
+                        )
+                        .with_label(span, "jagged operands must have identical shape, dtype, and `top_k`")
+                        .with_help("ensure both jagged operands share the same routing plan and hidden dim"),
+                    );
+                    return None;
+                }
+                let mut out_ty = lj;
+                if out_ty.num_tokens.is_none() {
+                    out_ty.num_tokens = rj.num_tokens;
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                    },
+                    ty: ValueType::Jagged(out_ty),
+                    span,
+                })
+            }
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0203",
+                        format!(
+                            "`{op_name}` operands must both be dense `Tensor` or both `Jagged`, found `{}` and `{}`",
+                            lhs.ty.format_with(self.dim_params),
+                            rhs.ty.format_with(self.dim_params)
+                        ),
+                        span,
+                    )
+                    .with_label(span, "mismatched tensor/jagged operand kinds")
+                    .with_help("operate on matching Tensor or Jagged values"),
+                );
+                None
+            }
+        }
+    }
+
     fn check_binary_builtin(
         &mut self,
         op_name: &str,
@@ -546,9 +670,67 @@ impl<'a> FnChecker<'a> {
     ) -> Option<TypedExpr> {
         self.reject_generic_args(op_name, generic_args);
         self.check_arity(op_name, 2, args, call_span)?;
-        let (lhs, lty) = self.require_tensor_expr(&args[0], op_name)?;
-        let (rhs, rty) = self.require_tensor_expr(&args[1], op_name)?;
-        self.check_binary_operands(op_name, op, lhs, &lty, rhs, &rty, call_span)
+        let lhs = self.check_expr(&args[0])?;
+        let rhs = self.check_expr(&args[1])?;
+        self.check_binary_values(op_name, op, lhs, rhs, call_span)
+    }
+
+    pub(crate) fn check_unary_value(
+        &mut self,
+        op_name: &str,
+        op: TypedUnaryOp,
+        input: TypedExpr,
+        span: Span,
+    ) -> Option<TypedExpr> {
+        match input.ty.clone() {
+            ValueType::Tensor(ity) => self.check_unary_operand(op_name, op, input, &ity, span),
+            ValueType::Jagged(ij) => {
+                if ij.tier != MemoryTier::Reg {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0202",
+                            format!("`{op_name}` on `Jagged` requires `REG` tier"),
+                            input.span,
+                        )
+                        .with_label(input.span, "expected `REG` jagged tensor")
+                        .with_help("keep jagged tensors in `REG`"),
+                    );
+                    return None;
+                }
+                if ij.hidden_dim.is_none() || !ij.dtype.is_compute_capable() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0204",
+                            format!("`{op_name}` requires floating-point `Jagged<f32|bf16, [E, *, D], ...>`"),
+                            input.span,
+                        )
+                        .with_label(input.span, "cannot apply activation to routing plan or sub-byte jagged tensor")
+                        .with_help("gather float features before applying activations"),
+                    );
+                    return None;
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Unary {
+                        op,
+                        input: Box::new(input),
+                    },
+                    ty: ValueType::Jagged(ij),
+                    span,
+                })
+            }
+            ValueType::Tuple(_) => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0203",
+                        format!("`{op_name}` cannot operate on a tuple"),
+                        input.span,
+                    )
+                    .with_label(input.span, "expected Tensor or Jagged value")
+                    .with_help("destructure the tuple first"),
+                );
+                None
+            }
+        }
     }
 
     pub(crate) fn check_unary_operand(
@@ -585,7 +767,7 @@ impl<'a> FnChecker<'a> {
     ) -> Option<TypedExpr> {
         self.reject_generic_args(op_name, generic_args);
         self.check_arity(op_name, 1, args, call_span)?;
-        let (input, ity) = self.require_tensor_expr(&args[0], op_name)?;
-        self.check_unary_operand(op_name, op, input, &ity, call_span)
+        let input = self.check_expr(&args[0])?;
+        self.check_unary_value(op_name, op, input, call_span)
     }
 }
