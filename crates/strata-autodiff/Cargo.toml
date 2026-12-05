@@ -1,0 +1,16 @@
+[package]
+name = "strata-autodiff"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+strata-syntax.workspace = true
+strata-types.workspace = true
+strata-ir.workspace = true
+
+[dev-dependencies]
+strata-codegen-cpu.workspace = true
+
+[lints]
+workspace = true

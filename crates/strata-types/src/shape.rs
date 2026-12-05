@@ -344,6 +344,36 @@ impl Shape {
         Some(Self { dims })
     }
 
+    /// Canonical symbolic product of all dimensions (for compile-time `reshape` verification).
+    #[must_use]
+    pub fn total_elements_expr(&self) -> DimExpr {
+        let mut acc = DimExpr::constant(1);
+        for d in &self.dims {
+            acc = DimExpr::product(acc, d.clone());
+        }
+        acc
+    }
+
+    #[must_use]
+    pub fn replace_dim(&self, axis: usize, dim: DimExpr) -> Option<Self> {
+        if axis >= self.dims.len() {
+            return None;
+        }
+        let mut dims = self.dims.clone();
+        dims[axis] = dim;
+        Some(Self { dims })
+    }
+
+    #[must_use]
+    pub fn swap_dims(&self, d0: usize, d1: usize) -> Option<Self> {
+        if d0 >= self.dims.len() || d1 >= self.dims.len() {
+            return None;
+        }
+        let mut dims = self.dims.clone();
+        dims.swap(d0, d1);
+        Some(Self { dims })
+    }
+
     #[must_use]
     pub fn format_with(&self, params: &[DimParam]) -> String {
         let inner = self

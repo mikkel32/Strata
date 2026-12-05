@@ -1,34 +1,34 @@
 use std::collections::BTreeMap;
 
-use strata_syntax::ast::{DTypeSyntax, Expr};
+use strata_syntax::ast::{DTypeSyntax, Expr, GenericArg};
 use strata_syntax::{Diagnostic, Span, Spanned};
 
 use crate::check::FnChecker;
 use crate::dtype::DType;
 use crate::shape::{DimExpr, DimParam, DimVarId, Shape};
-use crate::ty::{FnSignature, TypedExpr, TypedExprKind};
+use crate::ty::{FnSignature, TypedExpr, TypedExprKind, ValueType};
 
 impl<'a> FnChecker<'a> {
     pub(crate) fn check_cast(
         &mut self,
-        type_args: &[Spanned<DTypeSyntax>],
+        generic_args: &[GenericArg],
         args: &[Expr],
         call_span: Span,
     ) -> Option<TypedExpr> {
-        let target_spanned = self.expect_single_type_arg("cast", type_args, call_span)?;
+        let target_spanned = self.expect_single_dtype_arg("cast", generic_args, call_span)?;
         let target = DType::from_syntax(target_spanned.node);
         self.check_arity("cast", 1, args, call_span)?;
-        let input = self.check_expr(&args[0])?;
+        let (input, ity) = self.require_tensor_expr(&args[0], "cast")?;
 
-        let mut ok = self.require_reg("cast", &input);
-        if !input.ty.dtype.is_compute_capable() {
+        let mut ok = self.require_reg("cast", &ity, input.span);
+        if !ity.dtype.is_compute_capable() {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0204",
-                    format!("cannot `cast` packed type `{}` directly", input.ty.dtype),
+                    format!("cannot `cast` type `{}` directly", ity.dtype),
                     input.span,
                 )
-                .with_label(input.span, "packed ternary tensor requires explicit unpack")
+                .with_label(input.span, "`cast` operates on `f32` and `bf16` tensors")
                 .with_help("use `unpack<f32>(x)` or `unpack<bf16>(x)` to unpack `t1.58` tensors"),
             );
             ok = false;
@@ -37,7 +37,7 @@ impl<'a> FnChecker<'a> {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0204",
-                    format!("cannot `cast` to packed type `{target}`"),
+                    format!("cannot `cast` to non-float type `{target}`"),
                     target_spanned.span,
                 )
                 .with_label(
@@ -51,39 +51,39 @@ impl<'a> FnChecker<'a> {
         if !ok {
             return None;
         }
-        let out_ty = input.ty.with_dtype(target);
+        let out_ty = ity.with_dtype(target);
         Some(TypedExpr {
             kind: TypedExprKind::Cast {
                 input: Box::new(input),
                 target,
             },
-            ty: out_ty,
+            ty: ValueType::Tensor(out_ty),
             span: call_span,
         })
     }
 
     pub(crate) fn check_unpack(
         &mut self,
-        type_args: &[Spanned<DTypeSyntax>],
+        generic_args: &[GenericArg],
         args: &[Expr],
         call_span: Span,
     ) -> Option<TypedExpr> {
-        let target_spanned = self.expect_single_type_arg("unpack", type_args, call_span)?;
+        let target_spanned = self.expect_single_dtype_arg("unpack", generic_args, call_span)?;
         let target = DType::from_syntax(target_spanned.node);
         self.check_arity("unpack", 1, args, call_span)?;
-        let input = self.check_expr(&args[0])?;
+        let (input, ity) = self.require_tensor_expr(&args[0], "unpack")?;
 
-        let mut ok = self.require_reg("unpack", &input);
-        if input.ty.dtype != DType::T1_58 {
+        let mut ok = self.require_reg("unpack", &ity, input.span);
+        if ity.dtype != DType::T1_58 {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0203",
-                    format!("`unpack` expects `t1.58` input, found `{}`", input.ty.dtype),
+                    format!("`unpack` expects `t1.58` input, found `{}`", ity.dtype),
                     input.span,
                 )
                 .with_label(
                     input.span,
-                    format!("dtype `{}` (expected `t1.58`)", input.ty.dtype),
+                    format!("dtype `{}` (expected `t1.58`)", ity.dtype),
                 )
                 .with_help("use `cast<T>(x)` for `f32 <-> bf16` conversions"),
             );
@@ -107,54 +107,54 @@ impl<'a> FnChecker<'a> {
         if !ok {
             return None;
         }
-        let out_ty = input.ty.with_dtype(target);
+        let out_ty = ity.with_dtype(target);
         Some(TypedExpr {
             kind: TypedExprKind::UnpackT158 {
                 input: Box::new(input),
                 target,
             },
-            ty: out_ty,
+            ty: ValueType::Tensor(out_ty),
             span: call_span,
         })
     }
 
     pub(crate) fn check_pack_t158(
         &mut self,
-        type_args: &[Spanned<DTypeSyntax>],
+        generic_args: &[GenericArg],
         args: &[Expr],
         call_span: Span,
     ) -> Option<TypedExpr> {
-        self.reject_type_args("pack_t158", type_args);
+        self.reject_generic_args("pack_t158", generic_args);
         self.check_arity("pack_t158", 1, args, call_span)?;
-        let input = self.check_expr(&args[0])?;
-        let mut ok = self.require_reg("pack_t158", &input);
-        ok &= self.require_compute_dtype("pack_t158", &input);
+        let (input, ity) = self.require_tensor_expr(&args[0], "pack_t158")?;
+        let mut ok = self.require_reg("pack_t158", &ity, input.span);
+        ok &= self.require_compute_dtype("pack_t158", &ity, input.span);
         if !ok {
             return None;
         }
-        let out_ty = input.ty.with_dtype(DType::T1_58);
+        let out_ty = ity.with_dtype(DType::T1_58);
         Some(TypedExpr {
             kind: TypedExprKind::PackT158 {
                 input: Box::new(input),
             },
-            ty: out_ty,
+            ty: ValueType::Tensor(out_ty),
             span: call_span,
         })
     }
 
-    fn expect_single_type_arg(
+    fn expect_single_dtype_arg(
         &mut self,
         op_name: &str,
-        type_args: &[Spanned<DTypeSyntax>],
+        generic_args: &[GenericArg],
         call_span: Span,
     ) -> Option<Spanned<DTypeSyntax>> {
-        if type_args.len() != 1 {
+        if generic_args.len() != 1 {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0206",
                     format!(
                         "`{op_name}` requires exactly 1 dtype argument, found {}",
-                        type_args.len()
+                        generic_args.len()
                     ),
                     call_span,
                 )
@@ -165,17 +165,31 @@ impl<'a> FnChecker<'a> {
             );
             return None;
         }
-        Some(type_args[0].clone())
+        match &generic_args[0] {
+            GenericArg::DType(dt) => Some(dt.clone()),
+            GenericArg::Shape(s) => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0207",
+                        format!("`{op_name}` expects a dtype `<f32|bf16>`, found shape"),
+                        s.span,
+                    )
+                    .with_label(s.span, "expected element type")
+                    .with_help(format!("write `{op_name}<f32>(x)`")),
+                );
+                None
+            }
+        }
     }
 
     pub(crate) fn check_user_call(
         &mut self,
         callee: &Spanned<String>,
-        type_args: &[Spanned<DTypeSyntax>],
+        generic_args: &[GenericArg],
         args: &[Expr],
         call_span: Span,
     ) -> Option<TypedExpr> {
-        self.reject_type_args(&callee.node, type_args);
+        self.reject_generic_args(&callee.node, generic_args);
         let Some((callee_index, sig)) = self
             .signatures
             .iter()
@@ -198,26 +212,29 @@ impl<'a> FnChecker<'a> {
         self.check_arity(&sig.name, sig.params.len(), args, call_span)?;
 
         let mut typed_args = Vec::with_capacity(args.len());
+        let mut arg_tys = Vec::with_capacity(args.len());
         for arg in args {
-            typed_args.push(self.check_expr(arg)?);
+            let (te, tt) = self.require_tensor_expr(arg, &sig.name)?;
+            typed_args.push(te);
+            arg_tys.push(tt);
         }
 
         let mut bindings: BTreeMap<DimVarId, DimExpr> = BTreeMap::new();
         let mut ok = true;
-        for (param, actual) in sig.params.iter().zip(&typed_args) {
-            if actual.ty.dtype != param.ty.dtype {
+        for ((param, actual), actual_ty) in sig.params.iter().zip(&typed_args).zip(&arg_tys) {
+            if actual_ty.dtype != param.ty.dtype {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0203",
                         format!(
                             "dtype mismatch for parameter `{}` of `{}`: expected `{}`, found `{}`",
-                            param.name, sig.name, param.ty.dtype, actual.ty.dtype
+                            param.name, sig.name, param.ty.dtype, actual_ty.dtype
                         ),
                         actual.span,
                     )
                     .with_label(
                         actual.span,
-                        format!("expected `{}`, found `{}`", param.ty.dtype, actual.ty.dtype),
+                        format!("expected `{}`, found `{}`", param.ty.dtype, actual_ty.dtype),
                     )
                     .with_secondary_label(
                         param.span,
@@ -230,20 +247,20 @@ impl<'a> FnChecker<'a> {
                 );
                 ok = false;
             }
-            if actual.ty.tier != param.ty.tier {
-                let hint = actual.ty.tier.move_hint(param.ty.tier);
+            if actual_ty.tier != param.ty.tier {
+                let hint = actual_ty.tier.move_hint(param.ty.tier);
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0202",
                         format!(
                             "memory tier mismatch for parameter `{}` of `{}`: expected `{}`, found `{}`",
-                            param.name, sig.name, param.ty.tier, actual.ty.tier
+                            param.name, sig.name, param.ty.tier, actual_ty.tier
                         ),
                         actual.span,
                     )
                     .with_label(
                         actual.span,
-                        format!("expected `{}`, found `{}`", param.ty.tier, actual.ty.tier),
+                        format!("expected `{}`, found `{}`", param.ty.tier, actual_ty.tier),
                     )
                     .with_secondary_label(
                         param.span,
@@ -253,7 +270,7 @@ impl<'a> FnChecker<'a> {
                 );
                 ok = false;
             }
-            if actual.ty.shape.rank() != param.ty.shape.rank() {
+            if actual_ty.shape.rank() != param.ty.shape.rank() {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0201",
@@ -262,7 +279,7 @@ impl<'a> FnChecker<'a> {
                             param.name,
                             sig.name,
                             param.ty.shape.rank(),
-                            actual.ty.shape.rank()
+                            actual_ty.shape.rank()
                         ),
                         actual.span,
                     )
@@ -270,7 +287,7 @@ impl<'a> FnChecker<'a> {
                         actual.span,
                         format!(
                             "has shape `{}`, expected `{}`",
-                            actual.ty.shape.format_with(self.dim_params),
+                            actual_ty.shape.format_with(self.dim_params),
                             param.ty.shape.format_with(&sig.dim_params)
                         ),
                     )
@@ -279,7 +296,7 @@ impl<'a> FnChecker<'a> {
                 ok = false;
                 continue;
             }
-            for (pat_dim, act_dim) in param.ty.shape.dims().iter().zip(actual.ty.shape.dims()) {
+            for (pat_dim, act_dim) in param.ty.shape.dims().iter().zip(actual_ty.shape.dims()) {
                 if !DimExpr::unify(pat_dim, act_dim, &mut bindings) {
                     let expected_fmt = format_partially_substituted(
                         &param.ty.shape,
@@ -295,7 +312,7 @@ impl<'a> FnChecker<'a> {
                                 param.name,
                                 sig.name,
                                 expected_fmt,
-                                actual.ty.shape.format_with(self.dim_params)
+                                actual_ty.shape.format_with(self.dim_params)
                             ),
                             actual.span,
                         )
@@ -304,7 +321,7 @@ impl<'a> FnChecker<'a> {
                             format!(
                                 "expected shape `{}`, found `{}`",
                                 expected_fmt,
-                                actual.ty.shape.format_with(self.dim_params)
+                                actual_ty.shape.format_with(self.dim_params)
                             ),
                         )
                         .with_secondary_label(

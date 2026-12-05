@@ -5,11 +5,11 @@ pub mod lower;
 pub mod printer;
 pub mod verify;
 
-pub use builder::{FunctionBuilder, IrBuildError, ModuleBuilder};
+pub use builder::{FunctionBuilder, IrBuildError, LoopBounds, ModuleBuilder};
 pub use id::{Arena, ArenaId, ArenaOverflowError, BlockId, FuncId, InstId, TypeId, ValueId};
 pub use ir::{
-    BasicBlock, BinaryOp, ConstTensorData, FuncParam, Function, Inst, Module, Op, Terminator,
-    UnaryOp, ValueDef, ValueOrigin,
+    BasicBlock, BinaryOp, ConstTensorData, FuncParam, Function, Inst, LoopBody, Module, Op,
+    Terminator, UnaryOp, ValueDef, ValueOrigin,
 };
 pub use lower::lower_program;
 pub use printer::print_module;
@@ -127,11 +127,11 @@ mod tests {
     fn verifier_rejects_ssa_use_before_def() {
         let mut types = Arena::new();
         let ty = types
-            .push(TensorType::new(
+            .push(strata_types::ValueType::Tensor(TensorType::new(
                 DType::F32,
                 Shape::new(vec![DimExpr::constant(2)]),
                 MemoryTier::Reg,
-            ))
+            )))
             .expect("ty");
         let mut values = Arena::new();
         let mut insts = Arena::new();

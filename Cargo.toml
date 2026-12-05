@@ -4,6 +4,7 @@ members = [
     "crates/strata-syntax",
     "crates/strata-types",
     "crates/strata-ir",
+    "crates/strata-autodiff",
     "crates/strata-codegen-cpu",
     "crates/strata-cli",
 ]
@@ -18,6 +19,7 @@ ariadne = "0.5"
 strata-syntax = { path = "crates/strata-syntax" }
 strata-types = { path = "crates/strata-types" }
 strata-ir = { path = "crates/strata-ir" }
+strata-autodiff = { path = "crates/strata-autodiff" }
 strata-codegen-cpu = { path = "crates/strata-codegen-cpu" }
 
 [workspace.lints.rust]

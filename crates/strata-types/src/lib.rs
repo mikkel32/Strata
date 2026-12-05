@@ -9,8 +9,9 @@ pub use dtype::{Bf16, DType, PackT158Error, PackedT158};
 pub use shape::{DimExpr, DimParam, DimVarId, Shape};
 pub use tier::MemoryTier;
 pub use ty::{
-    FnParam, FnSignature, TensorType, TypedBinaryOp, TypedConstData, TypedExpr, TypedExprKind,
-    TypedFunction, TypedProgram, TypedStmt, TypedUnaryOp,
+    FnParam, FnSignature, ReduceKind, SliceStart, TensorType, TypedBinaryOp, TypedConstData,
+    TypedExpr, TypedExprKind, TypedFunction, TypedPattern, TypedProgram, TypedStmt, TypedUnaryOp,
+    ValueType,
 };
 
 #[cfg(test)]

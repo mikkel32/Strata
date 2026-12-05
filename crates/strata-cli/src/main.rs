@@ -3,8 +3,9 @@ use std::fs;
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
+use strata_autodiff::{GradConfig, differentiate};
 use strata_cli::compile_source;
-use strata_codegen_cpu::run_function;
+use strata_codegen_cpu::run_function_value;
 use strata_ir::print_module;
 
 fn main() -> ExitCode {
@@ -21,16 +22,17 @@ fn main() -> ExitCode {
         }
         "check" => cmd_check(&args[1..]),
         "ir" => cmd_ir(&args[1..]),
+        "grad" => cmd_grad(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "roofline" => {
             eprintln!(
-                "error: `strata roofline` is not available in Phase 0 (scheduled for Phase 2: Static Roofline Diagnostics)."
+                "error: `strata roofline` is scheduled for Milestone 2 (Static Roofline Diagnostics)."
             );
             ExitCode::from(2)
         }
         "bench" => {
             eprintln!(
-                "error: `strata bench` is not available in Phase 0 (scheduled for Phase 4: PTX Codegen & Persistent Megakernels)."
+                "error: `strata bench` is scheduled for Milestone 6 (PyTorch/Triton Benchmark Suite)."
             );
             ExitCode::from(2)
         }
@@ -45,13 +47,14 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.1.0 (Phase 0 — CPU Reference Vertical Slice)
+strata 0.1.0 (Milestone 1 — Training Ops, Bounded Loops & Autodiff)
 
 USAGE:
-    strata check <file.str>              Parse, type/shape/tier-check, and verify TensorIR
-    strata ir <file.str>                 Emit verified TensorIR SSA text
-    strata run <file.str> [--fn <name>]  Execute on the deterministic CPU oracle (default: main)
-    strata --help                        Show this help message"
+    strata check <file.str>                             Parse, check, and verify TensorIR
+    strata ir <file.str>                                Emit verified TensorIR SSA text
+    strata grad <file.str> [--fn <name>] [--vram-cap N] Emit verified VJP TensorIR + remat report
+    strata run <file.str> [--fn <name>]                 Execute on CPU oracle (default: main)
+    strata --help                                       Show this help message"
     );
 }
 
@@ -122,6 +125,103 @@ fn cmd_ir(rest: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_grad(rest: &[String]) -> ExitCode {
+    let mut file_path: Option<String> = None;
+    let mut target_fn: Option<String> = None;
+    let mut vram_cap: Option<u64> = None;
+    let mut idx = 0;
+
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--fn" => {
+                let Some(name) = rest.get(idx + 1) else {
+                    eprintln!("error: `--fn` requires a function name");
+                    return ExitCode::from(2);
+                };
+                target_fn = Some(name.clone());
+                idx += 2;
+            }
+            "--vram-cap" => {
+                let Some(raw) = rest.get(idx + 1) else {
+                    eprintln!("error: `--vram-cap` requires a byte budget integer");
+                    return ExitCode::from(2);
+                };
+                match raw.parse::<u64>() {
+                    Ok(bytes) => vram_cap = Some(bytes),
+                    Err(_) => {
+                        eprintln!("error: invalid `--vram-cap` integer `{raw}`");
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            arg if arg.starts_with('-') => {
+                eprintln!("error: unknown option `{arg}` for `strata grad`");
+                return ExitCode::from(2);
+            }
+            path => {
+                if file_path.is_some() {
+                    eprintln!("error: unexpected extra argument `{path}`");
+                    return ExitCode::from(2);
+                }
+                file_path = Some(path.to_owned());
+                idx += 1;
+            }
+        }
+    }
+
+    let Some(path) = file_path else {
+        eprintln!("error: `strata grad` requires a `<file.str>` path");
+        return ExitCode::from(2);
+    };
+    let source = match load_file(&path) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let module = match compile_source(&path, &source, use_color()) {
+        Ok(m) => m,
+        Err(rendered) => {
+            eprint!("{rendered}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let fn_name = match target_fn {
+        Some(n) => n,
+        None => module
+            .functions
+            .iter()
+            .last()
+            .map(|(_, f)| f.name.clone())
+            .unwrap_or_else(|| "main".to_owned()),
+    };
+
+    let mut cfg = GradConfig::for_fn(fn_name);
+    if let Some(cap) = vram_cap {
+        cfg = cfg.with_vram_cap(cap);
+    }
+
+    match differentiate(&module, &cfg) {
+        Ok((grad_mod, report)) => {
+            println!(
+                "// autodiff: @{} (wrt: [{}]) | baseline HBM: {} B | optimized HBM: {} B | simulated saved HBM: {} B | rematerialized ops: {}",
+                report.grad_fn_name,
+                report.wrt_param_names.join(", "),
+                report.baseline_hbm_bytes,
+                report.optimized_hbm_bytes,
+                report.simulated_peak_saved_hbm_bytes,
+                report.rematerialized_count
+            );
+            print!("{}", print_module(&grad_mod));
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("autodiff error: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn cmd_run(rest: &[String]) -> ExitCode {
     let mut file_path: Option<String> = None;
     let mut entry_fn = "main".to_owned();
@@ -169,7 +269,7 @@ fn cmd_run(rest: &[String]) -> ExitCode {
         }
     };
 
-    match run_function(&module, &entry_fn, &[]) {
+    match run_function_value(&module, &entry_fn, &[]) {
         Ok(result) => {
             println!("{result}");
             ExitCode::SUCCESS

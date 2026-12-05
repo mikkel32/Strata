@@ -230,11 +230,33 @@ fn cli_binary_check_ir_run_and_future_command_rejection() {
     let run_out = String::from_utf8_lossy(&run.stdout);
     assert!(run_out.contains("Tensor<f32, [2, 2], HBM>"));
 
-    // Future-phase CLI subcommand must fail cleanly with explicit phase notice.
+    // Verify `strata grad` emits verified VJP TensorIR + remat summary.
+    let mlp_example = root.join("examples/autodiff_mlp.str");
+    let grad = Command::new(bin)
+        .args([
+            "grad",
+            mlp_example.to_str().expect("utf8 path"),
+            "--fn",
+            "mlp_loss",
+            "--vram-cap",
+            "300",
+        ])
+        .output()
+        .expect("run strata grad");
+    assert!(
+        grad.status.success(),
+        "strata grad failed: {}",
+        String::from_utf8_lossy(&grad.stderr)
+    );
+    let grad_out = String::from_utf8_lossy(&grad.stdout);
+    assert!(grad_out.contains("fn @mlp_loss_grad("));
+    assert!(grad_out.contains("rematerialized ops:"));
+
+    // Future-phase CLI subcommand must fail cleanly with explicit milestone notice.
     let roofline = Command::new(bin)
         .arg("roofline")
         .output()
         .expect("run strata roofline");
     assert!(!roofline.status.success());
-    assert!(String::from_utf8_lossy(&roofline.stderr).contains("Phase 2"));
+    assert!(String::from_utf8_lossy(&roofline.stderr).contains("Milestone 2"));
 }

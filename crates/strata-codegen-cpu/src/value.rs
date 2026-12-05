@@ -8,6 +8,7 @@ pub enum TensorData {
     F32(Vec<f32>),
     Bf16(Vec<Bf16>),
     T1_58(PackedT158),
+    I32(Vec<i32>),
 }
 
 impl TensorData {
@@ -17,6 +18,7 @@ impl TensorData {
             Self::F32(_) => DType::F32,
             Self::Bf16(_) => DType::Bf16,
             Self::T1_58(_) => DType::T1_58,
+            Self::I32(_) => DType::I32,
         }
     }
 
@@ -26,6 +28,7 @@ impl TensorData {
             Self::F32(v) => v.len(),
             Self::Bf16(v) => v.len(),
             Self::T1_58(p) => p.len(),
+            Self::I32(v) => v.len(),
         }
     }
 
@@ -40,6 +43,7 @@ impl TensorData {
             Self::F32(v) => Ok(v.clone()),
             Self::Bf16(v) => Ok(v.iter().map(|b| b.to_f32()).collect()),
             Self::T1_58(p) => Ok(p.unpack()?.into_iter().map(f32::from).collect()),
+            Self::I32(v) => Ok(v.iter().map(|&i| i as f32).collect()),
         }
     }
 }
@@ -89,6 +93,17 @@ impl fmt::Display for TensorValue {
             self.storage_bytes()
         )?;
 
+        if let TensorData::I32(vals) = &self.data {
+            write!(f, "[")?;
+            for (idx, v) in vals.iter().enumerate() {
+                if idx > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{v}")?;
+            }
+            return write!(f, "]");
+        }
+
         let Ok(vals) = self.to_f32_vec() else {
             return f.write_str("  <corrupt t1.58 buffer>");
         };
@@ -118,6 +133,54 @@ impl fmt::Display for TensorValue {
                 write!(f, "{v:.6}")?;
             }
             write!(f, "]")
+        }
+    }
+}
+
+/// Top-level runtime value returned by a Strata function or SSA expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RuntimeValue {
+    Tensor(TensorValue),
+    Tuple(Vec<TensorValue>),
+}
+
+impl RuntimeValue {
+    #[must_use]
+    pub fn as_tensor(&self) -> Option<&TensorValue> {
+        match self {
+            Self::Tensor(t) => Some(t),
+            Self::Tuple(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn into_tensor(self) -> Option<TensorValue> {
+        match self {
+            Self::Tensor(t) => Some(t),
+            Self::Tuple(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_tuple(&self) -> Option<&[TensorValue]> {
+        match self {
+            Self::Tensor(_) => None,
+            Self::Tuple(elems) => Some(elems),
+        }
+    }
+}
+
+impl fmt::Display for RuntimeValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tensor(t) => write!(f, "{t}"),
+            Self::Tuple(elems) => {
+                writeln!(f, "(")?;
+                for (idx, elem) in elems.iter().enumerate() {
+                    writeln!(f, "  [{idx}] {elem}")?;
+                }
+                write!(f, ")")
+            }
         }
     }
 }

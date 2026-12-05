@@ -1,14 +1,17 @@
 use std::fmt;
 
 use strata_syntax::Span;
-use strata_types::{Bf16, DType, DimExpr, DimParam, MemoryTier, PackedT158, TensorType};
+use strata_types::{
+    Bf16, DType, DimExpr, DimParam, MemoryTier, PackedT158, ReduceKind, Shape, SliceStart,
+    TensorType, ValueType,
+};
 
 use crate::id::{Arena, BlockId, FuncId, InstId, TypeId, ValueId};
 
 /// Top-level `TensorIR` compilation unit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Module {
-    pub types: Arena<TypeId, TensorType>,
+    pub types: Arena<TypeId, ValueType>,
     pub functions: Arena<FuncId, Function>,
 }
 
@@ -19,8 +22,13 @@ impl Module {
     }
 
     #[must_use]
-    pub fn type_of(&self, id: TypeId) -> Option<&TensorType> {
+    pub fn value_type_of(&self, id: TypeId) -> Option<&ValueType> {
         self.types.get(id)
+    }
+
+    #[must_use]
+    pub fn type_of(&self, id: TypeId) -> Option<&TensorType> {
+        self.types.get(id).and_then(ValueType::as_tensor)
     }
 }
 
@@ -49,6 +57,7 @@ pub struct FuncParam {
 pub enum ValueOrigin {
     Param(usize),
     Inst(InstId),
+    LoopParam(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +90,8 @@ pub enum BinaryOp {
     Add,
     Sub,
     Mul,
+    Div,
+    EqMask,
 }
 
 impl BinaryOp {
@@ -90,6 +101,8 @@ impl BinaryOp {
             Self::Add => "add",
             Self::Sub => "sub",
             Self::Mul => "mul",
+            Self::Div => "div",
+            Self::EqMask => "eq_mask",
         }
     }
 }
@@ -103,9 +116,16 @@ impl fmt::Display for BinaryOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {
     Neg,
+    Exp,
+    Log,
+    Rsqrt,
+    Sin,
+    Cos,
+    Tanh,
     Relu,
     Silu,
     Gelu,
+    GtZero,
 }
 
 impl UnaryOp {
@@ -113,9 +133,16 @@ impl UnaryOp {
     pub const fn mnemonic(self) -> &'static str {
         match self {
             Self::Neg => "neg",
+            Self::Exp => "exp",
+            Self::Log => "log",
+            Self::Rsqrt => "rsqrt",
+            Self::Sin => "sin",
+            Self::Cos => "cos",
+            Self::Tanh => "tanh",
             Self::Relu => "relu",
             Self::Silu => "silu",
             Self::Gelu => "gelu",
+            Self::GtZero => "gt_zero",
         }
     }
 }
@@ -131,6 +158,7 @@ pub enum ConstTensorData {
     F32(Vec<f32>),
     Bf16(Vec<Bf16>),
     T1_58(PackedT158),
+    I32(Vec<i32>),
 }
 
 impl ConstTensorData {
@@ -140,6 +168,7 @@ impl ConstTensorData {
             Self::F32(_) => DType::F32,
             Self::Bf16(_) => DType::Bf16,
             Self::T1_58(_) => DType::T1_58,
+            Self::I32(_) => DType::I32,
         }
     }
 
@@ -149,6 +178,7 @@ impl ConstTensorData {
             Self::F32(v) => v.len(),
             Self::Bf16(v) => v.len(),
             Self::T1_58(p) => p.len(),
+            Self::I32(v) => v.len(),
         }
     }
 
@@ -158,7 +188,16 @@ impl ConstTensorData {
     }
 }
 
-/// Phase 0 `TensorIR` opcodes (exhaustively matched across verifier, printer, and backends).
+/// Self-contained SSA region executed for each iteration of a bounded `ForLoop`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopBody {
+    pub iv: String,
+    pub iter_params: Vec<ValueId>,
+    pub insts: Vec<InstId>,
+    pub yield_values: Vec<ValueId>,
+}
+
+/// Exhaustively matched `TensorIR` opcodes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     ConstTensor {
@@ -185,8 +224,45 @@ pub enum Op {
         kind: UnaryOp,
         input: ValueId,
     },
+    Reduce {
+        kind: ReduceKind,
+        input: ValueId,
+        axis: usize,
+    },
+    Broadcast {
+        input: ValueId,
+        target: Shape,
+    },
+    Reshape {
+        input: ValueId,
+        target: Shape,
+    },
     Transpose {
         input: ValueId,
+        dim0: usize,
+        dim1: usize,
+    },
+    Slice {
+        input: ValueId,
+        axis: usize,
+        start: SliceStart,
+        len: DimExpr,
+    },
+    Concat {
+        lhs: ValueId,
+        rhs: ValueId,
+        axis: usize,
+    },
+    Gather {
+        src: ValueId,
+        indices: ValueId,
+        axis: usize,
+    },
+    ScatterAdd {
+        dst: ValueId,
+        indices: ValueId,
+        src: ValueId,
+        axis: usize,
     },
     Cast {
         input: ValueId,
@@ -198,6 +274,20 @@ pub enum Op {
     },
     PackT158 {
         input: ValueId,
+    },
+    MakeTuple {
+        elements: Vec<ValueId>,
+    },
+    TupleGet {
+        tuple: ValueId,
+        index: usize,
+    },
+    ForLoop {
+        start: DimExpr,
+        end: DimExpr,
+        step: DimExpr,
+        init_args: Vec<ValueId>,
+        body: LoopBody,
     },
     Call {
         callee: FuncId,

@@ -1,30 +1,47 @@
 use std::collections::{BTreeMap, HashMap};
 
 use strata_ir::{
-    BlockId, ConstTensorData, FuncId, Function, Module, Op, Terminator, ValueId, verify,
+    BlockId, ConstTensorData, FuncId, Function, InstId, Module, Op, Terminator, ValueId, verify,
 };
-use strata_types::{DimExpr, DimVarId, Shape};
+use strata_types::{DimExpr, DimVarId, Shape, SliceStart, ValueType};
 
 use crate::error::CpuExecError;
-use crate::ops::{
-    eval_binary, eval_cast, eval_fill, eval_matmul, eval_pack_t158, eval_transpose, eval_unary,
-    eval_unpack_t158,
+use crate::layout_ops::{
+    eval_broadcast, eval_concat, eval_gather, eval_reduce, eval_reshape, eval_scatter_add,
+    eval_slice, eval_transpose,
 };
-use crate::value::{TensorData, TensorValue};
+use crate::ops::{
+    eval_binary, eval_cast, eval_fill, eval_matmul, eval_pack_t158, eval_unary, eval_unpack_t158,
+};
+use crate::value::{RuntimeValue, TensorData, TensorValue};
 
 const MAX_CALL_DEPTH: usize = 64;
 
-/// Verify and execute `@main` on the deterministic CPU reference backend.
+/// Verify and execute `@main` returning a single tensor on the deterministic CPU oracle.
 pub fn run_main(module: &Module) -> Result<TensorValue, CpuExecError> {
     run_function(module, "main", &[])
 }
 
-/// Verify `module` and execute the named function with supplied concrete `TensorValue` inputs.
+/// Verify and execute the named function, unwrapping a single-tensor return value.
 pub fn run_function(
     module: &Module,
     name: &str,
     args: &[TensorValue],
 ) -> Result<TensorValue, CpuExecError> {
+    let val = run_function_value(module, name, args)?;
+    val.into_tensor().ok_or_else(|| {
+        CpuExecError::Internal(format!(
+            "function `@{name}` returned a tuple; call `run_function_value` instead"
+        ))
+    })
+}
+
+/// Verify `module` and execute the named function, supporting single-tensor and tuple returns.
+pub fn run_function_value(
+    module: &Module,
+    name: &str,
+    args: &[TensorValue],
+) -> Result<RuntimeValue, CpuExecError> {
     verify(module).map_err(CpuExecError::VerificationFailed)?;
 
     let (func_id, func) = module
@@ -39,7 +56,6 @@ pub fn run_function(
         });
     }
 
-    // Infer symbolic dimension parameters from concrete caller inputs.
     let mut dim_env: BTreeMap<DimVarId, DimExpr> = BTreeMap::new();
     for (param, arg) in func.params.iter().zip(args) {
         let param_ty = module
@@ -90,13 +106,22 @@ pub fn run_function(
     eval_function(module, func_id, &dim_env, args, 0)
 }
 
+struct ExecFrame<'a> {
+    module: &'a Module,
+    func: &'a Function,
+    dim_env: &'a BTreeMap<DimVarId, DimExpr>,
+    env: HashMap<ValueId, RuntimeValue>,
+    loop_env: HashMap<String, u64>,
+    depth: usize,
+}
+
 fn eval_function(
     module: &Module,
     func_id: FuncId,
     dim_env: &BTreeMap<DimVarId, DimExpr>,
     args: &[TensorValue],
     depth: usize,
-) -> Result<TensorValue, CpuExecError> {
+) -> Result<RuntimeValue, CpuExecError> {
     if depth >= MAX_CALL_DEPTH {
         return Err(CpuExecError::RecursionLimitExceeded(MAX_CALL_DEPTH));
     }
@@ -105,9 +130,9 @@ fn eval_function(
         .get(func_id)
         .ok_or_else(|| CpuExecError::Internal(format!("missing function {func_id}")))?;
 
-    let mut env: HashMap<ValueId, TensorValue> = HashMap::new();
+    let mut env: HashMap<ValueId, RuntimeValue> = HashMap::new();
     for (param, arg) in func.params.iter().zip(args) {
-        env.insert(param.value, arg.clone());
+        env.insert(param.value, RuntimeValue::Tensor(arg.clone()));
     }
 
     let entry = func
@@ -115,123 +140,302 @@ fn eval_function(
         .get(BlockId(0))
         .ok_or_else(|| CpuExecError::Internal(format!("function `{}` missing bb0", func.name)))?;
 
-    for &inst_id in &entry.insts {
-        let inst = func
-            .insts
-            .get(inst_id)
-            .ok_or_else(|| CpuExecError::Internal(format!("missing instruction {inst_id}")))?;
-        let res_ty_id = func
-            .values
-            .get(inst.result)
-            .ok_or_else(|| CpuExecError::Internal(format!("missing value {}", inst.result)))?
-            .ty;
-        let res_ty = module
-            .type_of(res_ty_id)
-            .ok_or_else(|| CpuExecError::Internal(format!("missing type {res_ty_id}")))?;
+    let mut frame = ExecFrame {
+        module,
+        func,
+        dim_env,
+        env,
+        loop_env: HashMap::new(),
+        depth,
+    };
 
-        let result_val = match &inst.op {
-            Op::ConstTensor { data } => {
-                let shape = resolve_concrete_shape(&res_ty.shape, dim_env, func)?;
-                let tensor_data = match data {
-                    ConstTensorData::F32(v) => TensorData::F32(v.clone()),
-                    ConstTensorData::Bf16(v) => TensorData::Bf16(v.clone()),
-                    ConstTensorData::T1_58(p) => TensorData::T1_58(p.clone()),
-                };
-                TensorValue {
-                    shape,
-                    tier: res_ty.tier,
-                    data: tensor_data,
-                }
-            }
-            Op::Fill { scalar } => {
-                let shape = resolve_concrete_shape(&res_ty.shape, dim_env, func)?;
-                eval_fill(res_ty.dtype, shape, res_ty.tier, *scalar)?
-            }
-            Op::MoveTier { src, from, to } => {
-                let val = lookup_val(&env, *src)?;
-                if val.tier != *from {
-                    return Err(CpuExecError::TierMismatch {
-                        expected: *from,
-                        found: val.tier,
-                    });
-                }
-                TensorValue {
-                    shape: val.shape.clone(),
-                    tier: *to,
-                    data: val.data.clone(),
-                }
-            }
-            Op::MatMul { lhs, rhs } => {
-                let l = lookup_val(&env, *lhs)?;
-                let r = lookup_val(&env, *rhs)?;
-                eval_matmul(l, r)?
-            }
-            Op::Binary { kind, lhs, rhs } => {
-                let l = lookup_val(&env, *lhs)?;
-                let r = lookup_val(&env, *rhs)?;
-                eval_binary(*kind, l, r)?
-            }
-            Op::Unary { kind, input } => {
-                let inp = lookup_val(&env, *input)?;
-                eval_unary(*kind, inp)?
-            }
-            Op::Transpose { input } => {
-                let inp = lookup_val(&env, *input)?;
-                eval_transpose(inp)?
-            }
-            Op::Cast { input, target } => {
-                let inp = lookup_val(&env, *input)?;
-                eval_cast(inp, *target)?
-            }
-            Op::UnpackT158 { input, target } => {
-                let inp = lookup_val(&env, *input)?;
-                eval_unpack_t158(inp, *target)?
-            }
-            Op::PackT158 { input } => {
-                let inp = lookup_val(&env, *input)?;
-                eval_pack_t158(inp)?
-            }
-            Op::Call {
-                callee,
-                dim_args,
-                args: arg_ids,
-            } => {
-                let callee_fn = module
-                    .functions
-                    .get(*callee)
-                    .ok_or_else(|| CpuExecError::Internal(format!("missing callee {callee}")))?;
-                let mut callee_dim_env: BTreeMap<DimVarId, DimExpr> = BTreeMap::new();
-                for (dp, da) in callee_fn.dim_params.iter().zip(dim_args) {
-                    let resolved = da.substitute(dim_env).ok_or_else(|| {
-                        CpuExecError::NonConcreteShape(format!(
-                            "failed to evaluate dim arg `{da}` in call to `@{}`",
-                            callee_fn.name
-                        ))
-                    })?;
-                    callee_dim_env.insert(dp.id, resolved);
-                }
-                let mut call_args = Vec::with_capacity(arg_ids.len());
-                for &aid in arg_ids {
-                    call_args.push(lookup_val(&env, aid)?.clone());
-                }
-                eval_function(module, *callee, &callee_dim_env, &call_args, depth + 1)?
-            }
-        };
-
-        env.insert(inst.result, result_val);
-    }
+    frame.eval_inst_list(&entry.insts)?;
 
     match entry.terminator {
-        Terminator::Return(ret_id) => Ok(lookup_val(&env, ret_id)?.clone()),
+        Terminator::Return(ret_id) => Ok(frame.lookup_val(ret_id)?.clone()),
     }
 }
 
-fn lookup_val(
-    env: &HashMap<ValueId, TensorValue>,
-    vid: ValueId,
-) -> Result<&TensorValue, CpuExecError> {
-    env.get(&vid)
-        .ok_or_else(|| CpuExecError::Internal(format!("undefined runtime value {vid}")))
+impl<'a> ExecFrame<'a> {
+    fn lookup_val(&self, vid: ValueId) -> Result<&RuntimeValue, CpuExecError> {
+        self.env
+            .get(&vid)
+            .ok_or_else(|| CpuExecError::Internal(format!("undefined runtime value {vid}")))
+    }
+
+    fn lookup_tensor(&self, vid: ValueId) -> Result<&TensorValue, CpuExecError> {
+        self.lookup_val(vid)?.as_tensor().ok_or_else(|| {
+            CpuExecError::Internal(format!(
+                "expected tensor runtime value for {vid}, found tuple"
+            ))
+        })
+    }
+
+    fn eval_inst_list(&mut self, inst_ids: &[InstId]) -> Result<(), CpuExecError> {
+        for &inst_id in inst_ids {
+            let inst =
+                self.func.insts.get(inst_id).ok_or_else(|| {
+                    CpuExecError::Internal(format!("missing instruction {inst_id}"))
+                })?;
+            let res_ty_id = self
+                .func
+                .values
+                .get(inst.result)
+                .ok_or_else(|| CpuExecError::Internal(format!("missing value {}", inst.result)))?
+                .ty;
+            let res_vty = self
+                .module
+                .value_type_of(res_ty_id)
+                .ok_or_else(|| CpuExecError::Internal(format!("missing type {res_ty_id}")))?;
+
+            let result_val = match &inst.op {
+                Op::ConstTensor { data } => {
+                    let res_ty = expect_tensor_vty(res_vty)?;
+                    let shape = resolve_concrete_shape(&res_ty.shape, self.dim_env, self.func)?;
+                    let tensor_data = match data {
+                        ConstTensorData::F32(v) => TensorData::F32(v.clone()),
+                        ConstTensorData::Bf16(v) => TensorData::Bf16(v.clone()),
+                        ConstTensorData::T1_58(p) => TensorData::T1_58(p.clone()),
+                        ConstTensorData::I32(v) => TensorData::I32(v.clone()),
+                    };
+                    RuntimeValue::Tensor(TensorValue {
+                        shape,
+                        tier: res_ty.tier,
+                        data: tensor_data,
+                    })
+                }
+                Op::Fill { scalar } => {
+                    let res_ty = expect_tensor_vty(res_vty)?;
+                    let shape = resolve_concrete_shape(&res_ty.shape, self.dim_env, self.func)?;
+                    RuntimeValue::Tensor(eval_fill(res_ty.dtype, shape, res_ty.tier, *scalar)?)
+                }
+                Op::MoveTier { src, from, to } => {
+                    let val = self.lookup_tensor(*src)?;
+                    if val.tier != *from {
+                        return Err(CpuExecError::TierMismatch {
+                            expected: *from,
+                            found: val.tier,
+                        });
+                    }
+                    RuntimeValue::Tensor(TensorValue {
+                        shape: val.shape.clone(),
+                        tier: *to,
+                        data: val.data.clone(),
+                    })
+                }
+                Op::MatMul { lhs, rhs } => RuntimeValue::Tensor(eval_matmul(
+                    self.lookup_tensor(*lhs)?,
+                    self.lookup_tensor(*rhs)?,
+                )?),
+                Op::Binary { kind, lhs, rhs } => RuntimeValue::Tensor(eval_binary(
+                    *kind,
+                    self.lookup_tensor(*lhs)?,
+                    self.lookup_tensor(*rhs)?,
+                )?),
+                Op::Unary { kind, input } => {
+                    RuntimeValue::Tensor(eval_unary(*kind, self.lookup_tensor(*input)?)?)
+                }
+                Op::Reduce { kind, input, axis } => {
+                    RuntimeValue::Tensor(eval_reduce(*kind, self.lookup_tensor(*input)?, *axis)?)
+                }
+                Op::Broadcast { input, target } => {
+                    let shape = resolve_concrete_shape(target, self.dim_env, self.func)?;
+                    RuntimeValue::Tensor(eval_broadcast(self.lookup_tensor(*input)?, shape)?)
+                }
+                Op::Reshape { input, target } => {
+                    let shape = resolve_concrete_shape(target, self.dim_env, self.func)?;
+                    RuntimeValue::Tensor(eval_reshape(self.lookup_tensor(*input)?, shape)?)
+                }
+                Op::Transpose { input, dim0, dim1 } => {
+                    RuntimeValue::Tensor(eval_transpose(self.lookup_tensor(*input)?, *dim0, *dim1)?)
+                }
+                Op::Slice {
+                    input,
+                    axis,
+                    start,
+                    len,
+                } => {
+                    let start_u64 = match start {
+                        SliceStart::Const(v) => *v,
+                        SliceStart::LoopVar { var, scale, bias } => {
+                            let iv = *self.loop_env.get(var).ok_or_else(|| {
+                                CpuExecError::Internal(format!("unbound loop variable `{var}`"))
+                            })?;
+                            iv.saturating_mul(*scale).saturating_add(*bias)
+                        }
+                    };
+                    let start_usize = usize::try_from(start_u64)
+                        .map_err(|_| CpuExecError::Internal("slice start overflow".to_owned()))?;
+                    let len_usize = resolve_concrete_dim(len, self.dim_env, self.func)?;
+                    RuntimeValue::Tensor(eval_slice(
+                        self.lookup_tensor(*input)?,
+                        *axis,
+                        start_usize,
+                        len_usize,
+                    )?)
+                }
+                Op::Concat { lhs, rhs, axis } => RuntimeValue::Tensor(eval_concat(
+                    self.lookup_tensor(*lhs)?,
+                    self.lookup_tensor(*rhs)?,
+                    *axis,
+                )?),
+                Op::Gather { src, indices, axis } => RuntimeValue::Tensor(eval_gather(
+                    self.lookup_tensor(*src)?,
+                    self.lookup_tensor(*indices)?,
+                    *axis,
+                )?),
+                Op::ScatterAdd {
+                    dst,
+                    indices,
+                    src,
+                    axis,
+                } => RuntimeValue::Tensor(eval_scatter_add(
+                    self.lookup_tensor(*dst)?,
+                    self.lookup_tensor(*indices)?,
+                    self.lookup_tensor(*src)?,
+                    *axis,
+                )?),
+                Op::Cast { input, target } => {
+                    RuntimeValue::Tensor(eval_cast(self.lookup_tensor(*input)?, *target)?)
+                }
+                Op::UnpackT158 { input, target } => {
+                    RuntimeValue::Tensor(eval_unpack_t158(self.lookup_tensor(*input)?, *target)?)
+                }
+                Op::PackT158 { input } => {
+                    RuntimeValue::Tensor(eval_pack_t158(self.lookup_tensor(*input)?)?)
+                }
+                Op::MakeTuple { elements } => {
+                    let mut out = Vec::with_capacity(elements.len());
+                    for &eid in elements {
+                        out.push(self.lookup_tensor(eid)?.clone());
+                    }
+                    RuntimeValue::Tuple(out)
+                }
+                Op::TupleGet { tuple, index } => {
+                    let elems = self.lookup_val(*tuple)?.as_tuple().ok_or_else(|| {
+                        CpuExecError::Internal(format!("tuple_get on non-tuple {tuple}"))
+                    })?;
+                    let elem = elems.get(*index).ok_or_else(|| {
+                        CpuExecError::Internal(format!("tuple_get index {index} out of bounds"))
+                    })?;
+                    RuntimeValue::Tensor(elem.clone())
+                }
+                Op::ForLoop {
+                    start,
+                    end,
+                    step,
+                    init_args,
+                    body,
+                } => {
+                    let s = resolve_concrete_dim_u64(start, self.dim_env, self.func)?;
+                    let e = resolve_concrete_dim_u64(end, self.dim_env, self.func)?;
+                    let st = resolve_concrete_dim_u64(step, self.dim_env, self.func)?;
+                    if st == 0 {
+                        return Err(CpuExecError::Internal("for loop step is 0".to_owned()));
+                    }
+                    let mut carried: Vec<TensorValue> = Vec::with_capacity(init_args.len());
+                    for &aid in init_args {
+                        carried.push(self.lookup_tensor(aid)?.clone());
+                    }
+                    let prev_iv = self.loop_env.get(&body.iv).copied();
+                    let mut cur = s;
+                    while cur < e {
+                        self.loop_env.insert(body.iv.clone(), cur);
+                        for (&pvid, val) in body.iter_params.iter().zip(&carried) {
+                            self.env.insert(pvid, RuntimeValue::Tensor(val.clone()));
+                        }
+                        self.eval_inst_list(&body.insts)?;
+                        let mut next_carried = Vec::with_capacity(body.yield_values.len());
+                        for &yvid in &body.yield_values {
+                            next_carried.push(self.lookup_tensor(yvid)?.clone());
+                        }
+                        carried = next_carried;
+                        cur = cur.saturating_add(st);
+                    }
+                    if let Some(prev) = prev_iv {
+                        self.loop_env.insert(body.iv.clone(), prev);
+                    } else {
+                        self.loop_env.remove(&body.iv);
+                    }
+                    if carried.len() == 1 {
+                        RuntimeValue::Tensor(carried.into_iter().next().ok_or_else(|| {
+                            CpuExecError::Internal("empty loop carried state".to_owned())
+                        })?)
+                    } else {
+                        RuntimeValue::Tuple(carried)
+                    }
+                }
+                Op::Call {
+                    callee,
+                    dim_args,
+                    args: arg_ids,
+                } => {
+                    let callee_fn = self.module.functions.get(*callee).ok_or_else(|| {
+                        CpuExecError::Internal(format!("missing callee {callee}"))
+                    })?;
+                    let mut callee_dim_env: BTreeMap<DimVarId, DimExpr> = BTreeMap::new();
+                    for (dp, da) in callee_fn.dim_params.iter().zip(dim_args) {
+                        let resolved = da.substitute(self.dim_env).ok_or_else(|| {
+                            CpuExecError::NonConcreteShape(format!(
+                                "failed to evaluate dim arg `{da}` in call to `@{}`",
+                                callee_fn.name
+                            ))
+                        })?;
+                        callee_dim_env.insert(dp.id, resolved);
+                    }
+                    let mut call_args = Vec::with_capacity(arg_ids.len());
+                    for &aid in arg_ids {
+                        call_args.push(self.lookup_tensor(aid)?.clone());
+                    }
+                    eval_function(
+                        self.module,
+                        *callee,
+                        &callee_dim_env,
+                        &call_args,
+                        self.depth + 1,
+                    )?
+                }
+            };
+
+            self.env.insert(inst.result, result_val);
+        }
+        Ok(())
+    }
+}
+
+fn expect_tensor_vty(vty: &ValueType) -> Result<&strata_types::TensorType, CpuExecError> {
+    vty.as_tensor()
+        .ok_or_else(|| CpuExecError::Internal(format!("expected Tensor type, found `{vty}`")))
+}
+
+fn resolve_concrete_dim_u64(
+    dim: &DimExpr,
+    dim_env: &BTreeMap<DimVarId, DimExpr>,
+    func: &Function,
+) -> Result<u64, CpuExecError> {
+    let sub = dim.substitute(dim_env).ok_or_else(|| {
+        CpuExecError::NonConcreteShape(format!(
+            "failed dimension substitution for `{}` in `@{}`",
+            dim.format_with(&func.dim_params),
+            func.name
+        ))
+    })?;
+    sub.as_const().ok_or_else(|| {
+        CpuExecError::NonConcreteShape(format!(
+            "dimension `{}` is not concrete in `@{}`",
+            sub.format_with(&func.dim_params),
+            func.name
+        ))
+    })
+}
+
+fn resolve_concrete_dim(
+    dim: &DimExpr,
+    dim_env: &BTreeMap<DimVarId, DimExpr>,
+    func: &Function,
+) -> Result<usize, CpuExecError> {
+    let v = resolve_concrete_dim_u64(dim, dim_env, func)?;
+    usize::try_from(v).map_err(|_| CpuExecError::Internal("dimension overflows usize".to_owned()))
 }
 
 fn resolve_concrete_shape(

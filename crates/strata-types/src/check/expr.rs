@@ -1,14 +1,76 @@
-use strata_syntax::ast::{BinaryAstOp, Expr, ExprKind, TypeExpr, UnaryAstOp};
+use strata_syntax::ast::{
+    BinaryAstOp, Block, DimAst, Expr, ExprKind, LoopInit, Stmt, TensorTypeExpr, UnaryAstOp,
+};
 use strata_syntax::{Diagnostic, Span, Spanned};
 
-use crate::check::{FnChecker, lower_type_expr};
+use crate::check::{FnChecker, lower_dim_ast, lower_tensor_type_expr};
 use crate::dtype::{Bf16, DType, PackedT158};
+use crate::shape::DimExpr;
 use crate::ty::{
-    TensorType, TypedBinaryOp, TypedConstData, TypedExpr, TypedExprKind, TypedUnaryOp,
+    TensorType, TypedBinaryOp, TypedConstData, TypedExpr, TypedExprKind, TypedUnaryOp, ValueType,
 };
 
 impl<'a> FnChecker<'a> {
-    pub(crate) fn check_expected_type(
+    pub(crate) fn check_expected_value_type(
+        &mut self,
+        expected: &ValueType,
+        actual: &ValueType,
+        actual_span: Span,
+        expected_span: Span,
+        context: &str,
+    ) {
+        match (expected, actual) {
+            (ValueType::Tensor(exp), ValueType::Tensor(act)) => {
+                self.check_expected_tensor_type(exp, act, actual_span, expected_span, context);
+            }
+            (ValueType::Tuple(exp), ValueType::Tuple(act)) => {
+                if exp.len() != act.len() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0206",
+                            format!(
+                                "tuple length mismatch in {context}: expected {} elements, found {}",
+                                exp.len(),
+                                act.len()
+                            ),
+                            actual_span,
+                        )
+                        .with_label(actual_span, format!("found {}-tuple", act.len()))
+                        .with_secondary_label(expected_span, format!("expected {}-tuple", exp.len()))
+                        .with_help("match the number of tuple elements"),
+                    );
+                    return;
+                }
+                for (idx, (e, a)) in exp.iter().zip(act).enumerate() {
+                    self.check_expected_tensor_type(
+                        e,
+                        a,
+                        actual_span,
+                        expected_span,
+                        &format!("{context} element {idx}"),
+                    );
+                }
+            }
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0203",
+                        format!(
+                            "type mismatch in {context}: expected `{}`, found `{}`",
+                            expected.format_with(self.dim_params),
+                            actual.format_with(self.dim_params)
+                        ),
+                        actual_span,
+                    )
+                    .with_label(actual_span, "tensor vs. tuple mismatch")
+                    .with_secondary_label(expected_span, "expected type declared here")
+                    .with_help("return or bind matching tensor/tuple structure"),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn check_expected_tensor_type(
         &mut self,
         expected: &TensorType,
         actual: &TensorType,
@@ -95,6 +157,32 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    pub(crate) fn require_tensor_expr(
+        &mut self,
+        expr: &Expr,
+        op_name: &str,
+    ) -> Option<(TypedExpr, TensorType)> {
+        let typed = self.check_expr(expr)?;
+        match &typed.ty {
+            ValueType::Tensor(t) => Some((typed.clone(), t.clone())),
+            ValueType::Tuple(_) => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0203",
+                        format!(
+                            "`{op_name}` expects a single Tensor, found tuple `{}`",
+                            typed.ty.format_with(self.dim_params)
+                        ),
+                        typed.span,
+                    )
+                    .with_label(typed.span, "expected a Tensor value")
+                    .with_help("destructure the tuple first via `let (a, b) = ...;`"),
+                );
+                None
+            }
+        }
+    }
+
     pub(crate) fn check_expr(&mut self, expr: &Expr) -> Option<TypedExpr> {
         match &expr.kind {
             ExprKind::Ident(name) => {
@@ -119,7 +207,7 @@ impl<'a> FnChecker<'a> {
                     None
                 }
             }
-            ExprKind::Number(_) => {
+            ExprKind::Int(_) | ExprKind::Float(_) => {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0203",
@@ -133,47 +221,263 @@ impl<'a> FnChecker<'a> {
                 );
                 None
             }
+            ExprKind::Tuple(elems) => {
+                let mut typed_elems = Vec::with_capacity(elems.len());
+                let mut elem_tys = Vec::with_capacity(elems.len());
+                for elem in elems {
+                    let (te, tt) = self.require_tensor_expr(elem, "tuple")?;
+                    typed_elems.push(te);
+                    elem_tys.push(tt);
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Tuple(typed_elems),
+                    ty: ValueType::Tuple(elem_tys),
+                    span: expr.span,
+                })
+            }
             ExprKind::Unary { op, operand } => {
-                let inner = self.check_expr(operand)?;
+                let (inner, inner_ty) = self.require_tensor_expr(operand, "neg")?;
                 match op {
-                    UnaryAstOp::Neg => {
-                        self.check_unary_operand("neg", TypedUnaryOp::Neg, inner, expr.span)
-                    }
+                    UnaryAstOp::Neg => self.check_unary_operand(
+                        "neg",
+                        TypedUnaryOp::Neg,
+                        inner,
+                        &inner_ty,
+                        expr.span,
+                    ),
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                let l = self.check_expr(lhs)?;
-                let r = self.check_expr(rhs)?;
+                let op_name = match op {
+                    BinaryAstOp::Add => "add",
+                    BinaryAstOp::Sub => "sub",
+                    BinaryAstOp::Mul => "mul",
+                    BinaryAstOp::Div => "div",
+                    BinaryAstOp::MatMul => "matmul",
+                };
+                let (l, lty) = self.require_tensor_expr(lhs, op_name)?;
+                let (r, rty) = self.require_tensor_expr(rhs, op_name)?;
                 match op {
-                    BinaryAstOp::Add => {
-                        self.check_binary_operands("add", TypedBinaryOp::Add, l, r, expr.span)
-                    }
-                    BinaryAstOp::Sub => {
-                        self.check_binary_operands("sub", TypedBinaryOp::Sub, l, r, expr.span)
-                    }
-                    BinaryAstOp::Mul => {
-                        self.check_binary_operands("mul", TypedBinaryOp::Mul, l, r, expr.span)
-                    }
-                    BinaryAstOp::MatMul => self.check_matmul_operands(l, r, expr.span),
+                    BinaryAstOp::Add => self.check_binary_operands(
+                        "add",
+                        TypedBinaryOp::Add,
+                        l,
+                        &lty,
+                        r,
+                        &rty,
+                        expr.span,
+                    ),
+                    BinaryAstOp::Sub => self.check_binary_operands(
+                        "sub",
+                        TypedBinaryOp::Sub,
+                        l,
+                        &lty,
+                        r,
+                        &rty,
+                        expr.span,
+                    ),
+                    BinaryAstOp::Mul => self.check_binary_operands(
+                        "mul",
+                        TypedBinaryOp::Mul,
+                        l,
+                        &lty,
+                        r,
+                        &rty,
+                        expr.span,
+                    ),
+                    BinaryAstOp::Div => self.check_binary_operands(
+                        "div",
+                        TypedBinaryOp::Div,
+                        l,
+                        &lty,
+                        r,
+                        &rty,
+                        expr.span,
+                    ),
+                    BinaryAstOp::MatMul => self.check_matmul_operands(l, &lty, r, &rty, expr.span),
                 }
             }
             ExprKind::Call {
                 callee,
-                type_args,
+                generic_args,
                 args,
-            } => self.check_call(callee, type_args, args, expr.span),
+            } => self.check_call(callee, generic_args, args, expr.span),
             ExprKind::TensorLit { ty, values } => self.check_tensor_lit(ty, values, expr.span),
             ExprKind::Fill { ty, value } => self.check_fill_expr(ty, value, expr.span),
+            ExprKind::ForLoop {
+                iv,
+                start,
+                end,
+                step,
+                inits,
+                body,
+            } => self.check_for_loop(iv, start, end, step.as_ref(), inits, body, expr.span),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_for_loop(
+        &mut self,
+        iv: &Spanned<String>,
+        start_ast: &DimAst,
+        end_ast: &DimAst,
+        step_ast: Option<&DimAst>,
+        inits: &[LoopInit],
+        body: &Block,
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let start = lower_dim_ast(start_ast, &self.dim_map, self.diagnostics)?;
+        let end = lower_dim_ast(end_ast, &self.dim_map, self.diagnostics)?;
+        let step = if let Some(s) = step_ast {
+            lower_dim_ast(s, &self.dim_map, self.diagnostics)?
+        } else {
+            DimExpr::constant(1)
+        };
+
+        if step.as_const() == Some(0) {
+            self.diagnostics.push(
+                Diagnostic::error("E0207", "`for` loop step must be strictly positive", span)
+                    .with_label(span, "step `0` causes an infinite loop")
+                    .with_help("use `step >= 1`"),
+            );
+            return None;
+        }
+        if let (Some(s), Some(e)) = (start.as_const(), end.as_const())
+            && e < s
+        {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0207",
+                    format!("`for` loop end ({e}) must be >= start ({s})"),
+                    span,
+                )
+                .with_label(span, "invalid loop range")
+                .with_help("ensure `start <= end`"),
+            );
+            return None;
+        }
+
+        let mut typed_inits = Vec::with_capacity(inits.len());
+        let mut carried_tys = Vec::with_capacity(inits.len());
+        for init in inits {
+            let (val, ty) = self.require_tensor_expr(&init.value, "for init")?;
+            typed_inits.push((init.name.node.clone(), val));
+            carried_tys.push(ty);
+        }
+
+        // Scope loop variables and carried state inside the loop body.
+        let saved_locals = self.locals.clone();
+        let saved_loop_vars = self.loop_vars.clone();
+        self.loop_vars.insert(iv.node.clone());
+        for ((name, _), ty) in typed_inits.iter().zip(&carried_tys) {
+            self.locals
+                .insert(name.clone(), ValueType::Tensor(ty.clone()));
+        }
+
+        let mut body_stmts = Vec::new();
+        let mut yielded: Option<TypedExpr> = None;
+        for stmt in &body.stmts {
+            if yielded.is_some() {
+                let s_span = match stmt {
+                    Stmt::Let { span, .. }
+                    | Stmt::Return { span, .. }
+                    | Stmt::Yield { span, .. } => *span,
+                };
+                self.diagnostics.push(
+                    Diagnostic::error("E0208", "unreachable statement after `yield`", s_span)
+                        .with_label(
+                            s_span,
+                            "`yield` must be the final statement of a `for` loop",
+                        )
+                        .with_help("remove statements following `yield`"),
+                );
+                continue;
+            }
+            match stmt {
+                Stmt::Let {
+                    pattern,
+                    ty,
+                    value,
+                    span: s_span,
+                } => {
+                    if let Some(ts) = self.check_let_stmt(pattern, ty.as_ref(), value, *s_span) {
+                        body_stmts.push(ts);
+                    }
+                }
+                Stmt::Yield { value, .. } => {
+                    yielded = self.check_expr(value);
+                }
+                Stmt::Return { span: r_span, .. } => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0208",
+                            "`return` is not permitted inside a `for` loop body",
+                            *r_span,
+                        )
+                        .with_label(*r_span, "use `yield` to pass updated loop-carried tensors")
+                        .with_help("replace `return` with `yield` and return after the loop"),
+                    );
+                }
+            }
+        }
+
+        self.locals = saved_locals;
+        self.loop_vars = saved_loop_vars;
+
+        let Some(yield_expr) = yielded else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0208",
+                    "`for` loop body is missing a `yield` statement",
+                    body.span,
+                )
+                .with_label(body.span, "expected `yield ...;` at end of loop body")
+                .with_help("yield the next iteration's loop-carried tensor(s)"),
+            );
+            return None;
+        };
+
+        let result_ty = if carried_tys.len() == 1 {
+            ValueType::Tensor(carried_tys[0].clone())
+        } else {
+            ValueType::Tuple(carried_tys)
+        };
+
+        self.check_expected_value_type(
+            &result_ty,
+            &yield_expr.ty,
+            yield_expr.span,
+            span,
+            "`for` loop `yield`",
+        );
+
+        let yield_values = match yield_expr.kind {
+            TypedExprKind::Tuple(elems) => elems,
+            _ => vec![yield_expr],
+        };
+
+        Some(TypedExpr {
+            kind: TypedExprKind::ForLoop {
+                iv: iv.node.clone(),
+                start,
+                end,
+                step,
+                inits: typed_inits,
+                body_stmts,
+                yield_values,
+            },
+            ty: result_ty,
+            span,
+        })
     }
 
     fn check_tensor_lit(
         &mut self,
-        ty_expr: &TypeExpr,
+        ty_expr: &TensorTypeExpr,
         values: &[Spanned<f64>],
         span: Span,
     ) -> Option<TypedExpr> {
-        let ty = lower_type_expr(ty_expr, &self.dim_map, self.diagnostics)?;
+        let ty = lower_tensor_type_expr(ty_expr, &self.dim_map, self.diagnostics)?;
         let Some(expected_len) = ty.shape.concrete_num_elements() else {
             self.diagnostics.push(
                 Diagnostic::error(
@@ -271,22 +575,47 @@ impl<'a> FnChecker<'a> {
                     }
                 }
             }
+            DType::I32 => {
+                let mut out = Vec::with_capacity(values.len());
+                for v in values {
+                    if !v.node.is_finite()
+                        || v.node.fract() != 0.0
+                        || v.node < f64::from(i32::MIN)
+                        || v.node > f64::from(i32::MAX)
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0207",
+                                format!("invalid `i32` literal `{}`", v.node),
+                                v.span,
+                            )
+                            .with_label(v.span, "must be a whole 32-bit signed integer")
+                            .with_help(
+                                "use integer literals such as `0`, `1`, `2` in `i32` tensors",
+                            ),
+                        );
+                        return None;
+                    }
+                    out.push(v.node as i32);
+                }
+                TypedConstData::I32(out)
+            }
         };
 
         Some(TypedExpr {
             kind: TypedExprKind::ConstTensor(data),
-            ty,
+            ty: ValueType::Tensor(ty),
             span,
         })
     }
 
     fn check_fill_expr(
         &mut self,
-        ty_expr: &TypeExpr,
+        ty_expr: &TensorTypeExpr,
         value: &Spanned<f64>,
         span: Span,
     ) -> Option<TypedExpr> {
-        let ty = lower_type_expr(ty_expr, &self.dim_map, self.diagnostics)?;
+        let ty = lower_tensor_type_expr(ty_expr, &self.dim_map, self.diagnostics)?;
         if !value.node.is_finite() {
             self.diagnostics.push(
                 Diagnostic::error("E0207", "`fill` scalar must be finite", value.span)
@@ -308,15 +637,26 @@ impl<'a> FnChecker<'a> {
             );
             return None;
         }
+        if ty.dtype == DType::I32 && value.node.fract() != 0.0 {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0207",
+                    format!("invalid `i32` fill value `{}`", value.node),
+                    value.span,
+                )
+                .with_label(value.span, "expected integer constant")
+                .with_help("use a whole integer value for `i32` tensors"),
+            );
+            return None;
+        }
         Some(TypedExpr {
             kind: TypedExprKind::Fill(value.node),
-            ty,
+            ty: ValueType::Tensor(ty),
             span,
         })
     }
 }
 
-/// Exhaustive conversion fix hint covering every `DType` pair.
 fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
     match (actual, expected) {
         (DType::T1_58, DType::F32 | DType::Bf16) => {
@@ -328,8 +668,14 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
         (DType::F32, DType::Bf16) | (DType::Bf16, DType::F32) => {
             format!("convert element type in registers via `cast<{expected}>(...)`")
         }
-        (DType::F32, DType::F32) | (DType::Bf16, DType::Bf16) | (DType::T1_58, DType::T1_58) => {
-            "element types already match".to_owned()
+        (DType::I32, DType::F32 | DType::Bf16 | DType::T1_58)
+        | (DType::F32 | DType::Bf16 | DType::T1_58, DType::I32) => {
+            "`i32` tensors are index-only tensors and cannot be cast to floating/ternary tensors"
+                .to_owned()
         }
+        (DType::F32, DType::F32)
+        | (DType::Bf16, DType::Bf16)
+        | (DType::T1_58, DType::T1_58)
+        | (DType::I32, DType::I32) => "element types already match".to_owned(),
     }
 }

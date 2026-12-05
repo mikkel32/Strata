@@ -123,6 +123,10 @@ impl<'src> Lexer<'src> {
                         TokenKind::Minus
                     }
                 }
+                b'.' if self.peek_at(1) == Some(b'.') => {
+                    self.pos += 2;
+                    TokenKind::DotDot
+                }
                 b'0'..=b'9' => {
                     if let Some(num) = self.lex_number(start) {
                         num
@@ -313,11 +317,17 @@ impl<'src> Lexer<'src> {
             "fn" => TokenKind::Fn,
             "let" => TokenKind::Let,
             "return" => TokenKind::Return,
+            "for" => TokenKind::For,
+            "in" => TokenKind::In,
+            "step" => TokenKind::Step,
+            "init" => TokenKind::Init,
+            "yield" => TokenKind::Yield,
             "Tensor" => TokenKind::TensorType,
             "tensor" => TokenKind::TensorLit,
             "fill" => TokenKind::Fill,
             "f32" => TokenKind::F32,
             "bf16" => TokenKind::Bf16,
+            "i32" => TokenKind::I32,
             "HBM" => TokenKind::Hbm,
             "SRAM" => TokenKind::Sram,
             "REG" => TokenKind::Reg,

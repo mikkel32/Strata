@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use strata_syntax::Span;
-use strata_types::{DimVarId, TensorType};
+use strata_types::{DimVarId, TensorType, ValueType};
 
 use crate::id::{InstId, TypeId, ValueId};
 use crate::ir::{Function, Module, Terminator, ValueOrigin};
@@ -53,16 +53,7 @@ pub fn verify(module: &Module) -> Result<(), Vec<VerifyError>> {
     let mut errors = Vec::new();
 
     for (ty_id, ty) in module.types.iter() {
-        if ty.shape.rank() == 0 {
-            errors.push(VerifyError::module_err(format!(
-                "{ty_id} has empty shape (rank 0 is illegal)"
-            )));
-        }
-        if ty.shape.has_zero_const() {
-            errors.push(VerifyError::module_err(format!(
-                "{ty_id} ({ty}) contains a zero-sized dimension"
-            )));
-        }
+        verify_value_type(ty_id, ty, &mut errors);
     }
 
     let mut fn_names: HashSet<&str> = HashSet::new();
@@ -81,6 +72,36 @@ pub fn verify(module: &Module) -> Result<(), Vec<VerifyError>> {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+fn verify_value_type(ty_id: TypeId, ty: &ValueType, errors: &mut Vec<VerifyError>) {
+    match ty {
+        ValueType::Tensor(t) => verify_tensor_type(ty_id, t, errors),
+        ValueType::Tuple(elems) => {
+            if elems.len() < 2 {
+                errors.push(VerifyError::module_err(format!(
+                    "{ty_id} tuple must have >= 2 elements, found {}",
+                    elems.len()
+                )));
+            }
+            for elem in elems {
+                verify_tensor_type(ty_id, elem, errors);
+            }
+        }
+    }
+}
+
+fn verify_tensor_type(ty_id: TypeId, ty: &TensorType, errors: &mut Vec<VerifyError>) {
+    if ty.shape.rank() == 0 {
+        errors.push(VerifyError::module_err(format!(
+            "{ty_id} has empty shape (rank 0 is illegal)"
+        )));
+    }
+    if ty.shape.has_zero_const() {
+        errors.push(VerifyError::module_err(format!(
+            "{ty_id} ({ty}) contains a zero-sized dimension"
+        )));
     }
 }
 
@@ -123,15 +144,28 @@ fn verify_function(module: &Module, func: &Function, errors: &mut Vec<VerifyErro
 
     let mut defined_values: HashSet<ValueId> = HashSet::new();
     for (idx, param) in func.params.iter().enumerate() {
-        if module.types.get(param.ty).is_none() {
-            errors.push(VerifyError::fn_err(
-                func,
-                Some(param.span),
-                format!(
-                    "param `{}` references unknown type {}",
-                    param.name, param.ty
-                ),
-            ));
+        match module.types.get(param.ty) {
+            Some(ValueType::Tensor(_)) => {}
+            Some(ValueType::Tuple(_)) => {
+                errors.push(VerifyError::fn_err(
+                    func,
+                    Some(param.span),
+                    format!(
+                        "param `{}` must be a single Tensor, not a tuple",
+                        param.name
+                    ),
+                ));
+            }
+            None => {
+                errors.push(VerifyError::fn_err(
+                    func,
+                    Some(param.span),
+                    format!(
+                        "param `{}` references unknown type {}",
+                        param.name, param.ty
+                    ),
+                ));
+            }
         }
         match func.values.get(param.value) {
             Some(vdef) => {
@@ -189,35 +223,18 @@ fn verify_function(module: &Module, func: &Function, errors: &mut Vec<VerifyErro
     }
 
     let mut seen_insts: HashSet<InstId> = HashSet::new();
+    let loop_vars: HashSet<String> = HashSet::new();
+
     for (block_id, block) in func.blocks.iter() {
-        for &inst_id in &block.insts {
-            if !seen_insts.insert(inst_id) {
-                errors.push(VerifyError::fn_err(
-                    func,
-                    None,
-                    format!("{inst_id} appears more than once in function blocks ({block_id})"),
-                ));
-                continue;
-            }
-            let Some(inst) = func.insts.get(inst_id) else {
-                errors.push(VerifyError::fn_err(
-                    func,
-                    None,
-                    format!("{block_id} references unknown instruction {inst_id}"),
-                ));
-                continue;
-            };
-
-            ops::verify_inst(module, func, inst_id, inst, &defined_values, errors);
-
-            if !defined_values.insert(inst.result) {
-                errors.push(VerifyError::fn_err(
-                    func,
-                    Some(inst.span),
-                    format!("duplicate SSA definition of value {}", inst.result),
-                ));
-            }
-        }
+        verify_inst_list(
+            module,
+            func,
+            &block.insts,
+            &mut defined_values,
+            &mut seen_insts,
+            &loop_vars,
+            errors,
+        );
 
         match block.terminator {
             Terminator::Return(ret_val) => {
@@ -244,23 +261,71 @@ fn verify_function(module: &Module, func: &Function, errors: &mut Vec<VerifyErro
     }
 }
 
+pub(crate) fn verify_inst_list(
+    module: &Module,
+    func: &Function,
+    inst_ids: &[InstId],
+    defined_values: &mut HashSet<ValueId>,
+    seen_insts: &mut HashSet<InstId>,
+    loop_vars: &HashSet<String>,
+    errors: &mut Vec<VerifyError>,
+) {
+    for &inst_id in inst_ids {
+        if !seen_insts.insert(inst_id) {
+            errors.push(VerifyError::fn_err(
+                func,
+                None,
+                format!("{inst_id} appears more than once in function regions"),
+            ));
+            continue;
+        }
+        let Some(inst) = func.insts.get(inst_id) else {
+            errors.push(VerifyError::fn_err(
+                func,
+                None,
+                format!("references unknown instruction {inst_id}"),
+            ));
+            continue;
+        };
+
+        ops::verify_inst(
+            module,
+            func,
+            inst_id,
+            inst,
+            defined_values,
+            seen_insts,
+            loop_vars,
+            errors,
+        );
+
+        if !defined_values.insert(inst.result) {
+            errors.push(VerifyError::fn_err(
+                func,
+                Some(inst.span),
+                format!("duplicate SSA definition of value {}", inst.result),
+            ));
+        }
+    }
+}
+
 pub(crate) fn value_type<'m>(
     module: &'m Module,
     func: &Function,
     vid: ValueId,
-) -> Option<&'m TensorType> {
+) -> Option<&'m ValueType> {
     let ty_id: TypeId = func.values.get(vid)?.ty;
     module.types.get(ty_id)
 }
 
-pub(crate) fn require_defined_type<'m>(
+pub(crate) fn require_defined_value_type<'m>(
     module: &'m Module,
     func: &Function,
     vid: ValueId,
     defined: &HashSet<ValueId>,
     span: Span,
     errors: &mut Vec<VerifyError>,
-) -> Option<&'m TensorType> {
+) -> Option<&'m ValueType> {
     if !defined.contains(&vid) {
         errors.push(VerifyError::fn_err(
             func,
@@ -278,4 +343,26 @@ pub(crate) fn require_defined_type<'m>(
         return None;
     };
     Some(ty)
+}
+
+pub(crate) fn require_defined_tensor<'m>(
+    module: &'m Module,
+    func: &Function,
+    vid: ValueId,
+    defined: &HashSet<ValueId>,
+    span: Span,
+    errors: &mut Vec<VerifyError>,
+) -> Option<&'m TensorType> {
+    let vty = require_defined_value_type(module, func, vid, defined, span, errors)?;
+    match vty {
+        ValueType::Tensor(t) => Some(t),
+        ValueType::Tuple(_) => {
+            errors.push(VerifyError::fn_err(
+                func,
+                Some(span),
+                format!("expected single Tensor operand for {vid}, found tuple `{vty}`"),
+            ));
+            None
+        }
+    }
 }

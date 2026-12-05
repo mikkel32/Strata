@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::fmt;
 
 use strata_syntax::Span;
-use strata_types::{DimParam, TensorType};
+use strata_types::{DimExpr, DimParam, TensorType, ValueType};
 
-use crate::id::{Arena, ArenaOverflowError, BlockId, FuncId, InstId, TypeId, ValueId};
+use crate::id::{Arena, ArenaId, ArenaOverflowError, BlockId, FuncId, InstId, TypeId, ValueId};
 use crate::ir::{
-    BasicBlock, FuncParam, Function, Inst, Module, Op, Terminator, ValueDef, ValueOrigin,
+    BasicBlock, FuncParam, Function, Inst, LoopBody, Module, Op, Terminator, ValueDef, ValueOrigin,
 };
 use crate::verify::{VerifyError, verify};
 
@@ -44,8 +44,8 @@ impl std::error::Error for IrBuildError {}
 /// Verified `TensorIR` module builder with structural type interning.
 #[derive(Debug, Default)]
 pub struct ModuleBuilder {
-    types: Arena<TypeId, TensorType>,
-    type_intern: HashMap<TensorType, TypeId>,
+    types: Arena<TypeId, ValueType>,
+    type_intern: HashMap<ValueType, TypeId>,
     functions: Arena<FuncId, Function>,
 }
 
@@ -55,13 +55,34 @@ impl ModuleBuilder {
         Self::default()
     }
 
+    /// Initialize a builder seeded with an existing module's types and functions.
+    pub fn from_module(module: &Module) -> Result<Self, IrBuildError> {
+        let mut builder = Self::new();
+        for (_, ty) in module.types.iter() {
+            builder.intern_value_type(ty.clone())?;
+        }
+        for (_, func) in module.functions.iter() {
+            builder.add_function(func.clone())?;
+        }
+        Ok(builder)
+    }
+
     pub fn intern_type(&mut self, ty: TensorType) -> Result<TypeId, IrBuildError> {
+        self.intern_value_type(ValueType::Tensor(ty))
+    }
+
+    pub fn intern_value_type(&mut self, ty: ValueType) -> Result<TypeId, IrBuildError> {
         if let Some(&existing) = self.type_intern.get(&ty) {
             return Ok(existing);
         }
         let id = self.types.push(ty.clone())?;
         self.type_intern.insert(ty, id);
         Ok(id)
+    }
+
+    #[must_use]
+    pub fn value_type_of(&self, id: TypeId) -> Option<&ValueType> {
+        self.types.get(id)
     }
 
     pub fn add_function(&mut self, func: Function) -> Result<FuncId, IrBuildError> {
@@ -79,7 +100,21 @@ impl ModuleBuilder {
     }
 }
 
-/// Single-block SSA function builder for Phase 0 `TensorIR`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopBounds {
+    pub start: DimExpr,
+    pub end: DimExpr,
+    pub step: DimExpr,
+}
+
+#[derive(Debug)]
+struct ActiveLoop {
+    iv: String,
+    iter_params: Vec<ValueId>,
+    insts: Vec<InstId>,
+}
+
+/// Structured SSA function builder supporting nested `ForLoop` regions.
 #[derive(Debug)]
 pub struct FunctionBuilder {
     name: String,
@@ -90,6 +125,7 @@ pub struct FunctionBuilder {
     values: Arena<ValueId, ValueDef>,
     insts: Arena<InstId, Inst>,
     entry_insts: Vec<InstId>,
+    loop_stack: Vec<ActiveLoop>,
 }
 
 impl FunctionBuilder {
@@ -109,6 +145,7 @@ impl FunctionBuilder {
             values: Arena::new(),
             insts: Arena::new(),
             entry_insts: Vec::new(),
+            loop_stack: Vec::new(),
         }
     }
 
@@ -134,19 +171,87 @@ impl FunctionBuilder {
     }
 
     pub fn emit(&mut self, op: Op, ty: TypeId, span: Span) -> Result<ValueId, IrBuildError> {
-        let next_inst_id =
-            crate::id::ArenaId::from_index(self.insts.len()).ok_or(ArenaOverflowError)?;
+        let next_inst_id = InstId::from_index(self.insts.len()).ok_or(ArenaOverflowError)?;
         let result = self.values.push(ValueDef {
             ty,
             origin: ValueOrigin::Inst(next_inst_id),
             span,
         })?;
         let inst_id = self.insts.push(Inst { result, op, span })?;
-        self.entry_insts.push(inst_id);
+        if let Some(active) = self.loop_stack.last_mut() {
+            active.insts.push(inst_id);
+        } else {
+            self.entry_insts.push(inst_id);
+        }
         Ok(result)
     }
 
+    /// Open a nested `ForLoop` region, returning the fresh loop-carried parameter `ValueId`s.
+    pub fn begin_loop(
+        &mut self,
+        iv: impl Into<String>,
+        init_tys: &[TypeId],
+        span: Span,
+    ) -> Result<Vec<ValueId>, IrBuildError> {
+        let mut iter_params = Vec::with_capacity(init_tys.len());
+        for (idx, &ty) in init_tys.iter().enumerate() {
+            let vid = self.values.push(ValueDef {
+                ty,
+                origin: ValueOrigin::LoopParam(idx),
+                span,
+            })?;
+            iter_params.push(vid);
+        }
+        self.loop_stack.push(ActiveLoop {
+            iv: iv.into(),
+            iter_params: iter_params.clone(),
+            insts: Vec::new(),
+        });
+        Ok(iter_params)
+    }
+
+    /// Close the innermost `ForLoop` region and emit the `Op::ForLoop` instruction.
+    pub fn end_loop(
+        &mut self,
+        bounds: LoopBounds,
+        init_args: Vec<ValueId>,
+        yield_values: Vec<ValueId>,
+        result_ty: TypeId,
+        span: Span,
+    ) -> Result<ValueId, IrBuildError> {
+        let active = self.loop_stack.pop().ok_or_else(|| {
+            IrBuildError::Internal("end_loop called with no active loop region".to_owned())
+        })?;
+        let body = LoopBody {
+            iv: active.iv,
+            iter_params: active.iter_params,
+            insts: active.insts,
+            yield_values,
+        };
+        self.emit(
+            Op::ForLoop {
+                start: bounds.start,
+                end: bounds.end,
+                step: bounds.step,
+                init_args,
+                body,
+            },
+            result_ty,
+            span,
+        )
+    }
+
+    #[must_use]
+    pub fn value_type_id(&self, vid: ValueId) -> Option<TypeId> {
+        self.values.get(vid).map(|v| v.ty)
+    }
+
     pub fn finish(self, return_value: ValueId) -> Result<Function, IrBuildError> {
+        if !self.loop_stack.is_empty() {
+            return Err(IrBuildError::Internal(
+                "function finished with unclosed loop region".to_owned(),
+            ));
+        }
         let mut blocks: Arena<BlockId, BasicBlock> = Arena::new();
         blocks.push(BasicBlock {
             insts: self.entry_insts,

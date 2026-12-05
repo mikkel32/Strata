@@ -1,0 +1,23 @@
+// Milestone 1 example: Differentiable 2-layer MLP with t1.58 STE weights,
+// residual connection, and bounded loop ready for `strata grad --vram-cap`.
+
+fn mlp_loss(
+    x_hbm: Tensor<f32, [4, 8], HBM>,
+    w1_master_hbm: Tensor<f32, [8, 8], HBM>,
+    w2_hbm: Tensor<f32, [8, 4], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let w1_master = load_reg(load_sram(w1_master_hbm));
+    let w2 = load_reg(load_sram(w2_hbm));
+
+    let w1_q_hbm = store_hbm(store_sram(pack_t158(w1_master)));
+    let w1_eff = unpack<f32>(load_reg(load_sram(w1_q_hbm)));
+
+    let h0 = matmul(x, w1_eff);
+    let h1 = silu(h0);
+    let h2 = gelu(add(h1, x));
+    let logits = matmul(h2, w2);
+    let sq = mul(logits, logits);
+    let loss = reduce_mean(reduce_mean(sq, 0), 1);
+    return store_hbm(store_sram(loss));
+}

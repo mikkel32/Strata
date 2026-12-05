@@ -1,4 +1,6 @@
-use crate::ast::{BinaryAstOp, Block, Expr, ExprKind, Stmt, UnaryAstOp};
+use crate::ast::{
+    BinaryAstOp, Block, Expr, ExprKind, GenericArg, LetPattern, LoopInit, Stmt, UnaryAstOp,
+};
 use crate::diagnostic::Diagnostic;
 use crate::parser::Parser;
 use crate::span::Spanned;
@@ -7,7 +9,7 @@ use crate::token::TokenKind;
 impl Parser {
     pub(crate) fn parse_block(&mut self) -> Option<Block> {
         let start = self
-            .expect(&TokenKind::LBrace, "start function body with `{`")?
+            .expect(&TokenKind::LBrace, "start block with `{`")?
             .span;
         let mut stmts = Vec::new();
         while !self.is_eof() && self.current().kind != TokenKind::RBrace {
@@ -33,7 +35,11 @@ impl Parser {
                     self.bump();
                     break;
                 }
-                TokenKind::RBrace | TokenKind::Let | TokenKind::Return | TokenKind::Fn => break,
+                TokenKind::RBrace
+                | TokenKind::Let
+                | TokenKind::Return
+                | TokenKind::Yield
+                | TokenKind::Fn => break,
                 _ => {
                     self.bump();
                 }
@@ -45,7 +51,7 @@ impl Parser {
         match self.current().kind {
             TokenKind::Let => {
                 let start = self.bump().span;
-                let name = self.expect_ident("variable name")?;
+                let pattern = self.parse_let_pattern()?;
                 let ty = if self.current().kind == TokenKind::Colon {
                     self.bump();
                     Some(self.parse_type()?)
@@ -58,7 +64,7 @@ impl Parser {
                     .expect(&TokenKind::Semicolon, "terminate `let` statement with `;`")?
                     .span;
                 Some(Stmt::Let {
-                    name,
+                    pattern,
                     ty,
                     value,
                     span: start.merge(end),
@@ -78,16 +84,30 @@ impl Parser {
                     span: start.merge(end),
                 })
             }
+            TokenKind::Yield => {
+                let start = self.bump().span;
+                let value = self.parse_expr_bp(0)?;
+                let end = self
+                    .expect(
+                        &TokenKind::Semicolon,
+                        "terminate `yield` statement with `;`",
+                    )?
+                    .span;
+                Some(Stmt::Yield {
+                    value,
+                    span: start.merge(end),
+                })
+            }
             TokenKind::FutureKeyword(kw) => {
                 let tok = self.bump();
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0100",
-                        format!("`{}` statement is not supported in Phase 0", kw.as_str()),
+                        format!("`{}` statement is not supported yet", kw.as_str()),
                         tok.span,
                     )
                     .with_label(tok.span, format!("reserved for {}", kw.target_phase()))
-                    .with_help("use `let` bindings and `return` statements in Phase 0"),
+                    .with_help("use `let`, `for`, `yield`, and `return` statements"),
                 );
                 None
             }
@@ -96,18 +116,59 @@ impl Parser {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0101",
-                        format!("expected `let` or `return` statement, found {}", tok.kind),
+                        format!(
+                            "expected `let`, `yield`, or `return` statement, found {}",
+                            tok.kind
+                        ),
                         tok.span,
                     )
                     .with_label(tok.span, "unexpected token in block")
-                    .with_help("statements in Phase 0 must start with `let` or `return`"),
+                    .with_help("statements must start with `let`, `yield`, or `return`"),
                 );
                 None
             }
         }
     }
 
-    /// Pratt parser for Strata value expressions (`+`, `-`, `*`, `@`, unary `-`, calls, literals).
+    fn parse_let_pattern(&mut self) -> Option<LetPattern> {
+        if self.current().kind == TokenKind::LParen {
+            let start = self.bump().span;
+            let mut names = Vec::new();
+            if self.current().kind != TokenKind::RParen {
+                loop {
+                    names.push(self.expect_ident("tuple binding name")?);
+                    if self.current().kind == TokenKind::Comma {
+                        self.bump();
+                        if self.current().kind == TokenKind::RParen {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let end = self
+                .expect(&TokenKind::RParen, "close tuple binding pattern with `)`")?
+                .span;
+            if names.len() < 2 {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0102",
+                        "tuple binding pattern must name at least 2 variables",
+                        start.merge(end),
+                    )
+                    .with_label(start.merge(end), "expected `(a, b, ...)`")
+                    .with_help("use `let x = ...;` for a single tensor binding"),
+                );
+                return None;
+            }
+            Some(LetPattern::Tuple(names, start.merge(end)))
+        } else {
+            self.expect_ident("variable name").map(LetPattern::Single)
+        }
+    }
+
+    /// Pratt parser for Strata value expressions (`+`, `-`, `*`, `/`, `@`, unary `-`, calls, loops, tuples).
     fn parse_expr_bp(&mut self, min_bp: u8) -> Option<Expr> {
         let mut lhs = self.parse_prefix_expr()?;
 
@@ -116,6 +177,7 @@ impl Parser {
                 TokenKind::Plus => (BinaryAstOp::Add, 1, 2),
                 TokenKind::Minus => (BinaryAstOp::Sub, 1, 2),
                 TokenKind::Star => (BinaryAstOp::Mul, 3, 4),
+                TokenKind::Slash => (BinaryAstOp::Div, 3, 4),
                 TokenKind::At => (BinaryAstOp::MatMul, 3, 4),
                 _ => break,
             };
@@ -155,32 +217,50 @@ impl Parser {
             }
             TokenKind::LParen => {
                 self.bump();
-                let inner = self.parse_expr_bp(0)?;
-                let close = self.expect(
-                    &TokenKind::RParen,
-                    "close parenthesized expression with `)`",
-                )?;
-                Some(Expr {
-                    kind: inner.kind,
-                    span: tok.span.merge(close.span),
-                })
+                let first = self.parse_expr_bp(0)?;
+                if self.current().kind == TokenKind::Comma {
+                    let mut elems = vec![first];
+                    while self.current().kind == TokenKind::Comma {
+                        self.bump();
+                        if self.current().kind == TokenKind::RParen {
+                            break;
+                        }
+                        elems.push(self.parse_expr_bp(0)?);
+                    }
+                    let close =
+                        self.expect(&TokenKind::RParen, "close tuple expression with `)`")?;
+                    Some(Expr {
+                        kind: ExprKind::Tuple(elems),
+                        span: tok.span.merge(close.span),
+                    })
+                } else {
+                    let close = self.expect(
+                        &TokenKind::RParen,
+                        "close parenthesized expression with `)`",
+                    )?;
+                    Some(Expr {
+                        kind: first.kind,
+                        span: tok.span.merge(close.span),
+                    })
+                }
             }
             TokenKind::Int(v) => {
                 self.bump();
                 Some(Expr {
-                    kind: ExprKind::Number(v as f64),
+                    kind: ExprKind::Int(v),
                     span: tok.span,
                 })
             }
             TokenKind::Float(v) => {
                 self.bump();
                 Some(Expr {
-                    kind: ExprKind::Number(v),
+                    kind: ExprKind::Float(v),
                     span: tok.span,
                 })
             }
             TokenKind::TensorLit => self.parse_tensor_lit(),
             TokenKind::Fill => self.parse_fill_expr(),
+            TokenKind::For => self.parse_for_expr(),
             TokenKind::Ident(name) => {
                 self.bump();
                 let callee = Spanned::new(name, tok.span);
@@ -202,7 +282,7 @@ impl Parser {
                     )
                     .with_label(tok.span, "expected an expression here")
                     .with_help(
-                        "use an identifier, function/op call, `tensor<...>(...)`, or `fill<...>(...)`",
+                        "use an identifier, op call, `tensor<...>(...)`, `fill<...>(...)`, or `for` loop",
                     ),
                 );
                 None
@@ -210,13 +290,81 @@ impl Parser {
         }
     }
 
+    fn parse_for_expr(&mut self) -> Option<Expr> {
+        let start_span = self.bump().span; // `for`
+        let iv = self.expect_ident("loop index variable")?;
+        self.expect(&TokenKind::In, "use `in start..end` in `for` loop header")?;
+        let start = self.parse_dim_bp(0)?;
+        self.expect(&TokenKind::DotDot, "separate loop bounds with `..`")?;
+        let end = self.parse_dim_bp(0)?;
+        let step = if self.current().kind == TokenKind::Step {
+            self.bump();
+            Some(self.parse_dim_bp(0)?)
+        } else {
+            None
+        };
+        self.expect(
+            &TokenKind::Init,
+            "declare loop-carried state with `init(acc = expr, ...)`",
+        )?;
+        self.expect(&TokenKind::LParen, "open `init(...)` with `(`")?;
+        let mut inits = Vec::new();
+        if self.current().kind != TokenKind::RParen {
+            loop {
+                let name = self.expect_ident("loop-carried variable name")?;
+                self.expect(&TokenKind::Eq, "bind loop-carried state with `name = expr`")?;
+                let value = self.parse_expr_bp(0)?;
+                let span = name.span.merge(value.span);
+                inits.push(LoopInit { name, value, span });
+                if self.current().kind == TokenKind::Comma {
+                    self.bump();
+                    if self.current().kind == TokenKind::RParen {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        let rparen = self.expect(&TokenKind::RParen, "close `init(...)` with `)`")?;
+        if inits.is_empty() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0102",
+                    "`for` loop `init(...)` must carry at least one SSA tensor",
+                    rparen.span,
+                )
+                .with_label(rparen.span, "at least one loop-carried tensor is required")
+                .with_help("write `for i in 0..4 init(acc = init_val) { ... yield next; }`"),
+            );
+            return None;
+        }
+        let body = self.parse_block()?;
+        let span = start_span.merge(body.span);
+        Some(Expr {
+            kind: ExprKind::ForLoop {
+                iv,
+                start,
+                end,
+                step,
+                inits,
+                body,
+            },
+            span,
+        })
+    }
+
     fn parse_call_suffix(&mut self, callee: Spanned<String>) -> Option<Expr> {
-        let mut type_args = Vec::new();
+        let mut generic_args = Vec::new();
         if self.current().kind == TokenKind::LAngle {
             self.bump();
             loop {
-                let dt = self.parse_dtype()?;
-                type_args.push(dt);
+                let arg = if self.current().kind == TokenKind::LBracket {
+                    GenericArg::Shape(self.parse_shape()?)
+                } else {
+                    GenericArg::DType(self.parse_dtype()?)
+                };
+                generic_args.push(arg);
                 if self.current().kind == TokenKind::Comma {
                     self.bump();
                     if self.current().kind == TokenKind::RAngle {
@@ -226,7 +374,7 @@ impl Parser {
                     break;
                 }
             }
-            self.expect(&TokenKind::RAngle, "close type argument list with `>`")?;
+            self.expect(&TokenKind::RAngle, "close generic argument list with `>`")?;
         }
 
         self.expect(
@@ -256,7 +404,7 @@ impl Parser {
         Some(Expr {
             kind: ExprKind::Call {
                 callee,
-                type_args,
+                generic_args,
                 args,
             },
             span,

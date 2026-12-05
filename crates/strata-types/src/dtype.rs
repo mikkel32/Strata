@@ -2,12 +2,13 @@ use std::fmt;
 
 use strata_syntax::ast::DTypeSyntax;
 
-/// First-class Phase 0 scalar/sub-byte element types.
+/// First-class scalar and sub-byte element types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DType {
     F32,
     Bf16,
     T1_58,
+    I32,
 }
 
 impl DType {
@@ -17,6 +18,7 @@ impl DType {
             DTypeSyntax::F32 => Self::F32,
             DTypeSyntax::Bf16 => Self::Bf16,
             DTypeSyntax::T1_58 => Self::T1_58,
+            DTypeSyntax::I32 => Self::I32,
         }
     }
 
@@ -26,15 +28,25 @@ impl DType {
             Self::F32 => "f32",
             Self::Bf16 => "bf16",
             Self::T1_58 => "t1.58",
+            Self::I32 => "i32",
         }
     }
 
-    /// Returns true if arithmetic, matmul, and activation ops may execute directly on this dtype.
+    /// Returns true if floating-point arithmetic, matmul, and activations may execute directly.
     #[must_use]
     pub const fn is_compute_capable(self) -> bool {
         match self {
             Self::F32 | Self::Bf16 => true,
-            Self::T1_58 => false,
+            Self::T1_58 | Self::I32 => false,
+        }
+    }
+
+    /// Returns true if this dtype participates in continuous differentiation (directly or via STE).
+    #[must_use]
+    pub const fn is_differentiable(self) -> bool {
+        match self {
+            Self::F32 | Self::Bf16 | Self::T1_58 => true,
+            Self::I32 => false,
         }
     }
 
@@ -43,10 +55,11 @@ impl DType {
     /// - `f32`: 4 bytes/element
     /// - `bf16`: 2 bytes/element
     /// - `t1.58`: 5 trits packed per byte via base-3 encoding (`ceil(N / 5)` bytes)
+    /// - `i32`: 4 bytes/element (signed 32-bit index tensor)
     #[must_use]
     pub const fn storage_bytes(self, num_elements: u64) -> u64 {
         match self {
-            Self::F32 => num_elements.saturating_mul(4),
+            Self::F32 | Self::I32 => num_elements.saturating_mul(4),
             Self::Bf16 => num_elements.saturating_mul(2),
             Self::T1_58 => num_elements.div_ceil(5),
         }

@@ -1,11 +1,14 @@
 pub mod error;
+pub mod f64_oracle;
 pub mod interp;
+mod layout_ops;
 pub mod ops;
 pub mod value;
 
 pub use error::CpuExecError;
-pub use interp::{run_function, run_main};
-pub use value::{TensorData, TensorValue};
+pub use f64_oracle::{run_function_f64, run_function_f64_inputs};
+pub use interp::{run_function, run_function_value, run_main};
+pub use value::{RuntimeValue, TensorData, TensorValue};
 
 #[cfg(test)]
 mod tests {

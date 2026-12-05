@@ -13,9 +13,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-autodiff"
+version = "0.1.0"
+dependencies = [
+ "strata-codegen-cpu",
+ "strata-ir",
+ "strata-syntax",
+ "strata-types",
+]
+
+[[package]]
 name = "strata-cli"
 version = "0.1.0"
 dependencies = [
+ "strata-autodiff",
  "strata-codegen-cpu",
  "strata-ir",
  "strata-syntax",

@@ -18,7 +18,7 @@ pub struct FunctionDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamDecl {
     pub name: Spanned<String>,
-    pub ty: TypeExpr,
+    pub ty: TensorTypeExpr,
     pub span: Span,
 }
 
@@ -27,6 +27,7 @@ pub enum DTypeSyntax {
     F32,
     Bf16,
     T1_58,
+    I32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,11 +38,30 @@ pub enum MemoryTierSyntax {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TypeExpr {
+pub struct TensorTypeExpr {
     pub dtype: Spanned<DTypeSyntax>,
     pub shape: ShapeExpr,
     pub tier: Spanned<MemoryTierSyntax>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeExpr {
+    Tensor(TensorTypeExpr),
+    Tuple {
+        elements: Vec<TensorTypeExpr>,
+        span: Span,
+    },
+}
+
+impl TypeExpr {
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Tensor(t) => t.span,
+            Self::Tuple { span, .. } => *span,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,21 +95,47 @@ pub enum DimAstKind {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GenericArg {
+    DType(Spanned<DTypeSyntax>),
+    Shape(ShapeExpr),
+}
+
+impl GenericArg {
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::DType(d) => d.span,
+            Self::Shape(s) => s.span,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub span: Span,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LetPattern {
+    Single(Spanned<String>),
+    Tuple(Vec<Spanned<String>>, Span),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Let {
-        name: Spanned<String>,
+        pattern: LetPattern,
         ty: Option<TypeExpr>,
         value: Expr,
         span: Span,
     },
     Return {
+        value: Expr,
+        span: Span,
+    },
+    Yield {
         value: Expr,
         span: Span,
     },
@@ -105,7 +151,15 @@ pub enum BinaryAstOp {
     Add,
     Sub,
     Mul,
+    Div,
     MatMul,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopInit {
+    pub name: Spanned<String>,
+    pub value: Expr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,7 +171,9 @@ pub struct Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Ident(String),
-    Number(f64),
+    Int(u64),
+    Float(f64),
+    Tuple(Vec<Expr>),
     Unary {
         op: UnaryAstOp,
         operand: Box<Expr>,
@@ -129,15 +185,23 @@ pub enum ExprKind {
     },
     Call {
         callee: Spanned<String>,
-        type_args: Vec<Spanned<DTypeSyntax>>,
+        generic_args: Vec<GenericArg>,
         args: Vec<Expr>,
     },
     TensorLit {
-        ty: TypeExpr,
+        ty: TensorTypeExpr,
         values: Vec<Spanned<f64>>,
     },
     Fill {
-        ty: TypeExpr,
+        ty: TensorTypeExpr,
         value: Spanned<f64>,
+    },
+    ForLoop {
+        iv: Spanned<String>,
+        start: DimAst,
+        end: DimAst,
+        step: Option<DimAst>,
+        inits: Vec<LoopInit>,
+        body: Block,
     },
 }

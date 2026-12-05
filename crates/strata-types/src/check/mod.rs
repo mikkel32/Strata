@@ -1,11 +1,13 @@
 mod calls;
 mod expr;
+mod layout;
 mod ops;
 
 use std::collections::{HashMap, HashSet};
 
 use strata_syntax::ast::{
-    DimAst, DimAstKind, DimBinOp, FunctionDecl, Program, ShapeExpr, Stmt, TypeExpr,
+    DimAst, DimAstKind, DimBinOp, FunctionDecl, LetPattern, Program, ShapeExpr, Stmt,
+    TensorTypeExpr, TypeExpr,
 };
 use strata_syntax::{Diagnostic, Span};
 
@@ -13,11 +15,13 @@ use crate::dtype::DType;
 use crate::shape::{DimExpr, DimParam, DimVarId, Shape};
 use crate::tier::MemoryTier;
 use crate::ty::{
-    FnParam, FnSignature, TensorType, TypedExpr, TypedFunction, TypedProgram, TypedStmt,
+    FnParam, FnSignature, TensorType, TypedExpr, TypedFunction, TypedPattern, TypedProgram,
+    TypedStmt, ValueType,
 };
 
 /// Type-check an entire parsed Strata program, verifying all symbolic shapes,
-/// element bitwidths (`f32`/`bf16`/`t1.58`), and memory-hierarchy tiers (`HBM`/`SRAM`/`REG`).
+/// element bitwidths (`f32`/`bf16`/`t1.58`/`i32`), memory-hierarchy tiers (`HBM`/`SRAM`/`REG`),
+/// tuples, and bounded `for` loops.
 pub fn check_program(program: &Program) -> Result<TypedProgram, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
     let mut signatures = Vec::with_capacity(program.functions.len());
@@ -117,7 +121,7 @@ fn lower_signature(func: &FunctionDecl, diagnostics: &mut Vec<Diagnostic>) -> Op
             );
             return None;
         }
-        let ty = lower_type_expr(&p.ty, &dim_map, diagnostics)?;
+        let ty = lower_tensor_type_expr(&p.ty, &dim_map, diagnostics)?;
         params.push(FnParam {
             name: p.name.node.clone(),
             ty,
@@ -125,7 +129,7 @@ fn lower_signature(func: &FunctionDecl, diagnostics: &mut Vec<Diagnostic>) -> Op
         });
     }
 
-    let ret_type = lower_type_expr(&func.ret_type, &dim_map, diagnostics)?;
+    let ret_type = lower_value_type_expr(&func.ret_type, &dim_map, diagnostics)?;
     Some(FnSignature {
         name: func.name.node.clone(),
         dim_params,
@@ -135,8 +139,27 @@ fn lower_signature(func: &FunctionDecl, diagnostics: &mut Vec<Diagnostic>) -> Op
     })
 }
 
-pub(crate) fn lower_type_expr(
+pub(crate) fn lower_value_type_expr(
     ty_expr: &TypeExpr,
+    dim_map: &HashMap<String, DimVarId>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<ValueType> {
+    match ty_expr {
+        TypeExpr::Tensor(t) => {
+            lower_tensor_type_expr(t, dim_map, diagnostics).map(ValueType::Tensor)
+        }
+        TypeExpr::Tuple { elements, .. } => {
+            let mut out = Vec::with_capacity(elements.len());
+            for elem in elements {
+                out.push(lower_tensor_type_expr(elem, dim_map, diagnostics)?);
+            }
+            Some(ValueType::Tuple(out))
+        }
+    }
+}
+
+pub(crate) fn lower_tensor_type_expr(
+    ty_expr: &TensorTypeExpr,
     dim_map: &HashMap<String, DimVarId>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<TensorType> {
@@ -146,7 +169,7 @@ pub(crate) fn lower_type_expr(
     Some(TensorType::new(dtype, shape, tier))
 }
 
-fn lower_shape_expr(
+pub(crate) fn lower_shape_expr(
     shape_expr: &ShapeExpr,
     dim_map: &HashMap<String, DimVarId>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -179,7 +202,7 @@ fn lower_shape_expr(
     Some(Shape::new(dims))
 }
 
-fn lower_dim_ast(
+pub(crate) fn lower_dim_ast(
     dim: &DimAst,
     dim_map: &HashMap<String, DimVarId>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -255,7 +278,8 @@ pub(crate) struct FnChecker<'a> {
     pub(crate) dim_params: &'a [DimParam],
     pub(crate) dim_map: HashMap<String, DimVarId>,
     pub(crate) signatures: &'a [FnSignature],
-    pub(crate) locals: HashMap<String, TensorType>,
+    pub(crate) locals: HashMap<String, ValueType>,
+    pub(crate) loop_vars: HashSet<String>,
     pub(crate) diagnostics: &'a mut Vec<Diagnostic>,
 }
 
@@ -271,7 +295,7 @@ impl<'a> FnChecker<'a> {
         }
         let mut locals = HashMap::new();
         for p in &sig.params {
-            locals.insert(p.name.clone(), p.ty.clone());
+            locals.insert(p.name.clone(), ValueType::Tensor(p.ty.clone()));
         }
         Self {
             sig,
@@ -279,6 +303,7 @@ impl<'a> FnChecker<'a> {
             dim_map,
             signatures,
             locals,
+            loop_vars: HashSet::new(),
             diagnostics,
         }
     }
@@ -290,64 +315,50 @@ impl<'a> FnChecker<'a> {
         for stmt in &func.body.stmts {
             if return_expr.is_some() {
                 let stmt_span = match stmt {
-                    Stmt::Let { span, .. } | Stmt::Return { span, .. } => *span,
+                    Stmt::Let { span, .. }
+                    | Stmt::Return { span, .. }
+                    | Stmt::Yield { span, .. } => *span,
                 };
                 self.diagnostics.push(
                     Diagnostic::error("E0208", "unreachable statement after `return`", stmt_span)
-                        .with_label(
-                            stmt_span,
-                            "statements after `return` are not allowed in Phase 0",
-                        )
+                        .with_label(stmt_span, "statements after `return` are not allowed")
                         .with_help("remove this statement or place it before `return`"),
                 );
                 continue;
             }
             match stmt {
                 Stmt::Let {
-                    name,
+                    pattern,
                     ty,
                     value,
                     span,
                 } => {
-                    let Some(val_expr) = self.check_expr(value) else {
-                        continue;
-                    };
-                    let bound_ty = if let Some(ann) = ty {
-                        let Some(expected_ty) =
-                            lower_type_expr(ann, &self.dim_map, self.diagnostics)
-                        else {
-                            continue;
-                        };
-                        self.check_expected_type(
-                            &expected_ty,
-                            &val_expr.ty,
-                            val_expr.span,
-                            ann.span,
-                            &format!("binding `{}`", name.node),
-                        );
-                        expected_ty
-                    } else {
-                        val_expr.ty.clone()
-                    };
-                    self.locals.insert(name.node.clone(), bound_ty.clone());
-                    typed_stmts.push(TypedStmt {
-                        name: name.node.clone(),
-                        ty: bound_ty,
-                        value: val_expr,
-                        span: *span,
-                    });
+                    if let Some(ts) = self.check_let_stmt(pattern, ty.as_ref(), value, *span) {
+                        typed_stmts.push(ts);
+                    }
                 }
                 Stmt::Return { value, .. } => {
                     if let Some(expr) = self.check_expr(value) {
-                        self.check_expected_type(
+                        self.check_expected_value_type(
                             &self.sig.ret_type,
                             &expr.ty,
                             expr.span,
-                            func.ret_type.span,
+                            func.ret_type.span(),
                             &format!("return value of `{}`", self.sig.name),
                         );
                         return_expr = Some(expr);
                     }
+                }
+                Stmt::Yield { span, .. } => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0208",
+                            "`yield` is only valid inside a `for` loop body",
+                            *span,
+                        )
+                        .with_label(*span, "unexpected `yield` outside `for`")
+                        .with_help("use `return` to return from a function"),
+                    );
                 }
             }
         }
@@ -380,6 +391,82 @@ impl<'a> FnChecker<'a> {
             signature: self.sig.clone(),
             stmts: typed_stmts,
             return_expr: ret_expr,
+        })
+    }
+
+    pub(crate) fn check_let_stmt(
+        &mut self,
+        pattern: &LetPattern,
+        ty: Option<&TypeExpr>,
+        value: &strata_syntax::ast::Expr,
+        span: Span,
+    ) -> Option<TypedStmt> {
+        let val_expr = self.check_expr(value)?;
+        let bound_ty = if let Some(ann) = ty {
+            let expected_ty = lower_value_type_expr(ann, &self.dim_map, self.diagnostics)?;
+            self.check_expected_value_type(
+                &expected_ty,
+                &val_expr.ty,
+                val_expr.span,
+                ann.span(),
+                "let binding",
+            );
+            expected_ty
+        } else {
+            val_expr.ty.clone()
+        };
+
+        let typed_pat = match pattern {
+            LetPattern::Single(name) => {
+                self.locals.insert(name.node.clone(), bound_ty.clone());
+                TypedPattern::Single(name.node.clone())
+            }
+            LetPattern::Tuple(names, pat_span) => {
+                let Some(elems) = bound_ty.as_tuple() else {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0203",
+                            format!(
+                                "cannot destructure non-tuple type `{}` into {} bindings",
+                                bound_ty.format_with(self.dim_params),
+                                names.len()
+                            ),
+                            *pat_span,
+                        )
+                        .with_label(*pat_span, "expected tuple value")
+                        .with_help("use a single identifier `let x = ...;`"),
+                    );
+                    return None;
+                };
+                if elems.len() != names.len() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0206",
+                            format!(
+                                "tuple destructuring arity mismatch: pattern has {} bindings, value has {}",
+                                names.len(),
+                                elems.len()
+                            ),
+                            *pat_span,
+                        )
+                        .with_label(*pat_span, format!("expected {} bindings", elems.len()))
+                        .with_help("match the number of names in `let (a, b, ...) = ...;`"),
+                    );
+                    return None;
+                }
+                for (n, t) in names.iter().zip(elems) {
+                    self.locals
+                        .insert(n.node.clone(), ValueType::Tensor(t.clone()));
+                }
+                TypedPattern::Tuple(names.iter().map(|n| n.node.clone()).collect())
+            }
+        };
+
+        Some(TypedStmt {
+            pattern: typed_pat,
+            ty: bound_ty,
+            value: val_expr,
+            span,
         })
     }
 }

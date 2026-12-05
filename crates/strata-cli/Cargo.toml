@@ -12,6 +12,7 @@ path = "src/main.rs"
 strata-syntax.workspace = true
 strata-types.workspace = true
 strata-ir.workspace = true
+strata-autodiff.workspace = true
 strata-codegen-cpu.workspace = true
 
 [lints]

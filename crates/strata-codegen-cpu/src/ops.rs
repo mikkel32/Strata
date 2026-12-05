@@ -34,23 +34,32 @@ pub fn eval_fill(
             };
             TensorData::T1_58(PackedT158::pack(&vec![trit; n])?)
         }
+        DType::I32 => TensorData::I32(vec![scalar as i32; n]),
     };
     Ok(TensorValue { shape, tier, data })
 }
 
-/// Deterministic row-major 2D matrix multiplication with `f32` accumulation
+/// Deterministic row-major 2D or batched N-D matrix multiplication with `f32` accumulation
 /// (matching NVIDIA Tensor Core BF16-in / FP32-accumulate semantics).
 pub fn eval_matmul(lhs: &TensorValue, rhs: &TensorValue) -> Result<TensorValue, CpuExecError> {
-    if lhs.shape.len() != 2 || rhs.shape.len() != 2 {
+    let rank = lhs.shape.len();
+    if rank < 2 || rhs.shape.len() != rank {
         return Err(CpuExecError::Internal(format!(
-            "matmul requires rank-2 tensors, got {:?} and {:?}",
+            "matmul requires matching rank >= 2 tensors, got {:?} and {:?}",
             lhs.shape, rhs.shape
         )));
     }
-    let m = lhs.shape[0];
-    let k = lhs.shape[1];
-    let k_rhs = rhs.shape[0];
-    let n = rhs.shape[1];
+    let batch_dims = &lhs.shape[..rank - 2];
+    if batch_dims != &rhs.shape[..rank - 2] {
+        return Err(CpuExecError::ShapeMismatch {
+            expected: lhs.shape.clone(),
+            found: rhs.shape.clone(),
+        });
+    }
+    let m = lhs.shape[rank - 2];
+    let k = lhs.shape[rank - 1];
+    let k_rhs = rhs.shape[rank - 2];
+    let n = rhs.shape[rank - 1];
     if k != k_rhs {
         return Err(CpuExecError::ShapeMismatch {
             expected: vec![k, n],
@@ -58,37 +67,55 @@ pub fn eval_matmul(lhs: &TensorValue, rhs: &TensorValue) -> Result<TensorValue, 
         });
     }
 
+    let batches: usize = batch_dims.iter().product();
+    let lhs_stride = m * k;
+    let rhs_stride = k * n;
+    let out_stride = m * n;
+
     let data = match (&lhs.data, &rhs.data) {
         (TensorData::F32(a), TensorData::F32(b)) => {
-            let mut out = vec![0.0_f32; m * n];
-            for i in 0..m {
-                for j in 0..n {
-                    let mut acc = 0.0_f32;
-                    for p in 0..k {
-                        acc += a[i * k + p] * b[p * n + j];
+            let mut out = vec![0.0_f32; batches * out_stride];
+            for batch in 0..batches {
+                let a_off = batch * lhs_stride;
+                let b_off = batch * rhs_stride;
+                let o_off = batch * out_stride;
+                for i in 0..m {
+                    for j in 0..n {
+                        let mut acc = 0.0_f32;
+                        for p in 0..k {
+                            acc += a[a_off + i * k + p] * b[b_off + p * n + j];
+                        }
+                        out[o_off + i * n + j] = acc;
                     }
-                    out[i * n + j] = acc;
                 }
             }
             TensorData::F32(out)
         }
         (TensorData::Bf16(a), TensorData::Bf16(b)) => {
-            let mut out = vec![Bf16::ZERO; m * n];
-            for i in 0..m {
-                for j in 0..n {
-                    let mut acc = 0.0_f32;
-                    for p in 0..k {
-                        acc += a[i * k + p].to_f32() * b[p * n + j].to_f32();
+            let mut out = vec![Bf16::ZERO; batches * out_stride];
+            for batch in 0..batches {
+                let a_off = batch * lhs_stride;
+                let b_off = batch * rhs_stride;
+                let o_off = batch * out_stride;
+                for i in 0..m {
+                    for j in 0..n {
+                        let mut acc = 0.0_f32;
+                        for p in 0..k {
+                            acc += a[a_off + i * k + p].to_f32() * b[b_off + p * n + j].to_f32();
+                        }
+                        out[o_off + i * n + j] = Bf16::from_f32(acc);
                     }
-                    out[i * n + j] = Bf16::from_f32(acc);
                 }
             }
             TensorData::Bf16(out)
         }
-        (TensorData::T1_58(_), TensorData::F32(_) | TensorData::Bf16(_) | TensorData::T1_58(_))
-        | (TensorData::F32(_) | TensorData::Bf16(_), TensorData::T1_58(_)) => {
+        (
+            TensorData::T1_58(_) | TensorData::I32(_),
+            TensorData::F32(_) | TensorData::Bf16(_) | TensorData::T1_58(_) | TensorData::I32(_),
+        )
+        | (TensorData::F32(_) | TensorData::Bf16(_), TensorData::T1_58(_) | TensorData::I32(_)) => {
             return Err(CpuExecError::Internal(
-                "t1.58 cannot execute matmul directly; unpack first".to_owned(),
+                "non-float dtype cannot execute matmul directly".to_owned(),
             ));
         }
         (TensorData::F32(_), TensorData::Bf16(_)) | (TensorData::Bf16(_), TensorData::F32(_)) => {
@@ -99,8 +126,11 @@ pub fn eval_matmul(lhs: &TensorValue, rhs: &TensorValue) -> Result<TensorValue, 
         }
     };
 
+    let mut out_shape = batch_dims.to_vec();
+    out_shape.push(m);
+    out_shape.push(n);
     Ok(TensorValue {
-        shape: vec![m, n],
+        shape: out_shape,
         tier: MemoryTier::Reg,
         data,
     })
@@ -122,6 +152,14 @@ pub fn eval_binary(
             BinaryOp::Add => x + y,
             BinaryOp::Sub => x - y,
             BinaryOp::Mul => x * y,
+            BinaryOp::Div => x / y,
+            BinaryOp::EqMask => {
+                if (x - y).abs() == 0.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
         }
     };
 
@@ -135,10 +173,13 @@ pub fn eval_binary(
                 .map(|(&x, &y)| Bf16::from_f32(apply(x.to_f32(), y.to_f32())))
                 .collect(),
         ),
-        (TensorData::T1_58(_), TensorData::F32(_) | TensorData::Bf16(_) | TensorData::T1_58(_))
-        | (TensorData::F32(_) | TensorData::Bf16(_), TensorData::T1_58(_)) => {
+        (
+            TensorData::T1_58(_) | TensorData::I32(_),
+            TensorData::F32(_) | TensorData::Bf16(_) | TensorData::T1_58(_) | TensorData::I32(_),
+        )
+        | (TensorData::F32(_) | TensorData::Bf16(_), TensorData::T1_58(_) | TensorData::I32(_)) => {
             return Err(CpuExecError::Internal(
-                "t1.58 cannot execute elementwise arithmetic directly".to_owned(),
+                "non-float dtype cannot execute elementwise arithmetic".to_owned(),
             ));
         }
         (TensorData::F32(_), TensorData::Bf16(_)) | (TensorData::Bf16(_), TensorData::F32(_)) => {
@@ -160,6 +201,12 @@ pub fn eval_unary(kind: UnaryOp, input: &TensorValue) -> Result<TensorValue, Cpu
     let apply = |x: f32| -> f32 {
         match kind {
             UnaryOp::Neg => -x,
+            UnaryOp::Exp => x.exp(),
+            UnaryOp::Log => x.ln(),
+            UnaryOp::Rsqrt => 1.0 / x.sqrt(),
+            UnaryOp::Sin => x.sin(),
+            UnaryOp::Cos => x.cos(),
+            UnaryOp::Tanh => x.tanh(),
             UnaryOp::Relu => {
                 if x > 0.0 {
                     x
@@ -174,6 +221,13 @@ pub fn eval_unary(kind: UnaryOp, input: &TensorValue) -> Result<TensorValue, Cpu
                 let inner = SQRT_2_OVER_PI * (x + COEFF * x * x * x);
                 0.5 * x * (1.0 + inner.tanh())
             }
+            UnaryOp::GtZero => {
+                if x > 0.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
         }
     };
 
@@ -184,62 +238,15 @@ pub fn eval_unary(kind: UnaryOp, input: &TensorValue) -> Result<TensorValue, Cpu
                 .map(|&x| Bf16::from_f32(apply(x.to_f32())))
                 .collect(),
         ),
-        TensorData::T1_58(_) => {
+        TensorData::T1_58(_) | TensorData::I32(_) => {
             return Err(CpuExecError::Internal(
-                "t1.58 cannot execute unary activation directly".to_owned(),
+                "non-float dtype cannot execute unary activation".to_owned(),
             ));
         }
     };
 
     Ok(TensorValue {
         shape: input.shape.clone(),
-        tier: MemoryTier::Reg,
-        data,
-    })
-}
-
-pub fn eval_transpose(input: &TensorValue) -> Result<TensorValue, CpuExecError> {
-    if input.shape.len() != 2 {
-        return Err(CpuExecError::Internal(format!(
-            "transpose requires rank-2 tensor, got {:?}",
-            input.shape
-        )));
-    }
-    let rows = input.shape[0];
-    let cols = input.shape[1];
-    let data = match &input.data {
-        TensorData::F32(v) => {
-            let mut out = vec![0.0_f32; rows * cols];
-            for r in 0..rows {
-                for c in 0..cols {
-                    out[c * rows + r] = v[r * cols + c];
-                }
-            }
-            TensorData::F32(out)
-        }
-        TensorData::Bf16(v) => {
-            let mut out = vec![Bf16::ZERO; rows * cols];
-            for r in 0..rows {
-                for c in 0..cols {
-                    out[c * rows + r] = v[r * cols + c];
-                }
-            }
-            TensorData::Bf16(out)
-        }
-        TensorData::T1_58(packed) => {
-            let trits = packed.unpack()?;
-            let mut out = vec![0_i8; rows * cols];
-            for r in 0..rows {
-                for c in 0..cols {
-                    out[c * rows + r] = trits[r * cols + c];
-                }
-            }
-            TensorData::T1_58(PackedT158::pack(&out)?)
-        }
-    };
-
-    Ok(TensorValue {
-        shape: vec![cols, rows],
         tier: MemoryTier::Reg,
         data,
     })
@@ -255,8 +262,11 @@ pub fn eval_cast(input: &TensorValue, target: DType) -> Result<TensorValue, CpuE
             TensorData::F32(v.iter().map(|&x| x.to_f32()).collect())
         }
         (TensorData::Bf16(v), DType::Bf16) => TensorData::Bf16(v.clone()),
-        (TensorData::T1_58(_), DType::F32 | DType::Bf16 | DType::T1_58)
-        | (TensorData::F32(_) | TensorData::Bf16(_), DType::T1_58) => {
+        (
+            TensorData::T1_58(_) | TensorData::I32(_),
+            DType::F32 | DType::Bf16 | DType::T1_58 | DType::I32,
+        )
+        | (TensorData::F32(_) | TensorData::Bf16(_), DType::T1_58 | DType::I32) => {
             return Err(CpuExecError::Internal(
                 "cast only converts between compute dtypes f32 and bf16".to_owned(),
             ));
@@ -285,9 +295,9 @@ pub fn eval_unpack_t158(input: &TensorValue, target: DType) -> Result<TensorValu
                 .map(|t| Bf16::from_f32(f32::from(t)))
                 .collect(),
         ),
-        DType::T1_58 => {
+        DType::T1_58 | DType::I32 => {
             return Err(CpuExecError::Internal(
-                "unpack_t158 target cannot be t1.58".to_owned(),
+                "unpack_t158 target must be f32 or bf16".to_owned(),
             ));
         }
     };
@@ -302,7 +312,7 @@ pub fn eval_pack_t158(input: &TensorValue) -> Result<TensorValue, CpuExecError> 
     let floats: Vec<f32> = match &input.data {
         TensorData::F32(v) => v.clone(),
         TensorData::Bf16(v) => v.iter().map(|&x| x.to_f32()).collect(),
-        TensorData::T1_58(_) => {
+        TensorData::T1_58(_) | TensorData::I32(_) => {
             return Err(CpuExecError::Internal(
                 "pack_t158 expects compute dtype f32 or bf16".to_owned(),
             ));

@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 def check_no_stubs() -> bool:
     """Defense-in-depth scan verifying zero todo!/unimplemented! macros in crates/."""
-    print("==> [1/7] Zero-stub static check (crates/)", flush=True)
+    print("==> [1/8] Zero-stub static check (crates/)", flush=True)
     pattern = re.compile(r"\b(todo|unimplemented)!\s*\(")
     violations: list[str] = []
     for rs_file in sorted((ROOT / "crates").rglob("*.rs")):
@@ -54,23 +54,40 @@ def main() -> int:
         return 1
 
     steps = [
-        ("[2/7] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
+        ("[2/8] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
         (
-            "[3/7] Strict Clippy lint",
+            "[3/8] Strict Clippy lint",
             ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
         ),
-        ("[4/7] Workspace tests", ["cargo", "test", "--workspace"]),
+        ("[4/8] Workspace tests", ["cargo", "test", "--workspace"]),
         (
-            "[5/7] CLI check smoke (examples/matmul.str)",
+            "[5/8] CLI check smoke (examples/matmul.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "check", "examples/matmul.str"],
         ),
         (
-            "[6/7] CLI ir smoke (examples/matmul.str)",
+            "[6/8] CLI ir smoke (examples/matmul.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "ir", "examples/matmul.str"],
         ),
         (
-            "[7/7] CLI run smoke (examples/matmul.str)",
+            "[7/8] CLI run smoke (examples/matmul.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "run", "examples/matmul.str"],
+        ),
+        (
+            "[8/8] CLI grad + remat smoke (examples/autodiff_mlp.str)",
+            [
+                "cargo",
+                "run",
+                "--quiet",
+                "-p",
+                "strata-cli",
+                "--",
+                "grad",
+                "examples/autodiff_mlp.str",
+                "--fn",
+                "mlp_loss",
+                "--vram-cap",
+                "300",
+            ],
         ),
     ]
 

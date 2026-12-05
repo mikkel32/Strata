@@ -38,8 +38,8 @@ impl FutureKeyword {
     #[must_use]
     pub const fn target_phase(self) -> &'static str {
         match self {
-            Self::Jagged => "Phase 2 (Sparse MoE Jagged Tensors)",
-            Self::Tile => "Phase 1 (TileIR Lowering)",
+            Self::Jagged => "Milestone 3 (Sparse MoE Jagged Tensors)",
+            Self::Tile => "Milestone 2 (TileIR Lowering)",
         }
     }
 }
@@ -50,6 +50,11 @@ pub enum TokenKind {
     Fn,
     Let,
     Return,
+    For,
+    In,
+    Step,
+    Init,
+    Yield,
     TensorType,
     TensorLit,
     Fill,
@@ -58,13 +63,14 @@ pub enum TokenKind {
     F32,
     Bf16,
     T1_58,
+    I32,
 
     // Active memory tiers
     Hbm,
     Sram,
     Reg,
 
-    // Future-phase reserved constructs (rejected with structured diagnostics)
+    // Future-phase reserved constructs
     FutureDType(FutureDType),
     FutureKeyword(FutureKeyword),
 
@@ -86,6 +92,7 @@ pub enum TokenKind {
     Colon,
     Semicolon,
     Arrow,
+    DotDot,
     Eq,
 
     // Operators
@@ -104,12 +111,18 @@ impl fmt::Display for TokenKind {
             Self::Fn => f.write_str("`fn`"),
             Self::Let => f.write_str("`let`"),
             Self::Return => f.write_str("`return`"),
+            Self::For => f.write_str("`for`"),
+            Self::In => f.write_str("`in`"),
+            Self::Step => f.write_str("`step`"),
+            Self::Init => f.write_str("`init`"),
+            Self::Yield => f.write_str("`yield`"),
             Self::TensorType => f.write_str("`Tensor`"),
             Self::TensorLit => f.write_str("`tensor`"),
             Self::Fill => f.write_str("`fill`"),
             Self::F32 => f.write_str("`f32`"),
             Self::Bf16 => f.write_str("`bf16`"),
             Self::T1_58 => f.write_str("`t1.58`"),
+            Self::I32 => f.write_str("`i32`"),
             Self::Hbm => f.write_str("`HBM`"),
             Self::Sram => f.write_str("`SRAM`"),
             Self::Reg => f.write_str("`REG`"),
@@ -130,6 +143,7 @@ impl fmt::Display for TokenKind {
             Self::Colon => f.write_str("`:`"),
             Self::Semicolon => f.write_str("`;`"),
             Self::Arrow => f.write_str("`->`"),
+            Self::DotDot => f.write_str("`..`"),
             Self::Eq => f.write_str("`=`"),
             Self::Plus => f.write_str("`+`"),
             Self::Minus => f.write_str("`-`"),

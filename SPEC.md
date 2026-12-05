@@ -204,3 +204,32 @@ Strata enforces a strict 3-level hardware memory ladder:
 - **Verification tolerances for future backends vs. CPU oracle:**
   - `f32`: max absolute error $\le 10^{-5}$
   - `bf16`: max absolute error $\le 10^{-2}$
+
+---
+
+## 6. Milestone 1 Extensions — Training Ops, Bounded Loops & Autodiff
+
+### 6.1 Extended Types & Tuples
+- `i32` is added as a non-differentiable 32-bit signed integer index dtype (`4 * N` bytes) for `gather` and `scatter_add`.
+- Functions and `for` loops may return flat tensor tuples `(Tensor<...>, Tensor<...>, ...)`, destructured with `let (a, b) = expr;`.
+
+### 6.2 Core Differentiable Ops (all operands & outputs in `REG`)
+- **Elementwise:** `add`/`+`, `sub`/`-`, `mul`/`*`, `div`/`/`, `neg`/`-`, `exp`, `log`, `rsqrt`, `sin`, `cos`, `tanh`, `relu`, `silu`, `gelu`, `gt_zero`, `eq_mask`.
+- **Batched MatMul:** `matmul(a, b)` / `a @ b` accepts rank $\ge 2$ tensors `[B..., M, K] @ [B..., K, N] -> [B..., M, N]`.
+- **Keepdim Reductions:** `reduce_sum(x, axis)`, `reduce_mean(x, axis)`, `reduce_max(x, axis)` preserve rank by setting `shape[axis] = 1`.
+- **Layout & Indexing:** `broadcast<[D0, ...]>(x)`, `reshape<[D0, ...]>(x)` (exact symbolic element product equality), `transpose(x[, d0, d1])`, `slice(x, axis, start, len)`, `concat(a, b, axis)`, `gather(src, idx, axis)`, `scatter_add(dst, idx, src, axis)`.
+
+### 6.3 Structured Bounded `for` Loops
+```strata
+let state = for i in 0..N step S init(acc = init_val) {
+    ...
+    yield next_acc;
+};
+```
+`ForLoop` carries SSA tensors across iterations with no mutable aliasing; loop index variables may parameterize affine `slice` offsets (`i`, `i * stride + bias`).
+
+### 6.4 Symbolic Reverse-Mode Autodiff & `vram_cap` Rematerialization (`strata-autodiff`)
+- Pure `TensorIR -> TensorIR` VJP pass (`strata grad <file.str> [--fn <name>] [--vram-cap <bytes>]`) emitting verified `@<name>_grad` functions returning `(value, grad_0, grad_1, ...)`.
+- Handles DAG fan-out accumulation across `REG`/`SRAM`/`HBM`, bounded loops, helper calls, and Straight-Through Estimator (STE) gradients through `unpack_t158` / `pack_t158`.
+- When `vram_cap` is specified, selectively recomputes cheap elementwise/unpack/layout/reduction subgraphs in the backward pass instead of saving them across the forward/backward boundary.
+

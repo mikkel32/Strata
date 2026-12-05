@@ -2,7 +2,7 @@ mod expr;
 
 use crate::ast::{
     DTypeSyntax, DimAst, DimAstKind, DimBinOp, FunctionDecl, MemoryTierSyntax, ParamDecl, Program,
-    ShapeExpr, TypeExpr,
+    ShapeExpr, TensorTypeExpr, TypeExpr,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::lex;
@@ -128,11 +128,16 @@ impl Parser {
     fn reject_future_attribute(&mut self) {
         let at_tok = self.bump();
         let next = self.current().clone();
-        if let TokenKind::Ident(attr_name) = &next.kind {
+        let attr_name = match &next.kind {
+            TokenKind::Ident(name) => Some(name.clone()),
+            TokenKind::Step => Some("step".to_owned()),
+            _ => None,
+        };
+        if let Some(attr_name) = attr_name {
             let span = at_tok.span.merge(next.span);
             let phase_info = match attr_name.as_str() {
                 "grad" | "remat" => Some("Phase 3 (Symbolic Reverse-Mode Autodiff)"),
-                "step" => Some("Phase 4 (Persistent Megakernel Compilation)"),
+                "step" | "megakernel" => Some("Phase 4 (Persistent Megakernel Compilation)"),
                 _ => None,
             };
             self.bump();
@@ -140,18 +145,20 @@ impl Parser {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0100",
-                        format!("attribute `@{attr_name}` is not supported in Phase 0"),
+                        format!(
+                            "attribute `@{attr_name}` is not supported as a surface decorator yet"
+                        ),
                         span,
                     )
                     .with_label(span, format!("reserved for {phase}"))
-                    .with_help("remove this attribute to compile against the Phase 0 v0.1 spec"),
+                    .with_help("use `strata grad <file.str>` for IR differentiation"),
                 );
                 return;
             }
             self.diagnostics.push(
                 Diagnostic::error("E0101", format!("unknown attribute `@{attr_name}`"), span)
                     .with_label(span, "unrecognized item attribute")
-                    .with_help("Phase 0 top-level items must begin with `fn`"),
+                    .with_help("top-level items must begin with `fn`"),
             );
         } else {
             self.diagnostics.push(
@@ -202,7 +209,7 @@ impl Parser {
             loop {
                 let param_name = self.expect_ident("parameter name")?;
                 self.expect(&TokenKind::Colon, "add `:` between parameter name and type")?;
-                let ty = self.parse_type()?;
+                let ty = self.parse_tensor_type()?;
                 let span = param_name.span.merge(ty.span);
                 params.push(ParamDecl {
                     name: param_name,
@@ -222,7 +229,7 @@ impl Parser {
         self.expect(&TokenKind::RParen, "close parameter list with `)`")?;
         self.expect(
             &TokenKind::Arrow,
-            "specify the return type with `-> Tensor<...>`",
+            "specify the return type with `-> Tensor<...>` or `-> (Tensor<...>, ...)`",
         )?;
         let ret_type = self.parse_type()?;
         let body = self.parse_block()?;
@@ -239,16 +246,59 @@ impl Parser {
     }
 
     pub(crate) fn parse_type(&mut self) -> Option<TypeExpr> {
+        if self.current().kind == TokenKind::LParen {
+            let start = self.bump().span;
+            let mut elements = Vec::new();
+            if self.current().kind != TokenKind::RParen {
+                loop {
+                    elements.push(self.parse_tensor_type()?);
+                    if self.current().kind == TokenKind::Comma {
+                        self.bump();
+                        if self.current().kind == TokenKind::RParen {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let end = self
+                .expect(&TokenKind::RParen, "close tuple type with `)`")?
+                .span;
+            if elements.len() < 2 {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0102",
+                        "tuple types must contain at least 2 tensor elements",
+                        start.merge(end),
+                    )
+                    .with_label(
+                        start.merge(end),
+                        "use a bare `Tensor<...>` for single outputs",
+                    )
+                    .with_help("write `(Tensor<...>, Tensor<...>)` for multi-tensor returns"),
+                );
+                return None;
+            }
+            return Some(TypeExpr::Tuple {
+                elements,
+                span: start.merge(end),
+            });
+        }
+        self.parse_tensor_type().map(TypeExpr::Tensor)
+    }
+
+    pub(crate) fn parse_tensor_type(&mut self) -> Option<TensorTypeExpr> {
         if let TokenKind::FutureKeyword(kw) = self.current().kind {
             let tok = self.bump();
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0100",
-                    format!("`{}` types are not supported in Phase 0", kw.as_str()),
+                    format!("`{}` types are not supported yet", kw.as_str()),
                     tok.span,
                 )
                 .with_label(tok.span, format!("reserved for {}", kw.target_phase()))
-                .with_help("use `Tensor<DType, [Dims...], Tier>` in Phase 0"),
+                .with_help("use `Tensor<DType, [Dims...], Tier>`"),
             );
             return None;
         }
@@ -256,13 +306,13 @@ impl Parser {
         let start = self
             .expect(
                 &TokenKind::TensorType,
-                "Phase 0 types have the form `Tensor<DType, [Dims...], Tier>`",
+                "tensor types have the form `Tensor<DType, [Dims...], Tier>`",
             )?
             .span;
         self.parse_type_angle_args(start)
     }
 
-    pub(crate) fn parse_type_angle_args(&mut self, start: Span) -> Option<TypeExpr> {
+    pub(crate) fn parse_type_angle_args(&mut self, start: Span) -> Option<TensorTypeExpr> {
         self.expect(&TokenKind::LAngle, "add `<DType, [Shape], Tier>`")?;
         let dtype = self.parse_dtype()?;
         self.expect(&TokenKind::Comma, "add `,` after element type")?;
@@ -272,7 +322,7 @@ impl Parser {
         let end = self
             .expect(&TokenKind::RAngle, "close type parameters with `>`")?
             .span;
-        Some(TypeExpr {
+        Some(TensorTypeExpr {
             dtype,
             shape,
             tier,
@@ -295,19 +345,23 @@ impl Parser {
                 self.bump();
                 Some(Spanned::new(DTypeSyntax::T1_58, tok.span))
             }
+            TokenKind::I32 => {
+                self.bump();
+                Some(Spanned::new(DTypeSyntax::I32, tok.span))
+            }
             TokenKind::FutureDType(dt) => {
                 self.bump();
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0100",
-                        format!(
-                            "sub-byte type `{}` is not supported in Phase 0",
-                            dt.as_str()
-                        ),
+                        format!("sub-byte type `{}` is not supported yet", dt.as_str()),
                         tok.span,
                     )
-                    .with_label(tok.span, "reserved for Phase 1 (Extended Sub-Byte Types)")
-                    .with_help("use one of the Phase 0 element types: `f32`, `bf16`, or `t1.58`"),
+                    .with_label(
+                        tok.span,
+                        "reserved for Phase 1 / Milestone 3 (Extended Sub-Byte Types)",
+                    )
+                    .with_help("use `f32`, `bf16`, `t1.58`, or `i32`"),
                 );
                 None
             }
@@ -316,13 +370,13 @@ impl Parser {
                     Diagnostic::error(
                         "E0101",
                         format!(
-                            "expected element type (`f32`, `bf16`, `t1.58`), found {}",
+                            "expected element type (`f32`, `bf16`, `t1.58`, `i32`), found {}",
                             tok.kind
                         ),
                         tok.span,
                     )
                     .with_label(tok.span, "expected dtype here")
-                    .with_help("specify `f32`, `bf16`, or `t1.58`"),
+                    .with_help("specify `f32`, `bf16`, `t1.58`, or `i32`"),
                 );
                 None
             }
@@ -364,7 +418,7 @@ impl Parser {
         }
     }
 
-    fn parse_shape(&mut self) -> Option<ShapeExpr> {
+    pub(crate) fn parse_shape(&mut self) -> Option<ShapeExpr> {
         let start = self
             .expect(&TokenKind::LBracket, "wrap tensor dimensions in `[...]`")?
             .span;
@@ -404,7 +458,7 @@ impl Parser {
     }
 
     /// Pratt parser for symbolic dimension algebra expressions (`M + N`, `2 * K`, `(M + 1) / 2`).
-    fn parse_dim_bp(&mut self, min_bp: u8) -> Option<DimAst> {
+    pub(crate) fn parse_dim_bp(&mut self, min_bp: u8) -> Option<DimAst> {
         let tok = self.current().clone();
         let mut lhs = match tok.kind {
             TokenKind::Int(v) => {
