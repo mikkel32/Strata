@@ -623,6 +623,22 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Intelligent VRAM-Budget Planner (`crates/strata-opt/src/vram_planner.rs`, `strata_torch.plan_vram_dinov3()`):**
   - Automatically solves highest-throughput `(micro_batch_size, grad_accum_steps, CheckpointPolicy, TeacherStorageMode)` fitting within live `free_vram_bytes * safety_fraction` (placing full 258M-param DINOv3 ViT-B/16 + 65k prototype heads + 2G/8L crops inside an 8 GiB RTX 2070 SUPER at `micro_batch=22`, `6,172.6 / 6,336.9 MiB`, and seamlessly switching to `BitcosSparse` Gram Teacher + selective checkpointing under tighter VRAM budgets).
 
+---
+
+## 36. Strata 7.0 Extensions — Milestone 33 (Zero-HBM Multi-Crop Vision Patchify, Varlen 2D Axial RoPE TC FlashAttention-2 & ViT Epilogues)
+
+- **Single-Kernel Zero-HBM Multi-Crop Augmentation + TC Patchify + iBOT Mask (`crates/strata-codegen-ptx/src/emit_vision_patchify.rs`):**
+  - `strata_rt_vision_multicrop_patchify_fwd` (`1` CTA = `16` patches, `28.0 KiB` XOR-swizzled SRAM `smem_a[24576]` + `smem_b[4096]`): samples every RGB pixel **EXACTLY ONCE** from raw `uint8` VRAM `[B, H_in, W_in, 3]` (bilinear RRC + hflip + brightness/contrast/saturation + solarization + ImageNet normalize with hoisted crop step/base and zero inner divisions for `P=16`), sweeps all `D/64` output blocks purely on Tensor Cores (`mma.sync`), substitutes iBOT `mask_tok` in-register, writes `[CLS]` + `R` register tokens and exact 2D patch coordinates `[-1, 1]^2` (sentinel `-1000.0` on special tokens), with ZERO intermediate resized RGB tensors in HBM.
+  - Exact backward via crop-parallel `strata_rt_vision_patchify_bwd_tokens` (`Grid=(ceil(D/128), N_crops, 1)`) + 1-sample-per-pixel unmasked extractor `strata_rt_vision_patchify_bwd_extract` feeding a single TC GEMM `dW = X^T @ dY`. `0` spills across `sm_75`/`sm_80`/`sm_90` (`61`/`48`/`48` regs).
+- **Packed Varlen Block-Diagonal Bidirectional TC FlashAttention-2 + Fused 2D Axial RoPE (`crates/strata-codegen-ptx/src/emit_varlen_vit_attn.rs`):**
+  - Processes heterogeneous DINOv3 global (`201` tokens) and local (`41` tokens) crops packed contiguously via `cu_seqlens` and `tile_map` with zero padding waste (`D_head=64`, `0` spills across `sm_75`/`sm_80`/`sm_90`: `173`/`174`/`134` regs).
+  - Applies exact 2D Axial RoPE (`dims 0..31` by `y`, `dims 32..63` by `x`, exact identity when `coords.y < -500` for `[CLS]` & registers) directly inside SRAM/registers during both forward and 5-MMA LSE-recomputed backward (with fused inverse 2D Axial RoPE on `dQ`/`dK` and direct half-precision `dK`/`dV` stores).
+- **Fused ViT Block Epilogues (`crates/strata-codegen-ptx/src/emit_vit_epilogue.rs`):**
+  - Zero-spill (`29–32` regs across `sm_75`/`sm_80`/`sm_90`) `vit_layernorm` (warp-shuffle mean/rstd), `vit_layerscale_droppath_res` (single-pass Bias + LayerScale + stateless counter-based Philox-4x32 DropPath + Residual Add), and `vit_gelu_bias` (tanh-approx GELU).
+- **Live RTX 2070 SUPER Verification (`m33_vision_pipeline.rs`, `bench/suites/race_m33_vision_pipeline.py`):**
+  - Live `torch.autograd.gradcheck` PASSED on CUDA for all 5 vision ops; FP64/PyTorch parity `<= 1.82e-3` (patchify) and `<= 1.39e-4` (varlen 2D-RoPE attn).
+  - Live DINOv3 multi-crop race (`B=16`: `32×224px + 128×96px = 11,680` packed tokens, `D=768, H=12`): Patchify **`3.807 ms` (`102.6 MiB`) vs PyTorch `10.246 ms` (`171.7 MiB`) = `2.69×` faster & `1.67×` less VRAM**; Varlen 2D-RoPE Attn **`2.220 ms` (`70.4 MiB`) vs PyTorch `13.423 ms` (`100.8 MiB`) = `6.05×` faster & `1.43×` less VRAM**.
+
 
 
 

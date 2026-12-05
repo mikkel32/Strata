@@ -24,20 +24,22 @@ use strata_runtime::{CompiledFusedModule, CuStream, CudaSession};
 use strata_syntax::parse_with_imports;
 use strata_types::check_program;
 
+mod vision_ffi;
+
 struct CompiledStrModule {
     module: Module,
     fused: CompiledFusedModule,
 }
 
-struct StrataPyState {
+pub(crate) struct StrataPyState {
     modules: ManuallyDrop<HashMap<u64, CompiledStrModule>>,
     next_handle: u64,
-    kernels: ManuallyDrop<GpuKernelLib<'static>>,
+    pub(crate) kernels: ManuallyDrop<GpuKernelLib<'static>>,
     session_ptr: *mut CudaSession,
 }
 
 impl StrataPyState {
-    fn session(&self) -> &CudaSession {
+    pub(crate) fn session(&self) -> &CudaSession {
         // SAFETY: `session_ptr` was allocated via `Box::into_raw` and lives until `Drop` frees it
         // AFTER `modules` and `kernels` are dropped.
         unsafe { &*self.session_ptr }
@@ -74,11 +76,11 @@ fn clear_error() {
     LAST_ERROR.with(|e| e.borrow_mut().clear());
 }
 
-fn raw_stream(stream_u64: u64) -> CuStream {
+pub(crate) fn raw_stream(stream_u64: u64) -> CuStream {
     ptr::without_provenance_mut::<c_void>(stream_u64 as usize)
 }
 
-fn with_state<F>(f: F) -> i32
+pub(crate) fn with_state<F>(f: F) -> i32
 where
     F: FnOnce(&mut StrataPyState) -> Result<(), String>,
 {

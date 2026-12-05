@@ -43,6 +43,8 @@ PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` +
 | Suite E | **FlashAttention-2 TC Bwd (5× `mma.sync` FP16, M27)** | `B=8,T=256,H=4,D=64` | **0.150** | **4.48** | 12.4% (Compute) | **12.06** | `0.294 ms` (PyTorch FP16 SDPA) | **Strata `1.97×` faster than PyTorch 2.6 FP16 SDPA** |
 | Suite E | **FlashAttention-2 TC Fwd/Bwd (`mma.sync`, M27)** | `B=8,T=1024,H=8,D=64` | **0.359 / 1.239** | **23.9 / 17.3** | 66.0% (Compute) | **64.5** | `0.793 / 2.051 ms` (FP16 SDPA) | **Strata `2.21×` Fwd / `1.65×` Bwd faster (`0` $T^2$ HBM)** |
 | Suite E | **FlashAttention-2 TC Fwd/Bwd (`D=128`, M27)** | `B=4,T=512,H=8,D=128` | **0.147 / 0.539** | **14.6 / 10.0** | 40.3% (Compute) | **16.1** | `0.176 / 0.772 ms` (FP16 SDPA) | **Strata `1.19×` Fwd / `1.43×` Bwd faster (`32 KiB` SRAM)** |
+| Suite H | **Zero-HBM Multi-Crop Aug+Patchify+iBOT (M33 Fwd+Bwd)** | `B=16: 32G 224px + 128L 96px` | **3.807** | — | — | **102.6** | `10.246 ms` (`171.7 MiB` PyTorch) | **Strata `2.69×` faster, `1.67×` less VRAM, `gradcheck` OK** |
+| Suite H | **Varlen Bidirectional TC FlashAttn-2 + 2D Axial RoPE (M33)** | `11,680 packed tok, D=768, H=12` | **2.220** | — | — | **70.4** | `13.423 ms` (`100.8 MiB` FP16 SDPA) | **Strata `6.05×` faster, `1.43×` less VRAM, `gradcheck` OK** |
 | Suite E | KV-Cache `M=1` `t1.58 TwoBitFast` Decode | `4L D=256 E=8 (439.5 tok/s)` | **2.275** | — | — | 452.07 | N/A | **`2.28×` faster vs v3.0 (`192.7 tok/s`)** |
 
 ---

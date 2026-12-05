@@ -13,6 +13,7 @@ mod executor_ops;
 mod ffi;
 pub mod gpu_ops;
 mod gpu_ops_nd;
+mod gpu_ops_vision;
 pub mod hw_probe;
 pub mod nccl;
 pub mod pretrain;

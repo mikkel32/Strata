@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 
-use strata_codegen_ptx::{PtxTarget, emit_runtime_ops_ptx};
+use strata_codegen_ptx::{PtxTarget, emit_runtime_ops_ptx, emit_vision_runtime_ptx};
 
 use crate::{CuFunction, CuStream, CudaSession, DeviceBuffer, LoadedModule, RuntimeError};
 
@@ -18,6 +18,7 @@ pub struct GpuKernelLib<'a> {
     pub session: &'a CudaSession,
     pub target: PtxTarget,
     module: LoadedModule,
+    vision_module: RefCell<Option<LoadedModule>>,
     func_cache: RefCell<HashMap<String, CuFunction>>,
     active_stream: Cell<CuStream>,
 }
@@ -38,6 +39,7 @@ impl<'a> GpuKernelLib<'a> {
             session,
             target,
             module,
+            vision_module: RefCell::new(None),
             func_cache: RefCell::new(HashMap::new()),
             active_stream: Cell::new(ptr::null_mut()),
         })
@@ -78,6 +80,53 @@ impl<'a> GpuKernelLib<'a> {
             }
         };
         // SAFETY: `func` belongs to `self.module` on `self.session` and `params` matches the kernel ABI.
+        unsafe {
+            self.session.launch_function_on_stream(
+                func,
+                grid,
+                block,
+                0,
+                self.active_stream.get(),
+                params,
+            )
+        }
+    }
+
+    /// Lazily compile Strata 7.0's Vision/DINOv3 PTX module on first use and launch `name`
+    /// asynchronously onto `active_stream` (100% CUDA Graph capture-safe).
+    pub(crate) fn launch_vision(
+        &self,
+        name: &str,
+        grid: (u32, u32, u32),
+        block: (u32, u32, u32),
+        params: &mut [*mut c_void],
+    ) -> Result<(), RuntimeError> {
+        if grid.0 == 0 || grid.1 == 0 || grid.2 == 0 {
+            return Ok(());
+        }
+        let cached = { self.func_cache.borrow().get(name).copied() };
+        let func = match cached {
+            Some(f) => f,
+            None => {
+                if self.vision_module.borrow().is_none() {
+                    let ptx = emit_vision_runtime_ptx(self.target).map_err(|e| {
+                        RuntimeError::InvalidArgument(format!("vision PTX emit failed: {e}"))
+                    })?;
+                    let loaded = self.session.load_ptx(&ptx)?;
+                    *self.vision_module.borrow_mut() = Some(loaded);
+                }
+                let f = {
+                    let borrow = self.vision_module.borrow();
+                    let vmod = borrow.as_ref().ok_or_else(|| {
+                        RuntimeError::InvalidArgument("vision module not loaded".to_owned())
+                    })?;
+                    self.session.get_function(vmod, name)?
+                };
+                self.func_cache.borrow_mut().insert(name.to_owned(), f);
+                f
+            }
+        };
+        // SAFETY: `func` belongs to `self.vision_module` on `self.session` and matches the kernel ABI.
         unsafe {
             self.session.launch_function_on_stream(
                 func,

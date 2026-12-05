@@ -23,6 +23,9 @@ mod emit_superopt_tc;
 mod emit_t158;
 mod emit_t158_sparse;
 mod emit_tunable_gemm;
+mod emit_varlen_vit_attn;
+mod emit_vision_patchify;
+mod emit_vit_epilogue;
 pub mod target;
 pub mod verify;
 
@@ -51,8 +54,24 @@ pub use emit_tunable_gemm::{
     emit_tunable_gemm_ptx, emit_tunable_jagged_moe_ptx, emit_tunable_t158_ptx,
     emit_tunable_tc_gemm_ptx,
 };
+pub use emit_varlen_vit_attn::emit_varlen_vit_attn_only_ptx;
+pub use emit_vision_patchify::emit_vision_patchify_only_ptx;
+pub use emit_vit_epilogue::emit_vit_epilogue_only_ptx;
 pub use target::{PtxError, PtxTarget, PtxVerifyError};
 pub use verify::verify_ptx;
+
+/// Emit verified NVIDIA PTX for Strata 7.0's Vision / DINOv3 runtime module (loaded lazily by
+/// `GpuKernelLib` on first vision op call so non-vision workloads incur zero extra compile time).
+pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
+    let mut out = emit_header(target);
+    emit_vision_patchify::emit_vision_patchify_kernels(target, &mut out);
+    out.push('\n');
+    emit_varlen_vit_attn::emit_varlen_vit_attn_kernels(target, &mut out);
+    out.push('\n');
+    emit_vit_epilogue::emit_vit_epilogue_kernels(&mut out);
+    verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
+    Ok(out)
+}
 
 /// Emit verified persistent NVIDIA PTX 8.0+ megakernel(s) from a `SchedModule`.
 pub fn emit_sched_module_ptx(

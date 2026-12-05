@@ -404,6 +404,66 @@ class StrataLib:
         ]
         c.strata_py_plan_vram_dinov3_json.restype = _C_I32
 
+        # Milestone 33: Zero-HBM Multi-Crop Patchify, Varlen TC FlashAttn-2 + 2D Axial RoPE, ViT Epilogues
+        c.strata_py_vision_multicrop_patchify_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vision_multicrop_patchify_fwd.restype = _C_I32
+
+        c.strata_py_vision_multicrop_patchify_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vision_multicrop_patchify_bwd.restype = _C_I32
+
+        c.strata_py_varlen_vit_attn_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_varlen_vit_attn_fwd.restype = _C_I32
+
+        c.strata_py_varlen_vit_attn_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_varlen_vit_attn_bwd.restype = _C_I32
+
+        c.strata_py_vit_layernorm_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_vit_layernorm_fwd.restype = _C_I32
+
+        c.strata_py_vit_layernorm_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_layernorm_bwd.restype = _C_I32
+
+        c.strata_py_vit_layerscale_droppath_res_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_layerscale_droppath_res_fwd.restype = _C_I32
+
+        c.strata_py_vit_layerscale_droppath_res_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_layerscale_droppath_res_bwd.restype = _C_I32
+
+        c.strata_py_vit_gelu_bias_fwd.argtypes = [_C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64]
+        c.strata_py_vit_gelu_bias_fwd.restype = _C_I32
+
+        c.strata_py_vit_gelu_bias_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_gelu_bias_bwd.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

@@ -64,7 +64,7 @@ __all__ = [
 ]
 
 if TORCH_OPS_REGISTERED:
-    from . import nn, optim
+    from . import nn, ops_vision, optim
     from .nn import (
         AccelerateReport,
         StrataChunkedCrossEntropy,
@@ -88,6 +88,16 @@ if TORCH_OPS_REGISTERED:
         t158_linear,
         t158_linear_cached,
     )
+    from .ops_vision import (
+        build_2d_rope_inv_freq,
+        build_patch_tile_map,
+        build_varlen_tile_map,
+        varlen_vit_attention_rope,
+        vision_multicrop_patchify,
+        vit_gelu_bias,
+        vit_layerscale_droppath_res,
+        vit_layernorm,
+    )
     from .optim import StrataFusedAdamW, StrataMuon
 
     __all__ += [
@@ -101,6 +111,9 @@ if TORCH_OPS_REGISTERED:
         "StrataRMSNorm",
         "StrataTernaryLinear",
         "accelerate",
+        "build_2d_rope_inv_freq",
+        "build_patch_tile_map",
+        "build_varlen_tile_map",
         "chunked_cross_entropy",
         "flash_attention",
         "flash_attention_tc",
@@ -111,7 +124,13 @@ if TORCH_OPS_REGISTERED:
         "jagged_t158_moe",
         "jagged_t158_moe_ste",
         "nn",
+        "ops_vision",
         "optim",
         "t158_linear",
         "t158_linear_cached",
+        "varlen_vit_attention_rope",
+        "vision_multicrop_patchify",
+        "vit_gelu_bias",
+        "vit_layerscale_droppath_res",
+        "vit_layernorm",
     ]
