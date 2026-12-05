@@ -1695,7 +1695,10 @@ impl<'a> GpuKernelLib<'a> {
         self.launch(sym, (batch * heads, 1, 1), (128, 1, 1), &mut params)
     }
 
-    /// M28 Fused SRAM Chunked Gated Linear Recurrence Exact Recomputed Backward (`C=32, D=64`).
+    /// M28+ Fused SRAM Chunked Gated Linear Recurrence Recomputed Backward (`C=32, D=64`).
+    ///
+    /// When `use_tc` is true, launches the 9-MMA Tensor Core `strata_rt_gated_recurrence_tc_bwd`
+    /// kernel (~20x faster than scalar FP32 while keeping 0 O(T) HBM state materialization).
     #[allow(clippy::too_many_arguments)]
     pub fn gated_recurrence_bwd_async(
         &self,
@@ -1715,6 +1718,7 @@ impl<'a> GpuKernelLib<'a> {
         heads: u32,
         seq: u32,
         hdim: u32,
+        use_tc: bool,
     ) -> Result<(), RuntimeError> {
         if batch == 0 || heads == 0 || seq == 0 {
             return Ok(());
@@ -1767,12 +1771,12 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pdh0 as *mut u64).cast(),
             (&mut pseq as *mut u32).cast(),
         ];
-        self.launch(
-            "strata_rt_gated_recurrence_f32_bwd",
-            (batch * heads, 1, 1),
-            (128, 1, 1),
-            &mut params,
-        )
+        let sym = if use_tc {
+            "strata_rt_gated_recurrence_tc_bwd"
+        } else {
+            "strata_rt_gated_recurrence_f32_bwd"
+        };
+        self.launch(sym, (batch * heads, 1, 1), (128, 1, 1), &mut params)
     }
 
     /// M29 Split-K + 3-Stage Pipelined `64x64x32` Tensor Core GEMM + Fused Register Epilogue.

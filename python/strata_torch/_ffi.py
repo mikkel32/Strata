@@ -292,6 +292,7 @@ class StrataLib:
             _C_U32,
             _C_U32,
             _C_U32,
+            _C_U32,
             _C_U64,
         ]
         c.strata_py_gated_recurrence_bwd.restype = _C_I32

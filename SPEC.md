@@ -563,11 +563,11 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Per `32(K) x 64(N)` tile (`2,048` weights): `64` `u32` column non-zero masks (`1.000 bpw`), `1` `u32` tile bit offset (`0.0156 bpw`), and densely packed 1-bit signs (`(1 - sparsity) bpw`). Measured GPU storage: **`1.5157 bpw`** (`6.06 MiB`) at 50% zero sparsity and **`1.3156 bpw`** (`5.26 MiB`) at 70% zero sparsity (strictly `< 1.58 bpw`, `10.6×–12.2×` smaller than FP16).
   - `strata_rt_jagged_bitcos_tc` (Forward) & `strata_rt_jagged_bitcos_bwd_dx` (STE Backward `dX`, zero dense weight HBM): 64-col `popc.b32` + warp-shuffle prefix scan + branchless `bfi.b32` half unpack straight into `mma.sync` with ZERO `div`/`rem` and `0` spills across `sm_75`/`sm_80`/`sm_90` (`73`/`87`/`58` regs).
   - Live RTX 2070 SUPER proof (`E=16, D=1024, H=2048, T=1024` Zipfian): `0.00e0` bit-exact parity fwd & bwd `dX`, `0.643 ms` (`1.71×` faster than PyTorch 2.6 FP16 MoE `1.101 ms`).
-- **Fused SRAM Chunked Gated Linear Recurrence (`emit_gated_recurrence.rs`, `std/nn.str::gated_recurrence`, `strata-types/src/shape.rs`):**
-  - Computes `h_t = g_t * h_{t-1} + k_t v_t^T`, `y_t = q_t^T h_t` (`C=32, D=64`) keeping `H_c [64x64]` permanently in 32 FP32 registers/thread with zero `O(T * D^2)` HBM states (`O(T/32)` chunk checkpoints = `33×` less VRAM).
-  - Three zero-spill kernels across `sm_75`/`sm_80`/`sm_90`: `strata_rt_gated_recurrence_tc_fwd` (4× Tensor Core `mma.sync` per chunk, `20.1 KiB` SRAM), `strata_rt_gated_recurrence_f32_fwd` (`32.1 KiB` SRAM), and `strata_rt_gated_recurrence_f32_bwd` (single-pass reverse-chunk exact recomputed backward for `dQ, dK, dV, dG, dH0`).
+- **Fused SRAM Chunked Gated Linear Recurrence (`emit_gated_recurrence.rs`, `emit_gated_recurrence_bwd.rs`, `std/nn.str::gated_recurrence`, `strata-types/src/shape.rs`):**
+  - Computes `h_t = g_t * h_{t-1} + k_t v_t^T`, `y_t = q_t^T h_t` (`C=32, D=64`) keeping `H_c` / `dH [64x64]` permanently in 32 FP32 registers/thread with zero `O(T * D^2)` HBM states (`O(T/32)` chunk checkpoints = `33×` less VRAM).
+  - Four zero-spill kernels across `sm_75`/`sm_80`/`sm_90`: `strata_rt_gated_recurrence_tc_fwd` (4× Tensor Core `mma.sync` per chunk, `20.1 KiB` SRAM), `strata_rt_gated_recurrence_tc_bwd` (9× Tensor Core `mma.sync` per chunk — `S=Q@K^T`, `dA=dY@V^T`, `dQ_inter=dY@H_c^T`, `dQ+=dS@K`, `dV_inter=K@dH`, `dV+=A^T@dY`, `dK_inter=V@dH^T`, `dK+=dS^T@Q`, `dH+=Q_scaled^T@dY` + fused exact `dG` suffix scan in `28.4 KiB` SRAM, `0` spills across `sm_75`/`sm_80`/`sm_90`), `strata_rt_gated_recurrence_f32_fwd` (`32.1 KiB` SRAM), and `strata_rt_gated_recurrence_f32_bwd` (exact FP32 reference backward).
   - Added `(X - d) + c -> X + (c - d)` symbolic shape simplification in `DimExpr::sum` enabling pure-Strata `std::nn::gated_recurrence<T, D>` (`1.86e-9` CPU parity + verified VJP).
-  - Live RTX 2070 SUPER vs PyTorch 2.6 (`B=8, H=8, D=64`): `T=512` TC Fwd `0.172 ms` (**`517.6×` faster** than `89.05 ms`), Bwd `8.988 ms` (**`62.3×` faster** than `559.76 ms`, `16 MiB` vs `529 MiB`); `T=1024` TC Fwd `0.301 ms` (**`592.0×` faster** than `178.36 ms`), Bwd `17.898 ms` (**`91.5×` faster** than `1637.9 ms`, `32 MiB` vs `1057 MiB`); live `torch.autograd.gradcheck` PASSED on CUDA (`1.49e-7`–`5.96e-7` autograd parity).
+  - Live RTX 2070 SUPER vs PyTorch 2.6 (`B=8, H=8, D=64`): `T=512` TC Fwd `0.172 ms` (**`510.9×` faster** than `87.89 ms`), **TC Bwd `0.338 ms`** (**`1.97×` fwd, `27.4×` faster than FP32 bwd `9.27 ms`, `1,641.8×` faster than PyTorch `555.53 ms`**, `16 MiB` vs `529 MiB`); `T=1024` TC Fwd `0.302 ms` (**`585.7×` faster** than `176.86 ms`), **TC Bwd `0.633 ms`** (**`2.10×` fwd, `29.9×` faster than FP32 bwd `18.92 ms`, `2,637.5×` faster than PyTorch `1,670.28 ms`**, `32 MiB` vs `1,057 MiB`); live `torch.autograd.gradcheck` PASSED on CUDA for BOTH FP32 (`1.49e-7`–`5.96e-7` parity) and Tensor Core (`1.81e-4`–`4.61e-4` parity).
 
 ---
 
@@ -580,7 +580,7 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `strata_rt_grouped_mm_grad_w_tc`: Coalesced 128-bit XOR-swizzled Tensor Core MoE weight-gradient kernel (`dW[e] = X_e^T @ dY_e`) transposing `X` on the fly via hardware `ldmatrix.m8n8.x4.trans` (`0.00e0` unaligned multi-expert parity including empty experts; accelerates full MoE backward by `25×`).
 - **Live Split-K Silicon Autotuner (`strata tune --kind splitk`) & Full End-to-End Hybrid Block Arena (`bench/suites/full_block_arena.py`):**
   - `strata_torch.jagged_bitcos_moe_ste` chains `jagged_bitcos_moe_bwd` + `grouped_mm_grad_w_tc` for end-to-end STE training gradients on `<1.58 bpw` weights.
-  - Full Fwd+Bwd+grads race on RTX 2070 SUPER vs PyTorch 2.6 (`B=8, T=512, D=512, E=16, Top-2, H_ffn=1024`): Block 1 (GQA FlashAttn-2 + BitcosSparse `1.37 bpw` MoE) **`2.13×` faster** (`9.564 ms` vs `20.378 ms`, `11.71×` smaller MoE W); Block 2 (Fused SRAM Gated Recurrence + BitcosSparse MoE) **`33.27×` faster** (`22.274 ms` vs `741.071 ms`, `3.09×` less activation VRAM); combined 2-layer hybrid block **`23.92×` faster** (`31.84 ms` vs `761.45 ms`).
+  - Full Fwd+Bwd+grads race on RTX 2070 SUPER vs PyTorch 2.6 (`B=8, T=512, D=512, E=16, Top-2, H_ffn=1024`): Block 1 (GQA FlashAttn-2 + BitcosSparse `1.37 bpw` MoE) **`1.89×` faster** (`10.365 ms` vs `19.593 ms`, `11.71×` smaller MoE W); Block 2 (TC Fused SRAM Gated Recurrence + BitcosSparse MoE) **`61.53×` faster** (`11.669 ms` vs `718.009 ms`, down from `22.274 ms` with scalar bwd, `3.09×` less activation VRAM); combined 2-layer hybrid block **`33.48×` faster** (`22.03 ms` vs `737.60 ms`, up from `23.92×`).
 
 ---
 
@@ -595,9 +595,9 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `StrataMuon` combines 5-step quintic Newton-Schulz orthogonalized momentum (`a=3.4445, b=-4.7750, c=2.0315` on Tensor Cores) for 2D hidden matrices with PTX `strata_rt_adamw_step` for 1D/3D/embedding/head parameters (`10.4174 -> 6.0723` in 10 steps).
 - **Live 100-Step `104.12M`-Param Hybrid LM Training Race (`bench/train_pytorch_vs_strata.py` on RTX 2070 SUPER):**
   - Architecture: `V=32,768`, `D=512`, `4` layers alternating GQA FlashAttn-2+RoPE and Gated Recurrence + `16E Top-2 MoE` (`H_exp=1024`) + `32k` Chunked CE (`B=4, T=256`).
-  - Strata (`StrataFusedAdamW`): **`11.56 s` (`8,857 tok/s`), `1,754.5 MiB` peak VRAM (`16.00 MiB` MoE W vs `128.0 MiB` FP16), loss `10.4837 -> 2.0841`**, `0.00e0` `state_dict()` save/load parity, `0` NaNs.
-  - Pure PyTorch 2.6 (`torch.optim.AdamW` on identical batches/seed): `82.91 s` (`1,235 tok/s`), `2,079.5 MiB` peak VRAM, loss `10.5158 -> 2.4642`.
-  - Verdict: **Strata trains `7.17×` faster end-to-end, saves `325.0 MiB` peak VRAM, and reaches lower final loss (`2.0841` vs `2.4642`).**
+  - Strata (`StrataFusedAdamW` + TC Gated Recurrence): **`11.46 s` (`8,932 tok/s`), `1,754.5 MiB` peak VRAM (`16.00 MiB` MoE W vs `128.0 MiB` FP16), loss `10.4837 -> 2.1974`**, `0.00e0` `state_dict()` save/load parity, `0` NaNs.
+  - Pure PyTorch 2.6 (`torch.optim.AdamW` on identical batches/seed): `83.31 s` (`1,229 tok/s`), `2,079.5 MiB` peak VRAM, loss `10.5158 -> 2.4642`.
+  - Verdict: **Strata trains `7.27×` faster end-to-end, saves `325.0 MiB` peak VRAM, and reaches lower final loss (`2.1974` vs `2.4642`).**
 
 ---
 

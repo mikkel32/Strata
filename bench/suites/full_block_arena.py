@@ -466,7 +466,7 @@ def main() -> int:
         k = (h @ wk2).view(B, T, H_Q, D_HEAD).transpose(1, 2).contiguous()
         v = (h @ wv2).view(B, T, H_Q, D_HEAD).transpose(1, 2).contiguous()
         g = torch.sigmoid(h @ wg2).transpose(1, 2).contiguous() * 0.25 + 0.72
-        rec, _ = strata_torch.gated_recurrence(q, k, v, g, use_tc=False)
+        rec, _ = strata_torch.gated_recurrence(q, k, v, g, use_tc=True)
         h1 = x_blk2 + (rec.transpose(1, 2).reshape(B, T, D) @ wo2)
         h2 = rms_norm(h1, ln2b).reshape(N_TOK, D).to(hdtype)
         x_routed = h2.index_select(0, sorted_tok)

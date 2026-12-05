@@ -456,7 +456,7 @@ class StrataFlashAttention(nn.Module):
 class StrataGatedRecurrence(nn.Module):
     """Drop-in Fused SRAM Chunked Gated Linear Recurrence layer (`C=32, D=64`) from M28."""
 
-    def __init__(self, d_model: int, num_heads: int, use_tc: bool = False) -> None:
+    def __init__(self, d_model: int, num_heads: int, use_tc: bool = True) -> None:
         super().__init__()
         if d_model % num_heads != 0:
             raise ValueError(f"d_model={d_model} not divisible by num_heads={num_heads}")

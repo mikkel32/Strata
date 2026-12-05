@@ -30,9 +30,11 @@ pub fn emit_gated_recurrence_only_ptx(target: PtxTarget) -> Result<String, PtxEr
     Ok(out)
 }
 
-/// Emit all M28 Gated Linear Recurrence kernels (`tc_fwd`, `f32_fwd`, `f32_bwd`).
+/// Emit all M28+ Gated Linear Recurrence kernels (`tc_fwd`, `tc_bwd`, `f32_fwd`, `f32_bwd`).
 pub(crate) fn emit_gated_recurrence_kernels(target: PtxTarget, out: &mut String) {
     emit_gated_rec_tc_fwd(target, out);
+    out.push('\n');
+    crate::emit_gated_recurrence_bwd::emit_gated_rec_tc_bwd(target, out);
     out.push('\n');
     emit_gated_rec_f32_fwd(out);
     out.push('\n');
@@ -43,7 +45,7 @@ pub(crate) fn emit_gated_recurrence_kernels(target: PtxTarget, out: &mut String)
 /// (`128` threads × `16` elements = 2 passes of 8 elements/thread = 1 `st.shared.v4.b32`/pass).
 /// Uses scratch regs `%r28..%r33`, `%rd20..%rd22`, `%ft0..%ft7`, `%rb0..%rb3`, `%rh0..%rh1`, `%p10`.
 #[allow(clippy::too_many_arguments)]
-fn emit_load_f32_to_swz_half_32x64(
+pub(crate) fn emit_load_f32_to_swz_half_32x64(
     target: PtxTarget,
     tag: &str,
     g_base_rd: &str,
@@ -111,7 +113,7 @@ fn emit_load_f32_to_swz_half_32x64(
 /// Emit warp-0 exact inclusive log-decay scan `G_i = sum_{r=0..i} ln(max(g[t0+r], 1e-6))`
 /// into `smem_g[0..31]` (`f32`) AND raw `g` into `smem_rawg[0..31]` if `smem_rawg_rd.is_some()`.
 /// Uses `%r28`, `%rd20`, `%ft0..%ft2`, `%p10..%p11`.
-fn emit_compute_chunk_log_g(
+pub(crate) fn emit_compute_chunk_log_g(
     tag: &str,
     g_base_rd: &str,
     t0_r: &str,

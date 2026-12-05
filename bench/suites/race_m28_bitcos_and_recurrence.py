@@ -69,7 +69,7 @@ def main() -> int:
     stream = int(torch.cuda.current_stream(dev).cuda_stream)
 
     # =========================================================================
-    # 1. Live `torch.autograd.gradcheck` on `strata::gated_recurrence` (FP32)!
+    # 1. Autograd parity (BOTH FP32 & Tensor Core) + Live `torch.autograd.gradcheck`!
     # =========================================================================
     torch.manual_seed(7)
     q_gc = (torch.randn((1, 2, 35, 64), device=dev, dtype=torch.float32) * 0.2).requires_grad_(True)
@@ -78,32 +78,34 @@ def main() -> int:
     g_gc = (torch.rand((1, 2, 35), device=dev, dtype=torch.float32) * 0.25 + 0.72).requires_grad_(True)
     h0_gc = (torch.randn((1, 2, 64, 64), device=dev, dtype=torch.float32) * 0.1).requires_grad_(True)
 
-    # Exact autograd parity vs PyTorch sequential reference
-    y_s, hf_s = strata_torch.gated_recurrence(q_gc, k_gc, v_gc, g_gc, h0_gc, use_tc=False)
-    dy_gc = torch.randn_like(y_s) * 0.2
-    dhf_gc = torch.randn_like(hf_s) * 0.1
-    (y_s * dy_gc).sum().backward(retain_graph=True)
-    dq_s, dk_s, dv_s, dg_s, dh0_s = (
+    dy_gc = torch.randn((1, 2, 35, 64), device=dev, dtype=torch.float32) * 0.2
+    dhf_gc = torch.randn((1, 2, 64, 64), device=dev, dtype=torch.float32) * 0.1
+
+    y_p, hf_p = pytorch_gated_recurrence_seq(q_gc, k_gc, v_gc, g_gc, h0_gc)
+    ((y_p * dy_gc).sum() + (hf_p * dhf_gc).sum()).backward()
+    dq_ref, dk_ref, dv_ref, dg_ref, dh0_ref = (
         q_gc.grad.clone(),
         k_gc.grad.clone(),
         v_gc.grad.clone(),
         g_gc.grad.clone(),
         h0_gc.grad.clone(),
     )
-    q_gc.grad = k_gc.grad = v_gc.grad = g_gc.grad = h0_gc.grad = None
 
-    y_p, hf_p = pytorch_gated_recurrence_seq(q_gc, k_gc, v_gc, g_gc, h0_gc)
-    (y_p * dy_gc).sum().backward()
-    err_y = (y_s - y_p).abs().max().item()
-    err_dq = (dq_s - q_gc.grad).abs().max().item()
-    err_dk = (dk_s - k_gc.grad).abs().max().item()
-    err_dv = (dv_s - v_gc.grad).abs().max().item()
-    err_dg = (dg_s - g_gc.grad).abs().max().item()
-    err_dh0 = (dh0_s - h0_gc.grad).abs().max().item()
-    print(
-        f"[M28 GATED-REC AUTOGRAD PARITY T=35] y={err_y:.2e} dQ={err_dq:.2e} dK={err_dk:.2e} dV={err_dv:.2e} dG={err_dg:.2e} dH0={err_dh0:.2e}"
-    )
-    assert max(err_y, err_dq, err_dk, err_dv, err_dg, err_dh0) <= 5e-4
+    for mode_name, mode_tc, tol in [("FP32", False, 5e-4), ("TC", True, 5e-3)]:
+        q_gc.grad = k_gc.grad = v_gc.grad = g_gc.grad = h0_gc.grad = None
+        y_s, hf_s = strata_torch.gated_recurrence(q_gc, k_gc, v_gc, g_gc, h0_gc, use_tc=mode_tc)
+        ((y_s * dy_gc).sum() + (hf_s * dhf_gc).sum()).backward()
+        err_y = (y_s - y_p).abs().max().item()
+        err_hf = (hf_s - hf_p).abs().max().item()
+        err_dq = (q_gc.grad - dq_ref).abs().max().item()
+        err_dk = (k_gc.grad - dk_ref).abs().max().item()
+        err_dv = (v_gc.grad - dv_ref).abs().max().item()
+        err_dg = (g_gc.grad - dg_ref).abs().max().item()
+        err_dh0 = (h0_gc.grad - dh0_ref).abs().max().item()
+        print(
+            f"[M28 GATED-REC AUTOGRAD PARITY {mode_name:<4} T=35] y={err_y:.2e} hf={err_hf:.2e} dQ={err_dq:.2e} dK={err_dk:.2e} dV={err_dv:.2e} dG={err_dg:.2e} dH0={err_dh0:.2e}"
+        )
+        assert max(err_y, err_hf, err_dq, err_dk, err_dv, err_dg, err_dh0) <= tol
 
     # Official `torch.autograd.gradcheck` on small slice using central finite differences!
     q_fd = (torch.randn((1, 1, 6, 64), device=dev, dtype=torch.float32) * 0.2).requires_grad_(True)
@@ -120,8 +122,18 @@ def main() -> int:
         nondet_tol=1e-5,
         fast_mode=True,
     )
-    assert gc_ok, "torch.autograd.gradcheck failed on strata::gated_recurrence!"
-    print("[M28 GRADCHECK] torch.autograd.gradcheck(strata::gated_recurrence) PASSED live on CUDA!")
+    assert gc_ok, "torch.autograd.gradcheck failed on strata::gated_recurrence (FP32)!"
+    gc_tc_ok = torch.autograd.gradcheck(
+        lambda q, k, v, g, h0: strata_torch.gated_recurrence(q, k, v, g, h0, use_tc=True),
+        (q_fd, k_fd, v_fd, g_fd, h0_fd),
+        eps=1e-2,
+        atol=3e-2,
+        rtol=3e-2,
+        nondet_tol=1e-4,
+        fast_mode=True,
+    )
+    assert gc_tc_ok, "torch.autograd.gradcheck failed on strata::gated_recurrence (TC)!"
+    print("[M28 GRADCHECK] torch.autograd.gradcheck(strata::gated_recurrence FP32 + TC) PASSED live on CUDA!")
 
     # =========================================================================
     # 2. Live Race: Fused SRAM Gated Recurrence vs PyTorch Sequential (T=512, 1024)
@@ -160,11 +172,18 @@ def main() -> int:
                 b, h, seq, d, False, stream,
             )
 
-        def run_strata_bwd():
+        def run_strata_tc_bwd():
             strata_torch.gated_recurrence_bwd_ptrs(
                 q.data_ptr(), k.data_ptr(), v.data_ptr(), g.data_ptr(), hc_buf.data_ptr(),
                 dy.data_ptr(), 0, dq_buf.data_ptr(), dk_buf.data_ptr(), dv_buf.data_ptr(),
-                dg_buf.data_ptr(), 0, b, h, seq, d, stream,
+                dg_buf.data_ptr(), 0, b, h, seq, d, True, stream,
+            )
+
+        def run_strata_f32_bwd():
+            strata_torch.gated_recurrence_bwd_ptrs(
+                q.data_ptr(), k.data_ptr(), v.data_ptr(), g.data_ptr(), hc_buf.data_ptr(),
+                dy.data_ptr(), 0, dq_buf.data_ptr(), dk_buf.data_ptr(), dv_buf.data_ptr(),
+                dg_buf.data_ptr(), 0, b, h, seq, d, False, stream,
             )
 
         # Measure PyTorch sequential fwd (+ peak VRAM!)
@@ -191,18 +210,21 @@ def main() -> int:
         del y_ref, q_pt, k_pt, v_pt, g_pt
 
         tc_fwd_ms = time_cuda(run_strata_tc_fwd)
+        tc_bwd_ms = time_cuda(run_strata_tc_bwd)
         f32_fwd_ms = time_cuda(run_strata_f32_fwd)
-        strata_bwd_ms = time_cuda(run_strata_bwd)
+        f32_bwd_ms = time_cuda(run_strata_f32_bwd, warmup=2, iters=5)
         strata_state_mb = hc_buf.nbytes / (1024 * 1024)
 
-        spd_tc = pt_fwd_ms / tc_fwd_ms
-        spd_f32 = pt_fwd_ms / f32_fwd_ms
-        spd_bwd = pt_bwd_ms / strata_bwd_ms
+        spd_tc_fwd = pt_fwd_ms / tc_fwd_ms
+        spd_tc_bwd = pt_bwd_ms / tc_bwd_ms
+        spd_bwd_vs_f32 = f32_bwd_ms / tc_bwd_ms
         print(
             f"  T={seq:<4} | PyTorch seq: {pt_fwd_ms:.2f} / {pt_bwd_ms:.2f} ms ({pt_vram_mb:.1f} MiB graph) "
-            f"| Strata TC Fwd: {tc_fwd_ms:.3f} ms ({spd_tc:.1f}x!) | Strata F32 Fwd/Bwd: {f32_fwd_ms:.3f} / {strata_bwd_ms:.3f} ms ({spd_f32:.1f}x / {spd_bwd:.1f}x!, {strata_state_mb:.1f} MiB chunks)"
+            f"| Strata TC Fwd/Bwd: {tc_fwd_ms:.3f} / {tc_bwd_ms:.3f} ms ({spd_tc_fwd:.1f}x / {spd_tc_bwd:.1f}x vs PT!, {tc_bwd_ms/tc_fwd_ms:.2f}x fwd, {spd_bwd_vs_f32:.1f}x vs F32 bwd {f32_bwd_ms:.2f} ms, {strata_state_mb:.1f} MiB chunks)"
         )
-        assert spd_tc >= 5.0, f"expected >= 5x speedup over PyTorch sequential at T={seq}, got {spd_tc:.2f}x"
+        assert spd_tc_fwd >= 5.0, f"expected >= 5x speedup over PyTorch sequential at T={seq}, got {spd_tc_fwd:.2f}x"
+        if seq == 1024:
+            assert tc_bwd_ms < 1.5, f"expected Strata TC Bwd < 1.5 ms at T=1024, got {tc_bwd_ms:.3f} ms"
         rec_results.append(
             {
                 "seq": seq,
@@ -210,11 +232,13 @@ def main() -> int:
                 "pytorch_bwd_ms": round(pt_bwd_ms, 3),
                 "pytorch_graph_mib": round(pt_vram_mb, 2),
                 "strata_tc_fwd_ms": round(tc_fwd_ms, 4),
+                "strata_tc_bwd_ms": round(tc_bwd_ms, 4),
                 "strata_f32_fwd_ms": round(f32_fwd_ms, 4),
-                "strata_bwd_ms": round(strata_bwd_ms, 4),
+                "strata_f32_bwd_ms": round(f32_bwd_ms, 4),
                 "strata_chunks_mib": round(strata_state_mb, 2),
-                "speedup_tc_fwd": round(spd_tc, 2),
-                "speedup_bwd": round(spd_bwd, 2),
+                "speedup_tc_fwd": round(spd_tc_fwd, 2),
+                "speedup_tc_bwd": round(spd_tc_bwd, 2),
+                "speedup_tc_bwd_vs_f32": round(spd_bwd_vs_f32, 2),
             }
         )
 

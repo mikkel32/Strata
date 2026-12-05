@@ -4,6 +4,7 @@ mod emit_flash_attn_tc;
 mod emit_flash_attn_tc_bwd;
 mod emit_fused;
 mod emit_gated_recurrence;
+mod emit_gated_recurrence_bwd;
 mod emit_gemm;
 mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;

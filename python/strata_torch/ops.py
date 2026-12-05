@@ -493,6 +493,7 @@ def gated_recurrence_bwd_ptrs(
     heads: int,
     seq: int,
     hdim: int,
+    use_tc: bool = True,
     stream: int = 0,
 ) -> None:
     lib = get_lib()
@@ -514,6 +515,7 @@ def gated_recurrence_bwd_ptrs(
             heads,
             seq,
             hdim,
+            1 if use_tc else 0,
             stream,
         ),
         "strata_py_gated_recurrence_bwd",
@@ -1386,6 +1388,7 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
         h_chunks: torch.Tensor,
         dy: torch.Tensor,
         dh_final: torch.Tensor,
+        use_tc: bool,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         qc = q.contiguous().float()
         kc = k.contiguous().float()
@@ -1417,6 +1420,7 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
             h,
             t,
             d,
+            bool(use_tc),
             _cur_stream(qc),
         )
         return dq.to(q.dtype), dk.to(k.dtype), dv.to(v.dtype), dg.to(g.dtype), dh0.to(q.dtype)
@@ -1430,6 +1434,7 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
         h_chunks: torch.Tensor,
         dy: torch.Tensor,
         dh_final: torch.Tensor,
+        use_tc: bool,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         b, h, _t, d = q.shape[0], q.shape[1], q.shape[2], q.shape[3]
         return (
@@ -1443,10 +1448,11 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
     def _gr_setup_ctx(
         ctx: object, inputs: tuple, output: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
     ) -> None:
-        q, k, v, g, h0, _use_tc = inputs
+        q, k, v, g, h0, use_tc = inputs
         _y, h_chunks, _h_final = output
         ctx.save_for_backward(q, k, v, g, h_chunks)  # type: ignore[attr-defined]
         ctx.has_h0 = h0.numel() > 0  # type: ignore[attr-defined]
+        ctx.use_tc = bool(use_tc)  # type: ignore[attr-defined]
 
     def _gr_backward(
         ctx: object,
@@ -1461,7 +1467,7 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
             else torch.empty((0,), dtype=torch.float32, device=q.device)
         )
         dq, dk, dv, dg, dh0 = torch.ops.strata.gated_recurrence_bwd(
-            q, k, v, g, h_chunks, grad_y, dhf
+            q, k, v, g, h_chunks, grad_y, dhf, ctx.use_tc  # type: ignore[attr-defined]
         )
         return dq, dk, dv, dg, (dh0 if ctx.has_h0 else None), None  # type: ignore[attr-defined]
 
@@ -1473,7 +1479,7 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
         v: torch.Tensor,
         g: torch.Tensor,
         h0: torch.Tensor | None = None,
-        use_tc: bool = False,
+        use_tc: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         h0_t = h0 if h0 is not None else torch.empty((0,), dtype=q.dtype, device=q.device)
         y, _hc, h_final = torch.ops.strata.gated_recurrence_fwd(q, k, v, g, h0_t, use_tc)

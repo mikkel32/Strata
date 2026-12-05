@@ -6,10 +6,11 @@
 //!    - Zero `div`/`rem` instruction invariant.
 //!    - Exact `< 1.58 bpw` real VRAM proof at 50% (`1.516 bpw`) and 70% (`1.316 bpw`) sparsity.
 //!    - Exact numerical parity on Zipfian 16-expert MoE (including empty expert) for Fwd & STE Bwd `dX`.
-//! 2. Fused SRAM Chunked Gated Linear Recurrence (`C=32, D=64`, TC `mma.sync` Fwd + Exact FP32 Fwd/Bwd):
+//! 2. Fused SRAM Chunked Gated Linear Recurrence (`C=32, D=64`, TC `mma.sync` Fwd/Bwd + Exact FP32 Fwd/Bwd):
 //!    - Real `cuLink*` ELF64 CUBINs with `0` register spills across `sm_75`, `sm_80`, `sm_90`.
 //!    - Exact FP64 sequential parity across aligned (`T=96`) and unaligned (`T=113`) sequences with
-//!      non-zero `h0` & `dh_final` for `y`, `h_final`, `dQ`, `dK`, `dV`, `dG`, `dH0`.
+//!      non-zero `h0` & `dh_final` for `y`, `h_final`, `dQ`, `dK`, `dV`, `dG`, `dH0` on BOTH TC and FP32.
+//!    - Live `B=8, T=1024, H=8, D=64` Tensor Core backward timing proof (`< 1.5 ms`, `> 10x` vs FP32 bwd).
 //!    - `std/nn.str::gated_recurrence` symbolic autodiff + CPU oracle verification.
 
 use std::path::Path;
@@ -96,7 +97,7 @@ fn m28_cubin_zero_spill_and_zero_div_invariants() {
         );
         assert_eq!(st_bc.total_spill_stores + st_bc.total_spill_loads, 0);
 
-        // 2. Gated Linear Recurrence: 0 spills across all 3 kernels!
+        // 2. Gated Linear Recurrence: 0 spills across all 4 kernels (TC fwd/bwd + FP32 fwd/bwd)!
         let ptx_gr = emit_gated_recurrence_only_ptx(target).expect("emit gated_rec PTX");
         let (cubin_gr, log_gr) = session
             .compile_ptx_for_target_with_log(&ptx_gr, target)
@@ -456,6 +457,11 @@ fn live_gpu_m28_gated_recurrence_tc_and_f32_parity_plus_stdlib_vjp() {
         let d_y_tc = session.alloc_bytes(q.len() * 4).expect("y_tc");
         let d_hf_tc = session.alloc_bytes(h0.len() * 4).expect("hf_tc");
         let d_hc = session.alloc_bytes(bh * chunks * d * d * 4).expect("hc");
+        let d_dq_tc = session.alloc_bytes(q.len() * 4).expect("dq_tc");
+        let d_dk_tc = session.alloc_bytes(q.len() * 4).expect("dk_tc");
+        let d_dv_tc = session.alloc_bytes(q.len() * 4).expect("dv_tc");
+        let d_dg_tc = session.alloc_bytes(g.len() * 4).expect("dg_tc");
+        let d_dh0_tc = session.alloc_bytes(h0.len() * 4).expect("dh0_tc");
         let d_y_f32 = session.alloc_bytes(q.len() * 4).expect("y_f32");
         let d_hf_f32 = session.alloc_bytes(h0.len() * 4).expect("hf_f32");
         let d_dq = session.alloc_bytes(q.len() * 4).expect("dq");
@@ -464,7 +470,7 @@ fn live_gpu_m28_gated_recurrence_tc_and_f32_parity_plus_stdlib_vjp() {
         let d_dg = session.alloc_bytes(g.len() * 4).expect("dg");
         let d_dh0 = session.alloc_bytes(h0.len() * 4).expect("dh0");
 
-        // Tensor Core forward
+        // Tensor Core forward + Tensor Core chunked backward (9 mma.sync GEMMs / chunk, 0 O(T) state HBM!)
         lib.gated_recurrence_fwd_async(
             &d_q,
             &d_k,
@@ -481,9 +487,34 @@ fn live_gpu_m28_gated_recurrence_tc_and_f32_parity_plus_stdlib_vjp() {
             true,
         )
         .expect("tc fwd");
+        lib.gated_recurrence_bwd_async(
+            &d_q,
+            &d_k,
+            &d_v,
+            &d_g,
+            &d_hc,
+            &d_dy,
+            d_dhf.as_device_ptr(),
+            &d_dq_tc,
+            &d_dk_tc,
+            &d_dv_tc,
+            &d_dg_tc,
+            d_dh0_tc.as_device_ptr(),
+            b as u32,
+            h as u32,
+            t as u32,
+            d as u32,
+            true,
+        )
+        .expect("tc bwd");
         session.synchronize().expect("sync tc");
         let gpu_y_tc = d_y_tc.copy_to_host_f32(q.len()).expect("dtoh y_tc");
         let gpu_hf_tc = d_hf_tc.copy_to_host_f32(h0.len()).expect("dtoh hf_tc");
+        let gpu_dq_tc = d_dq_tc.copy_to_host_f32(q.len()).expect("dtoh dq_tc");
+        let gpu_dk_tc = d_dk_tc.copy_to_host_f32(q.len()).expect("dtoh dk_tc");
+        let gpu_dv_tc = d_dv_tc.copy_to_host_f32(q.len()).expect("dtoh dv_tc");
+        let gpu_dg_tc = d_dg_tc.copy_to_host_f32(g.len()).expect("dtoh dg_tc");
+        let gpu_dh0_tc = d_dh0_tc.copy_to_host_f32(h0.len()).expect("dtoh dh0_tc");
 
         // Exact FP32 forward + single-pass recomputed backward
         lib.gated_recurrence_fwd_async(
@@ -519,6 +550,7 @@ fn live_gpu_m28_gated_recurrence_tc_and_f32_parity_plus_stdlib_vjp() {
             h as u32,
             t as u32,
             d as u32,
+            false,
         )
         .expect("f32 bwd");
         session.synchronize().expect("sync f32");
@@ -533,6 +565,11 @@ fn live_gpu_m28_gated_recurrence_tc_and_f32_parity_plus_stdlib_vjp() {
 
         let err_y_tc = max_abs_err(&gpu_y_tc, &ref_y);
         let err_hf_tc = max_abs_err(&gpu_hf_tc, &ref_hf);
+        let err_dq_tc = max_abs_err(&gpu_dq_tc, &ref_dq);
+        let err_dk_tc = max_abs_err(&gpu_dk_tc, &ref_dk);
+        let err_dv_tc = max_abs_err(&gpu_dv_tc, &ref_dv);
+        let err_dg_tc = max_abs_err(&gpu_dg_tc, &ref_dg);
+        let err_dh0_tc = max_abs_err(&gpu_dh0_tc, &ref_dh0);
         let err_y = max_abs_err(&gpu_y_f32, &ref_y);
         let err_hf = max_abs_err(&gpu_hf_f32, &ref_hf);
         let err_dq = max_abs_err(&gpu_dq, &ref_dq);
@@ -541,10 +578,15 @@ fn live_gpu_m28_gated_recurrence_tc_and_f32_parity_plus_stdlib_vjp() {
         let err_dg = max_abs_err(&gpu_dg, &ref_dg);
         let err_dh0 = max_abs_err(&gpu_dh0, &ref_dh0);
         eprintln!(
-            "[M28 GATED-REC PARITY {label:<14}] TC(y={err_y_tc:.2e}, hf={err_hf_tc:.2e}) | F32(y={err_y:.2e}, hf={err_hf:.2e}, dQ={err_dq:.2e}, dK={err_dk:.2e}, dV={err_dv:.2e}, dG={err_dg:.2e}, dH0={err_dh0:.2e})"
+            "[M28 GATED-REC PARITY {label:<14}] TC(y={err_y_tc:.2e}, hf={err_hf_tc:.2e}, dQ={err_dq_tc:.2e}, dK={err_dk_tc:.2e}, dV={err_dv_tc:.2e}, dG={err_dg_tc:.2e}, dH0={err_dh0_tc:.2e}) | F32(y={err_y:.2e}, hf={err_hf:.2e}, dQ={err_dq:.2e}, dK={err_dk:.2e}, dV={err_dv:.2e}, dG={err_dg:.2e}, dH0={err_dh0:.2e})"
         );
         assert!(err_y_tc <= 5e-3, "{label}: tc y err {err_y_tc}");
         assert!(err_hf_tc <= 5e-3, "{label}: tc hf err {err_hf_tc}");
+        assert!(err_dq_tc <= 5e-3, "{label}: tc dq err {err_dq_tc}");
+        assert!(err_dk_tc <= 5e-3, "{label}: tc dk err {err_dk_tc}");
+        assert!(err_dv_tc <= 5e-3, "{label}: tc dv err {err_dv_tc}");
+        assert!(err_dg_tc <= 5e-3, "{label}: tc dg err {err_dg_tc}");
+        assert!(err_dh0_tc <= 5e-3, "{label}: tc dh0 err {err_dh0_tc}");
         assert!(err_y <= 1e-4, "{label}: f32 y err {err_y}");
         assert!(err_hf <= 1e-4, "{label}: f32 hf err {err_hf}");
         assert!(err_dq <= 2e-4, "{label}: dq err {err_dq}");
@@ -552,6 +594,137 @@ fn live_gpu_m28_gated_recurrence_tc_and_f32_parity_plus_stdlib_vjp() {
         assert!(err_dv <= 2e-4, "{label}: dv err {err_dv}");
         assert!(err_dg <= 5e-4, "{label}: dg err {err_dg}");
         assert!(err_dh0 <= 2e-4, "{label}: dh0 err {err_dh0}");
+    }
+
+    // 1b. Live B=8, T=1024, H=8, D=64 Tensor Core backward latency proof (< 1.5 ms, > 10x vs FP32 bwd)!
+    {
+        let (bb, bh_cnt, bt, bd) = (8_usize, 8_usize, 1024_usize, 64_usize);
+        let b_chunks = bt.div_ceil(32);
+        let b_q = det_vec(bb * bh_cnt * bt * bd, 701, 0.2);
+        let b_k = det_vec(bb * bh_cnt * bt * bd, 702, 0.2);
+        let b_v = det_vec(bb * bh_cnt * bt * bd, 703, 0.2);
+        let b_g: Vec<f32> = det_vec(bb * bh_cnt * bt, 704, 0.08)
+            .into_iter()
+            .map(|x| 0.90 + x)
+            .collect();
+        let b_dy = det_vec(bb * bh_cnt * bt * bd, 705, 0.2);
+        let d_bq = session.alloc_and_upload_f32(&b_q).expect("bq");
+        let d_bk = session.alloc_and_upload_f32(&b_k).expect("bk");
+        let d_bv = session.alloc_and_upload_f32(&b_v).expect("bv");
+        let d_bg = session.alloc_and_upload_f32(&b_g).expect("bg");
+        let d_bdy = session.alloc_and_upload_f32(&b_dy).expect("bdy");
+        let d_by = session.alloc_bytes(b_q.len() * 4).expect("by");
+        let d_bhc = session
+            .alloc_bytes(bb * bh_cnt * b_chunks * bd * bd * 4)
+            .expect("bhc");
+        let d_bdq = session.alloc_bytes(b_q.len() * 4).expect("bdq");
+        let d_bdk = session.alloc_bytes(b_q.len() * 4).expect("bdk");
+        let d_bdv = session.alloc_bytes(b_q.len() * 4).expect("bdv");
+        let d_bdg = session.alloc_bytes(b_g.len() * 4).expect("bdg");
+        let ev_s = CudaEvent::new_timed(&session).expect("ev_s");
+        let ev_e = CudaEvent::new_timed(&session).expect("ev_e");
+
+        let time_kernel = |iters: usize, mut f: Box<dyn FnMut()>| -> f64 {
+            for _ in 0..3 {
+                f();
+            }
+            session.synchronize().expect("warmup sync");
+            let mut samples = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                ev_s.record_default().expect("rec s");
+                f();
+                ev_e.record_default().expect("rec e");
+                ev_e.synchronize().expect("ev sync");
+                samples.push(f64::from(ev_s.elapsed_ms(&ev_e).expect("elapsed")));
+            }
+            samples.sort_by(|a, b| a.total_cmp(b));
+            samples[samples.len() / 2]
+        };
+
+        let tc_fwd_ms = time_kernel(
+            20,
+            Box::new(|| {
+                lib.gated_recurrence_fwd_async(
+                    &d_bq,
+                    &d_bk,
+                    &d_bv,
+                    &d_bg,
+                    0,
+                    &d_by,
+                    d_bhc.as_device_ptr(),
+                    0,
+                    bb as u32,
+                    bh_cnt as u32,
+                    bt as u32,
+                    bd as u32,
+                    true,
+                )
+                .expect("tc fwd bench");
+            }),
+        );
+        let tc_bwd_ms = time_kernel(
+            20,
+            Box::new(|| {
+                lib.gated_recurrence_bwd_async(
+                    &d_bq,
+                    &d_bk,
+                    &d_bv,
+                    &d_bg,
+                    &d_bhc,
+                    &d_bdy,
+                    0,
+                    &d_bdq,
+                    &d_bdk,
+                    &d_bdv,
+                    &d_bdg,
+                    0,
+                    bb as u32,
+                    bh_cnt as u32,
+                    bt as u32,
+                    bd as u32,
+                    true,
+                )
+                .expect("tc bwd bench");
+            }),
+        );
+        let f32_bwd_ms = time_kernel(
+            5,
+            Box::new(|| {
+                lib.gated_recurrence_bwd_async(
+                    &d_bq,
+                    &d_bk,
+                    &d_bv,
+                    &d_bg,
+                    &d_bhc,
+                    &d_bdy,
+                    0,
+                    &d_bdq,
+                    &d_bdk,
+                    &d_bdv,
+                    &d_bdg,
+                    0,
+                    bb as u32,
+                    bh_cnt as u32,
+                    bt as u32,
+                    bd as u32,
+                    false,
+                )
+                .expect("f32 bwd bench");
+            }),
+        );
+        let bwd_speedup = f32_bwd_ms / tc_bwd_ms;
+        eprintln!(
+            "[M28 GATED-REC T=1024 B=8 H=8 D=64] TC Fwd={tc_fwd_ms:.3} ms | TC Bwd={tc_bwd_ms:.3} ms ({:.2}x fwd) | F32 Bwd={f32_bwd_ms:.3} ms | TC Bwd Speedup={bwd_speedup:.2}x!",
+            tc_bwd_ms / tc_fwd_ms
+        );
+        assert!(
+            tc_bwd_ms < 1.5,
+            "TC Gated Recurrence Bwd must be < 1.5 ms on B=8 T=1024 H=8 D=64, got {tc_bwd_ms:.3} ms"
+        );
+        assert!(
+            bwd_speedup >= 10.0,
+            "TC Gated Recurrence Bwd must be >= 10x faster than scalar FP32 bwd, got {bwd_speedup:.2}x"
+        );
     }
 
     // 2. Verify `std/nn.str::gated_recurrence` compiles, runs on CPU oracle, and differentiates cleanly!

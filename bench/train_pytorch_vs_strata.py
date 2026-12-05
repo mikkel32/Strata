@@ -243,7 +243,7 @@ class StrataHybridLM:
                             d_model, num_heads_q, num_heads_kv=num_heads_kv, causal=True, rope=True
                         )
                         if (i % 2 == 0)
-                        else strata_torch.StrataGatedRecurrence(d_model, num_heads_q, use_tc=False)
+                        else strata_torch.StrataGatedRecurrence(d_model, num_heads_q, use_tc=True)
                     )
                     self.blocks.append(
                         nn.ModuleDict(

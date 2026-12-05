@@ -931,6 +931,7 @@ pub unsafe extern "C" fn strata_py_gated_recurrence_bwd(
     heads: u32,
     seq: u32,
     hdim: u32,
+    use_tc: u32,
     stream: u64,
 ) -> i32 {
     with_state(|st| {
@@ -969,6 +970,7 @@ pub unsafe extern "C" fn strata_py_gated_recurrence_bwd(
             heads,
             seq,
             hdim,
+            use_tc != 0,
         );
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())
