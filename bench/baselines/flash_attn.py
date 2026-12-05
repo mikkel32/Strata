@@ -14,6 +14,7 @@ def main() -> int:
     parser.add_argument("--seq", type=int, default=256)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--hdim", type=int, default=64)
+    parser.add_argument("--dtype", choices=["auto", "fp16", "bf16", "fp32"], default="auto")
     parser.add_argument("--warmup", type=int, default=10)
     parser.add_argument("--iters", type=int, default=30)
     parser.add_argument("--json", action="store_true")
@@ -31,10 +32,20 @@ def main() -> int:
         return 0
 
     device = torch.device("cuda")
+    major, _ = torch.cuda.get_device_capability(device)
+    if args.dtype == "auto":
+        tdtype = torch.bfloat16 if major >= 8 else torch.float16
+        tag = "bf16" if major >= 8 else "fp16"
+    elif args.dtype == "fp16":
+        tdtype, tag = torch.float16, "fp16"
+    elif args.dtype == "bf16":
+        tdtype, tag = torch.bfloat16, "bf16"
+    else:
+        tdtype, tag = torch.float32, "f32"
     torch.manual_seed(0)
-    q = torch.randn((args.batch, args.heads, args.seq, args.hdim), device=device, dtype=torch.float32, requires_grad=True)
-    k = torch.randn((args.batch, args.heads, args.seq, args.hdim), device=device, dtype=torch.float32, requires_grad=True)
-    v = torch.randn((args.batch, args.heads, args.seq, args.hdim), device=device, dtype=torch.float32, requires_grad=True)
+    q = torch.randn((args.batch, args.heads, args.seq, args.hdim), device=device, dtype=tdtype, requires_grad=True)
+    k = torch.randn((args.batch, args.heads, args.seq, args.hdim), device=device, dtype=tdtype, requires_grad=True)
+    v = torch.randn((args.batch, args.heads, args.seq, args.hdim), device=device, dtype=tdtype, requires_grad=True)
     dout = torch.randn_like(q)
 
     def fwd() -> torch.Tensor:
@@ -68,7 +79,7 @@ def main() -> int:
     bwd_samples.sort()
     result = {
         "benchmark": "flash_attn",
-        "framework": "pytorch_sdpa_f32",
+        "framework": f"pytorch_sdpa_{tag}",
         "device": torch.cuda.get_device_name(0),
         "fwd_median_us": round(fwd_samples[len(fwd_samples) // 2], 3),
         "bwd_median_us": round(bwd_samples[len(bwd_samples) // 2], 3),

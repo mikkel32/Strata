@@ -1,5 +1,7 @@
 mod emit_chunked_ce;
 mod emit_flash_attn;
+mod emit_flash_attn_tc;
+mod emit_flash_attn_tc_bwd;
 mod emit_fused;
 mod emit_gemm;
 mod emit_jagged_t158_mma;
@@ -28,6 +30,7 @@ use strata_ir::{
 use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_types::{MemoryTier, ReduceKind, ValueType};
 
+pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
 pub use emit_fused::emit_fused_plans_ptx;
 pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_megakernel_ptx};
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
@@ -456,6 +459,11 @@ mod tests {
                 "strata_rt_jagged_t158_tc(",
                 "strata_rt_flash_attn_fwd(",
                 "strata_rt_flash_attn_bwd(",
+                "strata_rt_flash_attn_tc_fwd_d64(",
+                "strata_rt_flash_attn_tc_fwd_d128(",
+                "strata_rt_flash_attn_tc_bwd_prep(",
+                "strata_rt_flash_attn_tc_bwd_d64(",
+                "strata_rt_flash_attn_tc_bwd_d128(",
                 "strata_rt_kv_attn_decode(",
                 "strata_rt_batched_gemm_f32(",
                 "strata_rt_reduce_nd(",

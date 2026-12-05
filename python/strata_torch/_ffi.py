@@ -166,6 +166,49 @@ class StrataLib:
         ]
         c.strata_py_flash_attn_bwd.restype = _C_I32
 
+        c.strata_py_flash_attn_tc_fwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_F32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_flash_attn_tc_fwd.restype = _C_I32
+
+        c.strata_py_flash_attn_tc_bwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_F32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_flash_attn_tc_bwd.restype = _C_I32
+
         c.strata_py_compile_str.argtypes = [_C_CHAR_P, _C_SIZE, ctypes.POINTER(_C_U64)]
         c.strata_py_compile_str.restype = _C_I32
 

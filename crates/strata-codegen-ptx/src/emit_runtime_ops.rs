@@ -7,6 +7,7 @@ use strata_types::{DType, DimExpr, Shape};
 
 use crate::emit_chunked_ce::emit_chunked_ce_kernels;
 use crate::emit_flash_attn::emit_flash_attn_kernels;
+use crate::emit_flash_attn_tc::emit_flash_attn_tc_kernels;
 use crate::emit_gemm::{emit_tiled_gemm_entry, emit_unary_in_reg, ptx_f32_hex};
 use crate::emit_jagged_t158_mma::emit_jagged_t158_mma_entry;
 use crate::emit_runtime_moe::emit_runtime_moe_kernels;
@@ -72,6 +73,10 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
 
     // 5. M14 SRAM-Tiled FlashAttention-2 Forward & Single-Pass LSE-Recomputed Backward (0 O(T^2) HBM).
     emit_flash_attn_kernels(&mut out);
+    out.push('\n');
+
+    // 5b. M27 Tensor Core FlashAttention-2 (D=64 & D=128, GQA, Causal, Window, FP16 sm_75 / BF16 sm_80+).
+    emit_flash_attn_tc_kernels(target, &mut out);
     out.push('\n');
 
     // 6. M15 General N-D & Jagged MoE Runtime Kernels (ALL 31 TensorIR Ops 100% Native on GPU).

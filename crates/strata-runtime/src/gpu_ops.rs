@@ -1347,6 +1347,197 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// M27 Tensor Core FlashAttention-2 Forward (`D=64` or `D=128`, FP16 on `sm_75`, BF16 on `sm_80+`).
+    /// Supports GQA (`heads_q != heads_kv`), causal block skipping, sliding-window attention,
+    /// arbitrary unaligned `seq`, and both `[B, H, T, D]` (`layout_bthd=false`) and `[B, T, H, D]`
+    /// (`layout_bthd=true`) zero-copy layouts. Zero `O(T^2)` HBM allocation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attn_tc_fwd_async(
+        &self,
+        q_half: &DeviceBuffer,
+        k_half: &DeviceBuffer,
+        v_half: &DeviceBuffer,
+        out_half: &DeviceBuffer,
+        lse_f32: &DeviceBuffer,
+        batch: u32,
+        seq: u32,
+        heads_q: u32,
+        heads_kv: u32,
+        hdim: u32,
+        scale: f32,
+        causal: bool,
+        window: u32,
+        layout_bthd: bool,
+    ) -> Result<(), RuntimeError> {
+        if batch == 0 || seq == 0 || heads_q == 0 || heads_kv == 0 {
+            return Ok(());
+        }
+        if !heads_q.is_multiple_of(heads_kv) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "flash_attn_tc_fwd requires heads_q ({heads_q}) divisible by heads_kv ({heads_kv})"
+            )));
+        }
+        let kernel_name = match hdim {
+            64 => "strata_rt_flash_attn_tc_fwd_d64",
+            128 => "strata_rt_flash_attn_tc_fwd_d128",
+            other => {
+                return Err(RuntimeError::InvalidArgument(format!(
+                    "flash_attn_tc_fwd requires hdim 64 or 128, got {other}"
+                )));
+            }
+        };
+        let (mut pq, mut pk, mut pv, mut po, mut plse) = (
+            q_half.as_device_ptr(),
+            k_half.as_device_ptr(),
+            v_half.as_device_ptr(),
+            out_half.as_device_ptr(),
+            lse_f32.as_device_ptr(),
+        );
+        let (mut pb, mut ps, mut phq, mut phkv, mut psc) = (batch, seq, heads_q, heads_kv, scale);
+        let mut pcausal = u32::from(causal);
+        let mut pwin = window;
+        let mut play = u32::from(layout_bthd);
+        let mut params: [*mut c_void; 13] = [
+            (&mut pq as *mut u64).cast(),
+            (&mut pk as *mut u64).cast(),
+            (&mut pv as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut plse as *mut u64).cast(),
+            (&mut pb as *mut u32).cast(),
+            (&mut ps as *mut u32).cast(),
+            (&mut phq as *mut u32).cast(),
+            (&mut phkv as *mut u32).cast(),
+            (&mut psc as *mut f32).cast(),
+            (&mut pcausal as *mut u32).cast(),
+            (&mut pwin as *mut u32).cast(),
+            (&mut play as *mut u32).cast(),
+        ];
+        self.launch(
+            kernel_name,
+            (seq.div_ceil(64), batch * heads_q, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M27 Tensor Core FlashAttention-2 Backward (`D=64` or `D=128`, 5x Tensor Core MMAs).
+    /// Runs `bwd_prep`, zeroes atomic accumulation buffers (`dq_f32`, plus `dk_f32`/`dv_f32` for GQA),
+    /// and computes exact FP32 gradients (`dq_f32`, `dk_f32`, `dv_f32`) with zero `O(T^2)` HBM.
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attn_tc_bwd_async(
+        &self,
+        q_half: &DeviceBuffer,
+        k_half: &DeviceBuffer,
+        v_half: &DeviceBuffer,
+        out_half: &DeviceBuffer,
+        dout_half: &DeviceBuffer,
+        lse_f32: &DeviceBuffer,
+        drow_f32: &DeviceBuffer,
+        dq_f32: &DeviceBuffer,
+        dk_f32: &DeviceBuffer,
+        dv_f32: &DeviceBuffer,
+        batch: u32,
+        seq: u32,
+        heads_q: u32,
+        heads_kv: u32,
+        hdim: u32,
+        scale: f32,
+        causal: bool,
+        window: u32,
+        layout_bthd: bool,
+    ) -> Result<(), RuntimeError> {
+        if batch == 0 || seq == 0 || heads_q == 0 || heads_kv == 0 {
+            return Ok(());
+        }
+        if !heads_q.is_multiple_of(heads_kv) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "flash_attn_tc_bwd requires heads_q ({heads_q}) divisible by heads_kv ({heads_kv})"
+            )));
+        }
+        let (kernel_name, bc) = match hdim {
+            64 => ("strata_rt_flash_attn_tc_bwd_d64", 64_u32),
+            128 => ("strata_rt_flash_attn_tc_bwd_d128", 32_u32),
+            other => {
+                return Err(RuntimeError::InvalidArgument(format!(
+                    "flash_attn_tc_bwd requires hdim 64 or 128, got {other}"
+                )));
+            }
+        };
+        // 1. Pre-pass: D_row[bh_q, t] = dot(dO, O) in FP32.
+        {
+            let (mut po, mut pdo, mut pdrow) = (
+                out_half.as_device_ptr(),
+                dout_half.as_device_ptr(),
+                drow_f32.as_device_ptr(),
+            );
+            let (mut ps, mut phq, mut phd, mut play) = (seq, heads_q, hdim, u32::from(layout_bthd));
+            let mut prep_params: [*mut c_void; 7] = [
+                (&mut po as *mut u64).cast(),
+                (&mut pdo as *mut u64).cast(),
+                (&mut pdrow as *mut u64).cast(),
+                (&mut ps as *mut u32).cast(),
+                (&mut phq as *mut u32).cast(),
+                (&mut phd as *mut u32).cast(),
+                (&mut play as *mut u32).cast(),
+            ];
+            self.launch(
+                "strata_rt_flash_attn_tc_bwd_prep",
+                (seq, batch * heads_q, 1),
+                (32, 1, 1),
+                &mut prep_params,
+            )?;
+        }
+        // 2. Zero atomic accumulation targets asynchronously on active stream.
+        let q_elems = batch * seq * heads_q * hdim;
+        self.fill_f32(dq_f32, 0.0, q_elems)?;
+        if heads_q > heads_kv {
+            let kv_elems = batch * seq * heads_kv * hdim;
+            self.fill_f32(dk_f32, 0.0, kv_elems)?;
+            self.fill_f32(dv_f32, 0.0, kv_elems)?;
+        }
+        // 3. Launch 5-MMA Tensor Core FlashAttention-2 backward kernel.
+        let (mut pq, mut pk, mut pv, mut pdo, mut plse, mut pdrow, mut pdq, mut pdk, mut pdv) = (
+            q_half.as_device_ptr(),
+            k_half.as_device_ptr(),
+            v_half.as_device_ptr(),
+            dout_half.as_device_ptr(),
+            lse_f32.as_device_ptr(),
+            drow_f32.as_device_ptr(),
+            dq_f32.as_device_ptr(),
+            dk_f32.as_device_ptr(),
+            dv_f32.as_device_ptr(),
+        );
+        let (mut pb, mut ps, mut phq, mut phkv, mut psc) = (batch, seq, heads_q, heads_kv, scale);
+        let mut pcausal = u32::from(causal);
+        let mut pwin = window;
+        let mut play = u32::from(layout_bthd);
+        let mut params: [*mut c_void; 17] = [
+            (&mut pq as *mut u64).cast(),
+            (&mut pk as *mut u64).cast(),
+            (&mut pv as *mut u64).cast(),
+            (&mut pdo as *mut u64).cast(),
+            (&mut plse as *mut u64).cast(),
+            (&mut pdrow as *mut u64).cast(),
+            (&mut pdq as *mut u64).cast(),
+            (&mut pdk as *mut u64).cast(),
+            (&mut pdv as *mut u64).cast(),
+            (&mut pb as *mut u32).cast(),
+            (&mut ps as *mut u32).cast(),
+            (&mut phq as *mut u32).cast(),
+            (&mut phkv as *mut u32).cast(),
+            (&mut psc as *mut f32).cast(),
+            (&mut pcausal as *mut u32).cast(),
+            (&mut pwin as *mut u32).cast(),
+            (&mut play as *mut u32).cast(),
+        ];
+        self.launch(
+            kernel_name,
+            (seq.div_ceil(bc), batch * heads_q, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn gemm_ext_ptrs(
         &self,

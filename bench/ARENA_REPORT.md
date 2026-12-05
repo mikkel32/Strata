@@ -26,8 +26,11 @@ PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` +
 | Suite C | **Crown Jewel `Jagged+t1.58+MMA` TC (Zipf)** | `T=1024,D=1024,H=2048,E=16` | **0.502** | **17.12** | 47.3% (Compute) | **28.00** | `2.296 ms` (`3.74 TFLOP/s`) | **Strata `4.57×` faster (`16×` smaller weights)** |
 | Suite D | Persistent `@step` Megakernel (0 host sync) | `params=4194304 (40 CTAs)` | 0.735 | 0.08 | 35.7% (BW) | 64.00 | N/A | 1 persistent launch |
 | Suite D | 4L D=256 E=8 Top-2 `t1.58` MoE Full Step | `B=8,T=64 (18545 tok/s)` | 27.608 | 0.30 | 1.0% (BW) | 452.07 | `1.964 ms` (dense PyTorch ref) | Full sparse 8E `t1.58` STE step |
-| Suite E | FlashAttention-2 Fwd (`Br=16 Bc=16`, FP32) | `B=8,T=256,H=4,D=64` | **0.346** | **0.78** | 8.6% (Compute) | 8.03 | `0.170 ms` (SDPA) | **`2.11×` faster vs v4.0 (`0.729 ms`), `0` $T^2$ HBM** |
-| Suite E | FlashAttention-2 Bwd (LSE Recompute, FP32) | `B=8,T=256,H=4,D=64` | **0.963** | **0.70** | 7.7% (Compute) | 16.03 | `0.655 ms` (SDPA) | **`1.31×` faster vs v4.0 (`1.260 ms`), `0` $T^2$ HBM** |
+| Suite E | FlashAttention-2 Fwd (`Br=16 Bc=16`, FP32) | `B=8,T=256,H=4,D=64` | 0.346 | 0.78 | 8.6% (Compute) | 8.03 | `0.170 ms` (FP32 SDPA) | FP32 oracle baseline (`0` $T^2$ HBM) |
+| Suite E | **FlashAttention-2 TC Fwd (`mma.sync` FP16, M27)** | `B=8,T=256,H=4,D=64` | **0.047** | **5.70** | 15.7% (Compute) | **4.03** | `0.080 ms` (PyTorch FP16 SDPA) | **Strata `1.71×` faster than PyTorch 2.6 FP16 SDPA** |
+| Suite E | **FlashAttention-2 TC Bwd (5× `mma.sync` FP16, M27)** | `B=8,T=256,H=4,D=64` | **0.150** | **4.48** | 12.4% (Compute) | **12.06** | `0.294 ms` (PyTorch FP16 SDPA) | **Strata `1.97×` faster than PyTorch 2.6 FP16 SDPA** |
+| Suite E | **FlashAttention-2 TC Fwd/Bwd (`mma.sync`, M27)** | `B=8,T=1024,H=8,D=64` | **0.359 / 1.239** | **23.9 / 17.3** | 66.0% (Compute) | **64.5** | `0.793 / 2.051 ms` (FP16 SDPA) | **Strata `2.21×` Fwd / `1.65×` Bwd faster (`0` $T^2$ HBM)** |
+| Suite E | **FlashAttention-2 TC Fwd/Bwd (`D=128`, M27)** | `B=4,T=512,H=8,D=128` | **0.147 / 0.539** | **14.6 / 10.0** | 40.3% (Compute) | **16.1** | `0.176 / 0.772 ms` (FP16 SDPA) | **Strata `1.19×` Fwd / `1.43×` Bwd faster (`32 KiB` SRAM)** |
 | Suite E | KV-Cache `M=1` `t1.58 TwoBitFast` Decode | `4L D=256 E=8 (439.5 tok/s)` | **2.275** | — | — | 452.07 | N/A | **`2.28×` faster vs v3.0 (`192.7 tok/s`)** |
 
 ---

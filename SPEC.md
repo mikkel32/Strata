@@ -541,6 +541,20 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Release Packaging (`tools/package_release.py`):**
   - Packages release `strata`, `strata-lsp`, `strata_py.dll`, a self-contained PEP 427 `strata_torch-0.5.0-*.whl` wheel (SHA-256 `RECORD` verified + `pip install` live CUDA verified), and an OPC `strata-lang-0.5.0.vsix` VS Code extension in `dist/`.
 
+---
+
+## 30. Strata 6.0 Extensions — Milestone 27 (Tensor Core FlashAttention-2 `D=64` & `D=128`, GQA, Causal & Sliding-Window)
+
+- **Forward Kernels (`crates/strata-codegen-ptx/src/emit_flash_attn_tc.rs`):**
+  - `strata_rt_flash_attn_tc_fwd_d64` (`Br=64, Bc=32, D=64`, 4 warps = 128 threads, `Q` permanently register-resident in `%rq0..15`, `8 KiB` reused XOR-swizzled SRAM, `103` regs on `sm_75` / `120` regs on `sm_80` / `96` regs on `sm_90`, `0` spills) and `strata_rt_flash_attn_tc_fwd_d128` (`Br=64, Bc=32, D=128`, `32 KiB` XOR-swizzled SRAM, `143`/`133`/`125` regs, `0` spills).
+  - Zero `O(T^2)` HBM and zero SRAM round-trip for `S`/`P`: `Q @ K^T` FP32 accumulators normalize via 2-step 4-lane `shfl.sync.bfly.b32` online softmax and pack directly into `f16x2` (`sm_75` `mma.sync.aligned.m16n8k8`) / `bf16x2` (`sm_80`/`sm_90` `mma.sync.aligned.m16n8k16` + `cp.async`) `A`-operand registers feeding `O += P @ V`.
+  - Native Grouped Query Attention (`H_q != H_kv`), causal block skipping, sliding-window local attention (`window > 0`), arbitrary unaligned `T`, and zero-copy `[B, H, T, D]` (`layout_bthd=0`) / `[B, T, H, D]` (`layout_bthd=1`) layouts.
+- **5-MMA Tensor Core Backward (`crates/strata-codegen-ptx/src/emit_flash_attn_tc_bwd.rs`):**
+  - `strata_rt_flash_attn_tc_bwd_prep` (`D_row[bh, t] = dot(dO, O)` in FP32) + `strata_rt_flash_attn_tc_bwd_d64` (`Bc=64, Br=32`, `29.7 KiB` SRAM, `stride=80 B` bank-conflict-free `smem_ds`) + `strata_rt_flash_attn_tc_bwd_d128` (`Bc=32, Br=32`, aliasing `smem_ds` onto dead `smem_do` to fit exact `32 KiB` SRAM = 2 CTAs/SM on Turing).
+  - All 5 backward GEMMs (`S^T`, `dV`, `dP^T`, `dK`, `dQ`) execute on Tensor Cores via `ldmatrix.x4` / `ldmatrix.x4.trans` + `mma.sync`, with `0` register spills across `sm_75`/`sm_80`/`sm_90`.
+  - Exposed via `strata-runtime::gpu_ops`, `strata-py` (`strata_py_flash_attn_tc_fwd`/`bwd`), and PyTorch `@torch.library.custom_op("strata::flash_attention_tc_fwd"|"bwd")`.
+  - Live RTX 2070 SUPER (`sm_75`) vs PyTorch 2.6 FP16 SDPA on identical tensors: beats PyTorch on ALL 4 shapes (`1.19×–2.21×` faster fwd, `1.43×–1.97×` faster bwd; FP64 parity `<= 3.0e-4` across MHA, GQA+unaligned `T=197`+window, `BTHD`, and `D=128`).
+
 
 
 

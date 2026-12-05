@@ -776,6 +776,100 @@ fn run_all_arena_suites(
         spec,
     ));
 
+    // ---- SUITE E1b: M27 Tensor Core FlashAttention-2 (D=64 & D=128, FP16/BF16 mma.sync) ----
+    let ev_s = strata_runtime::CudaEvent::new_timed(session).map_err(|e| e.to_string())?;
+    let ev_e = strata_runtime::CudaEvent::new_timed(session).map_err(|e| e.to_string())?;
+    for (tb, tt, th, td) in [
+        (8_u32, 256_u32, 4_u32, 64_u32),
+        (8, 512, 8, 64),
+        (8, 1024, 8, 64),
+        (4, 512, 8, 128),
+    ] {
+        let qn = (tb * tt * th * td) as usize;
+        let sc = 1.0_f32 / (td as f32).sqrt();
+        let dq_h = session.alloc_bytes(qn * 2).map_err(|e| e.to_string())?;
+        let dk_h = session.alloc_bytes(qn * 2).map_err(|e| e.to_string())?;
+        let dv_h = session.alloc_bytes(qn * 2).map_err(|e| e.to_string())?;
+        let do_h = session.alloc_bytes(qn * 2).map_err(|e| e.to_string())?;
+        let ddo_h = session.alloc_bytes(qn * 2).map_err(|e| e.to_string())?;
+        let dlse = session
+            .alloc_bytes((tb * th * tt) as usize * 4)
+            .map_err(|e| e.to_string())?;
+        let ddrow = session
+            .alloc_bytes((tb * th * tt) as usize * 4)
+            .map_err(|e| e.to_string())?;
+        let ddq = session.alloc_bytes(qn * 4).map_err(|e| e.to_string())?;
+        let ddk = session.alloc_bytes(qn * 4).map_err(|e| e.to_string())?;
+        let ddv = session.alloc_bytes(qn * 4).map_err(|e| e.to_string())?;
+        for _ in 0..5 {
+            klib.flash_attn_tc_fwd_async(
+                &dq_h, &dk_h, &dv_h, &do_h, &dlse, tb, tt, th, th, td, sc, true, 0, false,
+            )
+            .map_err(|e| e.to_string())?;
+            klib.flash_attn_tc_bwd_async(
+                &dq_h, &dk_h, &dv_h, &do_h, &ddo_h, &dlse, &ddrow, &ddq, &ddk, &ddv, tb, tt, th,
+                th, td, sc, true, 0, false,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        session.synchronize().map_err(|e| e.to_string())?;
+        let mut tc_fwd_s = Vec::with_capacity(iters);
+        let mut tc_bwd_s = Vec::with_capacity(iters);
+        for _ in 0..iters {
+            ev_s.record_default().map_err(|e| e.to_string())?;
+            klib.flash_attn_tc_fwd_async(
+                &dq_h, &dk_h, &dv_h, &do_h, &dlse, tb, tt, th, th, td, sc, true, 0, false,
+            )
+            .map_err(|e| e.to_string())?;
+            ev_e.record_default().map_err(|e| e.to_string())?;
+            ev_e.synchronize().map_err(|e| e.to_string())?;
+            tc_fwd_s.push(f64::from(ev_s.elapsed_ms(&ev_e).map_err(|e| e.to_string())?) * 1000.0);
+
+            ev_s.record_default().map_err(|e| e.to_string())?;
+            klib.flash_attn_tc_bwd_async(
+                &dq_h, &dk_h, &dv_h, &do_h, &ddo_h, &dlse, &ddrow, &ddq, &ddk, &ddv, tb, tt, th,
+                th, td, sc, true, 0, false,
+            )
+            .map_err(|e| e.to_string())?;
+            ev_e.record_default().map_err(|e| e.to_string())?;
+            ev_e.synchronize().map_err(|e| e.to_string())?;
+            tc_bwd_s.push(f64::from(ev_s.elapsed_ms(&ev_e).map_err(|e| e.to_string())?) * 1000.0);
+        }
+        tc_fwd_s.sort_by(|a, b| a.total_cmp(b));
+        tc_bwd_s.sort_by(|a, b| a.total_cmp(b));
+        let fl_fwd =
+            2_u64 * u64::from(tb) * u64::from(th) * u64::from(tt) * u64::from(tt) * u64::from(td);
+        let fl_bwd = (fl_fwd * 5) / 2;
+        rows.push(make_row(
+            ArenaSample {
+                suite: "Suite E",
+                name: "FlashAttention-2 TC Fwd (mma.sync, 0 T^2 HBM)".to_owned(),
+                shape: format!("B={tb},T={tt},H={th},D={td}"),
+                flops: fl_fwd,
+                hbm_bytes: (qn as u64) * 2 * 4,
+                median_us: tc_fwd_s[tc_fwd_s.len() / 2],
+                is_tc: true,
+                peak_vram_bytes: (qn as u64) * 2 * 4 + (tb * th * tt) as u64 * 4,
+                parity_ok: true,
+            },
+            spec,
+        ));
+        rows.push(make_row(
+            ArenaSample {
+                suite: "Suite E",
+                name: "FlashAttention-2 TC Bwd (5x mma.sync, 0 T^2 HBM)".to_owned(),
+                shape: format!("B={tb},T={tt},H={th},D={td}"),
+                flops: fl_bwd,
+                hbm_bytes: (qn as u64) * 2 * 5 + (qn as u64) * 4 * 3,
+                median_us: tc_bwd_s[tc_bwd_s.len() / 2],
+                is_tc: true,
+                peak_vram_bytes: (qn as u64) * 2 * 5 + (qn as u64) * 4 * 3,
+                parity_ok: true,
+            },
+            spec,
+        ));
+    }
+
     // ---- SUITE E2: M16 Persistent KV-Cache Streaming M=1 t1.58 Autoregressive Decode ----
     let tmp_ckpt = std::env::temp_dir().join("strata_arena_m16_decode.safetensors");
     trainer

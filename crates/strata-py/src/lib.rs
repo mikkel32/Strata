@@ -539,6 +539,138 @@ pub unsafe extern "C" fn strata_py_flash_attn_bwd(
     })
 }
 
+/// Execute Strata's M27 Tensor Core FlashAttention-2 Forward (`D=64` or `D=128`, FP16 on `sm_75`,
+/// BF16 on `sm_80+`, GQA, causal, sliding-window, `[B,H,T,D]` or `[B,T,H,D]`) zero-copy on `stream`.
+///
+/// # Safety
+/// `q`, `k`, `v`, `out` must be valid half-precision GPU pointers; `lse` valid `[B, H_q, T]` f32.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_flash_attn_tc_fwd(
+    q_half: u64,
+    k_half: u64,
+    v_half: u64,
+    out_half: u64,
+    lse_f32: u64,
+    batch: u32,
+    seq: u32,
+    heads_q: u32,
+    heads_kv: u32,
+    hdim: u32,
+    scale: f32,
+    causal: u32,
+    window: u32,
+    layout_bthd: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let q_bytes = (batch as usize) * (heads_q as usize) * (seq as usize) * (hdim as usize) * 2;
+        let kv_bytes =
+            (batch as usize) * (heads_kv as usize) * (seq as usize) * (hdim as usize) * 2;
+        let lse_bytes = (batch as usize) * (heads_q as usize) * (seq as usize) * 4;
+        let bq = unsafe { s.borrow_device_ptr(q_half, q_bytes) };
+        let bk = unsafe { s.borrow_device_ptr(k_half, kv_bytes) };
+        let bv = unsafe { s.borrow_device_ptr(v_half, kv_bytes) };
+        let bo = unsafe { s.borrow_device_ptr(out_half, q_bytes) };
+        let bl = unsafe { s.borrow_device_ptr(lse_f32, lse_bytes) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.flash_attn_tc_fwd_async(
+            &bq,
+            &bk,
+            &bv,
+            &bo,
+            &bl,
+            batch,
+            seq,
+            heads_q,
+            heads_kv,
+            hdim,
+            scale,
+            causal != 0,
+            window,
+            layout_bthd != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute Strata's M27 Tensor Core FlashAttention-2 Backward (`D=64` or `D=128`, 5x TC MMA, GQA,
+/// causal, sliding-window, `[B,H,T,D]` or `[B,T,H,D]`) zero-copy on `stream`.
+/// Writes FP32 gradients into `dq_f32`, `dk_f32`, `dv_f32`.
+///
+/// # Safety
+/// All half and FP32 GPU pointers must be valid for their declared shapes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_flash_attn_tc_bwd(
+    q_half: u64,
+    k_half: u64,
+    v_half: u64,
+    out_half: u64,
+    dout_half: u64,
+    lse_f32: u64,
+    drow_f32: u64,
+    dq_f32: u64,
+    dk_f32: u64,
+    dv_f32: u64,
+    batch: u32,
+    seq: u32,
+    heads_q: u32,
+    heads_kv: u32,
+    hdim: u32,
+    scale: f32,
+    causal: u32,
+    window: u32,
+    layout_bthd: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let q_bytes = (batch as usize) * (heads_q as usize) * (seq as usize) * (hdim as usize) * 2;
+        let kv_bytes =
+            (batch as usize) * (heads_kv as usize) * (seq as usize) * (hdim as usize) * 2;
+        let lse_bytes = (batch as usize) * (heads_q as usize) * (seq as usize) * 4;
+        let bq = unsafe { s.borrow_device_ptr(q_half, q_bytes) };
+        let bk = unsafe { s.borrow_device_ptr(k_half, kv_bytes) };
+        let bv = unsafe { s.borrow_device_ptr(v_half, kv_bytes) };
+        let bo = unsafe { s.borrow_device_ptr(out_half, q_bytes) };
+        let bdo = unsafe { s.borrow_device_ptr(dout_half, q_bytes) };
+        let bl = unsafe { s.borrow_device_ptr(lse_f32, lse_bytes) };
+        let bdrow = unsafe { s.borrow_device_ptr(drow_f32, lse_bytes) };
+        let bdq = unsafe { s.borrow_device_ptr(dq_f32, q_bytes * 2) };
+        let bdk = unsafe { s.borrow_device_ptr(dk_f32, kv_bytes * 2) };
+        let bdv = unsafe { s.borrow_device_ptr(dv_f32, kv_bytes * 2) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.flash_attn_tc_bwd_async(
+            &bq,
+            &bk,
+            &bv,
+            &bo,
+            &bdo,
+            &bl,
+            &bdrow,
+            &bdq,
+            &bdk,
+            &bdv,
+            batch,
+            seq,
+            heads_q,
+            heads_kv,
+            hdim,
+            scale,
+            causal != 0,
+            window,
+            layout_bthd != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
 /// Compile arbitrary Strata `.str` source code (parse -> typecheck -> lower -> verify -> M18
 /// arbitrary-DAG PTX fusion -> JIT-load) and write an opaque module handle to `out_handle`.
 ///

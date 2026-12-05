@@ -241,6 +241,96 @@ def flash_attn_bwd_ptrs(
     )
 
 
+def flash_attn_tc_fwd_ptrs(
+    q_half: int,
+    k_half: int,
+    v_half: int,
+    out_half: int,
+    lse_f32: int,
+    batch: int,
+    seq: int,
+    heads_q: int,
+    heads_kv: int,
+    hdim: int,
+    scale: float,
+    causal: bool = True,
+    window: int = 0,
+    layout_bthd: bool = False,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_flash_attn_tc_fwd(
+            q_half,
+            k_half,
+            v_half,
+            out_half,
+            lse_f32,
+            batch,
+            seq,
+            heads_q,
+            heads_kv,
+            hdim,
+            float(scale),
+            1 if causal else 0,
+            int(window),
+            1 if layout_bthd else 0,
+            stream,
+        ),
+        "strata_py_flash_attn_tc_fwd",
+    )
+
+
+def flash_attn_tc_bwd_ptrs(
+    q_half: int,
+    k_half: int,
+    v_half: int,
+    out_half: int,
+    dout_half: int,
+    lse_f32: int,
+    drow_f32: int,
+    dq_f32: int,
+    dk_f32: int,
+    dv_f32: int,
+    batch: int,
+    seq: int,
+    heads_q: int,
+    heads_kv: int,
+    hdim: int,
+    scale: float,
+    causal: bool = True,
+    window: int = 0,
+    layout_bthd: bool = False,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_flash_attn_tc_bwd(
+            q_half,
+            k_half,
+            v_half,
+            out_half,
+            dout_half,
+            lse_f32,
+            drow_f32,
+            dq_f32,
+            dk_f32,
+            dv_f32,
+            batch,
+            seq,
+            heads_q,
+            heads_kv,
+            hdim,
+            float(scale),
+            1 if causal else 0,
+            int(window),
+            1 if layout_bthd else 0,
+            stream,
+        ),
+        "strata_py_flash_attn_tc_bwd",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Optional Drop-In PyTorch `torch.library.custom_op` + `@register_fake` + `@register_autograd`
 # ---------------------------------------------------------------------------
@@ -518,6 +608,186 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
     ) -> torch.Tensor:
         sc = scale if scale > 0.0 else 1.0 / math.sqrt(int(q.shape[-1]))
         out, _ = torch.ops.strata.flash_attention_fwd(q, k, v, sc)
+        return out
+
+    _TC_DTYPE_CACHE: dict[int, "torch.dtype"] = {}
+
+    def _tc_half_dtype(device: "torch.device") -> "torch.dtype":
+        idx = device.index or 0
+        cached = _TC_DTYPE_CACHE.get(idx)
+        if cached is not None:
+            return cached
+        major, _ = torch.cuda.get_device_capability(device)
+        dt = torch.bfloat16 if major >= 8 else torch.float16
+        _TC_DTYPE_CACHE[idx] = dt
+        return dt
+
+    def _ensure_tc_half(t: "torch.Tensor", hdtype: "torch.dtype") -> "torch.Tensor":
+        if t.dtype == hdtype and t.is_contiguous():
+            return t
+        return t.contiguous().to(hdtype)
+
+    @torch.library.custom_op("strata::flash_attention_tc_fwd", mutates_args=())
+    def _torch_flash_attn_tc_fwd(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        scale: float,
+        causal: bool,
+        window: int,
+        layout_bthd: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if not q.is_cuda:
+            raise StrataRuntimeError("strata::flash_attention_tc requires CUDA tensors")
+        hdtype = _tc_half_dtype(q.device)
+        qc = _ensure_tc_half(q, hdtype)
+        kc = _ensure_tc_half(k, hdtype)
+        vc = _ensure_tc_half(v, hdtype)
+        if layout_bthd:
+            b, t, hq, d = (int(qc.shape[0]), int(qc.shape[1]), int(qc.shape[2]), int(qc.shape[3]))
+            hkv = int(kc.shape[2])
+        else:
+            b, hq, t, d = (int(qc.shape[0]), int(qc.shape[1]), int(qc.shape[2]), int(qc.shape[3]))
+            hkv = int(kc.shape[1])
+        out = torch.empty_like(qc)
+        lse = torch.empty((b, hq, t), dtype=torch.float32, device=qc.device)
+        flash_attn_tc_fwd_ptrs(
+            qc.data_ptr(),
+            kc.data_ptr(),
+            vc.data_ptr(),
+            out.data_ptr(),
+            lse.data_ptr(),
+            b,
+            t,
+            hq,
+            hkv,
+            d,
+            scale,
+            causal,
+            window,
+            layout_bthd,
+            _cur_stream(qc),
+        )
+        return out, lse
+
+    @_torch_flash_attn_tc_fwd.register_fake
+    def _(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        scale: float,
+        causal: bool,
+        window: int,
+        layout_bthd: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if layout_bthd:
+            b, t, hq = q.shape[0], q.shape[1], q.shape[2]
+        else:
+            b, hq, t = q.shape[0], q.shape[1], q.shape[2]
+        return torch.empty_like(q), q.new_empty((b, hq, t), dtype=torch.float32)
+
+    @torch.library.custom_op("strata::flash_attention_tc_bwd", mutates_args=())
+    def _torch_flash_attn_tc_bwd(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        out: torch.Tensor,
+        dout: torch.Tensor,
+        lse: torch.Tensor,
+        scale: float,
+        causal: bool,
+        window: int,
+        layout_bthd: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        hdtype = _tc_half_dtype(q.device)
+        qc = q.contiguous().to(hdtype)
+        kc = k.contiguous().to(hdtype)
+        vc = v.contiguous().to(hdtype)
+        oc = out.contiguous().to(hdtype)
+        doc = dout.contiguous().to(hdtype)
+        lc = lse.contiguous().float()
+        if layout_bthd:
+            b, t, hq, d = (int(qc.shape[0]), int(qc.shape[1]), int(qc.shape[2]), int(qc.shape[3]))
+            hkv = int(kc.shape[2])
+        else:
+            b, hq, t, d = (int(qc.shape[0]), int(qc.shape[1]), int(qc.shape[2]), int(qc.shape[3]))
+            hkv = int(kc.shape[1])
+        drow = torch.empty((b, hq, t), dtype=torch.float32, device=qc.device)
+        dq = torch.empty(qc.shape, dtype=torch.float32, device=qc.device)
+        dk = torch.empty(kc.shape, dtype=torch.float32, device=kc.device)
+        dv = torch.empty(vc.shape, dtype=torch.float32, device=vc.device)
+        flash_attn_tc_bwd_ptrs(
+            qc.data_ptr(),
+            kc.data_ptr(),
+            vc.data_ptr(),
+            oc.data_ptr(),
+            doc.data_ptr(),
+            lc.data_ptr(),
+            drow.data_ptr(),
+            dq.data_ptr(),
+            dk.data_ptr(),
+            dv.data_ptr(),
+            b,
+            t,
+            hq,
+            hkv,
+            d,
+            scale,
+            causal,
+            window,
+            layout_bthd,
+            _cur_stream(qc),
+        )
+        return dq.to(q.dtype), dk.to(k.dtype), dv.to(v.dtype)
+
+    @_torch_flash_attn_tc_bwd.register_fake
+    def _(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        out: torch.Tensor,
+        dout: torch.Tensor,
+        lse: torch.Tensor,
+        scale: float,
+        causal: bool,
+        window: int,
+        layout_bthd: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
+
+    def _fa_tc_setup_ctx(
+        ctx: object, inputs: tuple, output: tuple[torch.Tensor, torch.Tensor]
+    ) -> None:
+        q, k, v, scale, causal, window, layout_bthd = inputs
+        out, lse = output
+        ctx.save_for_backward(q, k, v, out, lse)  # type: ignore[attr-defined]
+        ctx.meta = (scale, causal, window, layout_bthd)  # type: ignore[attr-defined]
+
+    def _fa_tc_backward(
+        ctx: object, grad_out: torch.Tensor, _grad_lse: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None, None, None, None]:
+        q, k, v, out, lse = ctx.saved_tensors  # type: ignore[attr-defined]
+        scale, causal, window, layout_bthd = ctx.meta  # type: ignore[attr-defined]
+        dq, dk, dv = torch.ops.strata.flash_attention_tc_bwd(
+            q, k, v, out, grad_out, lse, scale, causal, window, layout_bthd
+        )
+        return dq, dk, dv, None, None, None, None
+
+    _torch_flash_attn_tc_fwd.register_autograd(_fa_tc_backward, setup_context=_fa_tc_setup_ctx)
+
+    def flash_attention_tc(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        scale: float = 0.0,
+        causal: bool = True,
+        window: int = 0,
+        layout_bthd: bool = False,
+    ) -> torch.Tensor:
+        sc = scale if scale > 0.0 else 1.0 / math.sqrt(int(q.shape[-1]))
+        out, _ = torch.ops.strata.flash_attention_tc_fwd(
+            q, k, v, sc, causal, window, layout_bthd
+        )
         return out
 
     TORCH_OPS_REGISTERED = True

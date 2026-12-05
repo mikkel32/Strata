@@ -92,11 +92,39 @@ impl CudaEvent {
         })
     }
 
+    /// Allocate a hardware timing-enabled CUDA event (`CU_EVENT_DEFAULT = 0x0`).
+    pub fn new_timed(session: &CudaSession) -> Result<Self, RuntimeError> {
+        let mut event: CuEvent = ptr::null_mut();
+        check_cu("cuEventCreate(timed)", unsafe {
+            (session.inner.api.cu_event_create)(&mut event, 0x0)
+        })?;
+        Ok(Self {
+            session: Rc::clone(&session.inner),
+            event,
+        })
+    }
+
     /// Record this event onto `stream` (completes when all prior work on `stream` finishes).
     pub fn record(&self, stream: &CudaStream) -> Result<(), RuntimeError> {
         check_cu("cuEventRecord", unsafe {
             (self.session.api.cu_event_record)(self.event, stream.stream)
         })
+    }
+
+    /// Record this event onto the default null CUDA stream (`stream = 0`).
+    pub fn record_default(&self) -> Result<(), RuntimeError> {
+        check_cu("cuEventRecord(default)", unsafe {
+            (self.session.api.cu_event_record)(self.event, ptr::null_mut())
+        })
+    }
+
+    /// Elapsed milliseconds between `self` (start) and `end` via hardware `cuEventElapsedTime`.
+    pub fn elapsed_ms(&self, end: &Self) -> Result<f32, RuntimeError> {
+        let mut ms = 0.0_f32;
+        check_cu("cuEventElapsedTime", unsafe {
+            (self.session.api.cu_event_elapsed_time)(&mut ms, self.event, end.event)
+        })?;
+        Ok(ms)
     }
 
     /// Block host until this event completes.

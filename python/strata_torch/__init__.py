@@ -9,6 +9,8 @@ from .ops import (
     f32_to_half_ptrs,
     flash_attn_bwd_ptrs,
     flash_attn_fwd_ptrs,
+    flash_attn_tc_bwd_ptrs,
+    flash_attn_tc_fwd_ptrs,
     jagged_t158_moe_fwd_ptrs,
     pack_t158_ptrs,
     t158_linear_bwd_ptrs,
@@ -26,9 +28,16 @@ __all__ = [
     "find_library_path",
     "flash_attn_bwd_ptrs",
     "flash_attn_fwd_ptrs",
+    "flash_attn_tc_bwd_ptrs",
+    "flash_attn_tc_fwd_ptrs",
     "get_lib",
     "jagged_t158_moe_fwd_ptrs",
     "pack_t158_ptrs",
     "t158_linear_bwd_ptrs",
     "t158_linear_fwd_ptrs",
 ]
+
+if TORCH_OPS_REGISTERED:
+    from .ops import flash_attention, flash_attention_tc, jagged_t158_moe, t158_linear
+
+    __all__ += ["flash_attention", "flash_attention_tc", "jagged_t158_moe", "t158_linear"]

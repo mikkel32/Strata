@@ -161,3 +161,28 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 - [x] Live PyTorch 2.6 (`cu124`) `torch.autograd.gradcheck` on `strata::flash_attention` + SDPA (`8.94e-8` out, `2.98e-8` dQ/dK, `7.15e-7` dV) & STE `t1.58_linear` (`7.63e-6` dX, `3.81e-6` dW) autograd parity; full live BEFORE vs AFTER Strata 5.0 vs PyTorch 2.6 + real FP16 cuBLAS Arena rematch (`bench/ARENA_REPORT.md`: Crown Jewel MoE **`4.57×` faster**, FP32 MoE **`2.98×` faster**, Decode `t1.58` **`2.21×` faster than cuBLAS / `6.25×` faster than int8 / `7.4×` less VRAM**, `2048^3` TC **`91.1%` of cuBLAS**).
 - [x] 1,000-step long-horizon live GPU drift & stability proof (`crates/strata-cli/tests/m26_drift_and_release.rs`): 1,000 CUDA-Graph steps on `custom_ssm_gpu.str` in `0.505 s` with **`max_loss_drift = 1.49e-8`**, **`max_weight_drift = 3.19e-6`**, `0` NaNs vs CPU oracle, PLUS 1,000-step Sparse Ternary MoE LM (`15,471 tok/s`, loss `5.5973 -> 2.5543 -> 2.3119`, `0` NaNs) with step-500 `.safetensors` resume.
 - [x] Release packaging (`tools/package_release.py` -> `dist/`): release `strata.exe`, `strata-lsp.exe`, `strata_py.dll`, verified PEP 427 `strata_torch-0.5.0-py3-none-win_amd64.whl` (`pip install` + live CUDA verified), and OPC `strata-lang-0.5.0.vsix` VS Code extension, passing 100% green 43-step Strata 5.0 verification gate.
+
+---
+
+## Strata 6.0 — Private Superweapon (Milestones 27–31)
+
+### Milestone 27 — Tensor Core FlashAttention-2 (`D=64` & `D=128`, GQA, Causal, Window, 5x TC MMA Bwd)
+- [x] `emit_flash_attn_tc.rs` & `emit_flash_attn_tc_bwd.rs`: `m16n8k8` FP16 (`sm_75`) & `m16n8k16` BF16 + `cp.async` (`sm_80`/`sm_90`) FlashAttention-2 Fwd (`Br=64, Bc=32`, register-resident Q/S/P, 2-step warp shuffle softmax) & 5-MMA Bwd (`D=64` 29.7 KiB SRAM & `D=128` 32.0 KiB aliased SRAM) with GQA, causal block skipping, sliding window, unaligned `T`, and `[B,H,T,D]`/`[B,T,H,D]` zero-copy support (`0` spills across `sm_75`/`sm_80`/`sm_90`).
+- [x] Wired end-to-end across `strata-runtime`, `strata-py`, `strata_torch.flash_attention_tc` (`@torch.library.custom_op` + `@register_fake` + `@register_autograd`), and `strata arena`.
+- [x] Live RTX 2070 SUPER silicon proof vs PyTorch 2.6 FP16 SDPA on identical tensors: beats PyTorch on ALL 4 shapes (`B=8,T=256,H=4,D=64`: `0.047 ms` / `0.150 ms` vs `0.080` / `0.294 ms` = `1.71×` / `1.97×`; `B=8,T=512,H=8,D=64`: `1.47×` / `1.66×`; `B=8,T=1024,H=8,D=64`: `2.21×` / `1.65×`; `B=4,T=512,H=8,D=128`: `1.19×` / `1.43×`) with `<= 3e-4` FP64 parity.
+
+### Milestone 28 — Sub-1.58-Bit `BitcosSparse` Tensor Core MoE & Fused SRAM Gated Recurrence
+- [ ] Tile-blocked `BitcosSparse` (`<1.58 bpw` at 40%–70% zero sparsity) + `Jagged` CSR + `mma.sync` MoE (`emit_jagged_bitcos_mma.rs`) with `popc.b32` branchless unpack, zero `div`/`rem`, STE backward, and live RTX 2070 SUPER proof.
+- [ ] Fused SRAM Chunked Gated Linear Recurrence (`emit_gated_recurrence.rs`, `h_t = g_t * h_{t-1} + k_t v_t^T`, `y_t = q_t^T h_t`, chunk `C=32/64`, TC intra-chunk MMA + recomputed bwd, IR/stdlib `gated_recurrence`, `strata_torch` custom op + `gradcheck`, `>= 5x` live speedup vs PyTorch).
+
+### Milestone 29 — Closing the cuBLAS Gap (Split-K / Pipelined TC GEMM) & Full-Block Fusion Arena
+- [ ] Double-buffered / 3-stage `cp.async` pipelined TC GEMM + Split-K (`1,2,4,8`) + fused register epilogues (`Bias+SiLU`, `Residual`, fused dual-projection `SwiGLU` zero-HBM intermediates) + expanded `strata tune` Split-K search.
+- [ ] End-to-end Hybrid Transformer/MoE/Recurrence Block Arena (`bench/suites/full_block_arena.py`) beating PyTorch 2.6 (`>= 2.0x` speedup, `>= 3x` VRAM savings).
+
+### Milestone 30 — Production Drop-In `strata_torch.nn` & Live 100-Step PyTorch Hybrid LM Training Race
+- [ ] `python/strata_torch/nn.py` & `optim.py`: `StrataTernaryLinear`, `StrataJaggedTernaryMoE`, `StrataFlashAttention`, `StrataGatedRecurrence`, `StrataChunkedCrossEntropy`, `StrataFusedAdamW`/`StrataMuon`, `strata_torch.accelerate(model)` + `torch.autograd.gradcheck`.
+- [ ] Live 100-step ~80M–150M-param Hybrid Sparse Ternary MoE + Gated Recurrence + FlashAttn-2 + 32k Chunked CE LM training race (`bench/train_pytorch_vs_strata.py`) on RTX 2070 SUPER.
+
+### Milestone 31 — Headless A100/H100 Linux Cloud Runner, Fixed Local VS Code Extension & Final v6.0 Gate
+- [ ] Turnkey headless Linux A100/H100/B200 runner (`tools/headless_cloud.py`, verified locally via `--dry-run` / `--local-check`).
+- [ ] Fixed self-contained JS LSP client bundled inside `dist/strata-lang-0.6.0.vsix` + rebuilt v6.0 Windows release artifacts + 100% green final verification gate.
