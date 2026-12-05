@@ -1,6 +1,8 @@
 mod emit_gemm;
 mod emit_megakernel;
 mod emit_mma;
+mod emit_runtime_nn;
+mod emit_runtime_ops;
 mod emit_special;
 mod emit_t158;
 mod emit_t158_sparse;
@@ -17,6 +19,7 @@ use strata_ir::{
 use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_types::ReduceKind;
 
+pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use target::{PtxError, PtxTarget, PtxVerifyError};
 pub use verify::verify_ptx;
 
@@ -374,6 +377,42 @@ mod tests {
                     "M9 invariant violated on {} line {}: found slow integer `{code}` in t1.58 PTX",
                     target.sm_str(),
                     idx + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_ops_ptx_emits_and_verifies_across_all_targets() {
+        for target in [PtxTarget::Sm75, PtxTarget::Sm80, PtxTarget::Sm90] {
+            let ptx = crate::emit_runtime_ops_ptx(target).expect("emit verified runtime ops PTX");
+            assert!(verify_ptx(&ptx, target).is_ok());
+            for sym in [
+                "strata_rt_gemm(",
+                "strata_rt_gemm_tc(",
+                "strata_rt_t158(",
+                "strata_rt_t158_twobit(",
+                "strata_rt_transpose_f32(",
+                "strata_rt_f32_to_half(",
+                "strata_rt_quantize_t158_twobit(",
+                "strata_rt_elem_binary(",
+                "strata_rt_elem_unary(",
+                "strata_rt_adamw_step(",
+                "strata_rt_rmsnorm_fwd(",
+                "strata_rt_rmsnorm_bwd(",
+                "strata_rt_causal_attn_fwd(",
+                "strata_rt_causal_attn_bwd(",
+                "strata_rt_swiglu_fwd(",
+                "strata_rt_swiglu_bwd(",
+                "strata_rt_cross_entropy_fwd_bwd(",
+                "strata_rt_moe_route_top2(",
+                "strata_rt_moe_route_bwd(",
+                "strata_rt_reduce_row(",
+            ] {
+                assert!(
+                    ptx.contains(sym),
+                    "missing runtime kernel `{sym}` on {}",
+                    target.sm_str()
                 );
             }
         }

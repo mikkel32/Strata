@@ -358,6 +358,19 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **`BitcosSparse` (`<name>_bitcos`, `< 1.58` bpw at >37.5% zero sparsity):**
   - Warp-cooperative decoder (`16x32`, `block=(32,4,1)`) using zero-skipping and hardware `popc.b32` bit-rank + `chunk_prefix` indexing (`<= 1e-5` parity).
 
+---
+
+## 15. Strata 2.0 Extensions — Milestone 10 (End-to-End GPU Execution, `.safetensors` & Token I/O)
+
+- **Pure-Rust Verified Runtime PTX Suite (`strata_codegen_ptx::emit_runtime_ops_ptx`):**
+  - Emits and strictly verifies (`verify_ptx`) the full GPU execution kernel library across `sm_75`, `sm_80`, and `sm_90`: M8 `128x128` FP32 & `64x64` Tensor Core GEMM, M9 `TwoBitFast`/`Radix3x5`/`BitcosSparse` `t1.58` GEMM, GPU `TwoBitFast` ternary quantization, FP32->FP16/BF16 conversion, 2D transpose, binary/unary elementwise ops, embedding gather/scatter-add, warp-shuffle RMSNorm fwd/bwd, FlashAttention-style zero-`T^2`-HBM causal multi-head attention fwd/bwd, SwiGLU fwd/bwd, zero-padding Top-2 MoE routing/gather/scatter-add/bwd, fused warp-shuffle Cross-Entropy fwd+bwd, and in-place GPU AdamW.
+- **Pure-Rust `.safetensors` & Token Stream I/O (`strata-runtime`, `std/io.str`):**
+  - Zero-dependency HuggingFace `.safetensors` binary reader/writer (`F32`, `BF16`, `I32`, `U8`, UTF-8 JSON header + `__metadata__`, strict bounds/length checks).
+  - Binary little-endian `u32` `.bin` token stream loader/writer and UTF-8 byte-level (`vocab = 256`) tokenizer (`TokenDataset`).
+- **End-to-End GPU Execution & Training (`strata run --device auto|cpu|cuda`):**
+  - `strata run <file.str> --device cuda` executes Strata `TensorIR` natively in GPU VRAM via `GpuExecutor`, matching the CPU oracle (`<= 1e-5`).
+  - `strata run examples/train_shakespeare_gpu.str --device cuda --data examples/data/shakespeare_corpus.txt --steps 60 --save-checkpoint <file.safetensors>` trains the 4-layer, `D = 256`, 4-head, 8-expert Top-2 Sparse Ternary (`t1.58` STE `TwoBitFast` Tensor Core) MoE LM (~7.48M params) natively in persistent GPU VRAM with lossless `.safetensors` checkpointing and verified step-1 GPU-vs-CPU parity.
+
 
 
 

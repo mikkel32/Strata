@@ -1,5 +1,6 @@
 mod bench;
 mod commands;
+mod run_cmd;
 
 use std::env;
 use std::fs;
@@ -8,7 +9,6 @@ use std::process::ExitCode;
 
 use strata_autodiff::{GradConfig, differentiate};
 use strata_cli::compile_source;
-use strata_codegen_cpu::run_function_value;
 use strata_ir::print_module;
 
 fn main() -> ExitCode {
@@ -31,7 +31,7 @@ fn main() -> ExitCode {
         "opt" => commands::cmd_opt(&args[1..], use_color()),
         "emit-ptx" => commands::cmd_emit_ptx(&args[1..], use_color()),
         "bench" => bench::cmd_bench(&args[1..], use_color()),
-        "run" => cmd_run(&args[1..]),
+        "run" => run_cmd::cmd_run(&args[1..], use_color()),
         other => {
             eprintln!("error: unknown subcommand `{other}`\n");
             print_usage();
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.1.0 (Milestone 6 — Formatter, LSP & Head-to-Head Benchmark Suite)
+strata 0.2.0 (Strata 2.0 — HPC Tensor Core PTX, Zero-Div t1.58 & Live GPU Training)
 
 USAGE:
     strata check <file.str>                                           Parse, check, and verify TensorIR
@@ -54,7 +54,8 @@ USAGE:
     strata opt <file.str> [--tile|--sched] [--target a100|h100|b200] [--dims ...]
     strata emit-ptx <file.str> --target sm_80|sm_90|sm_75 [--dims ...] Emit verified NVIDIA PTX 8.0+
     strata bench [suite_dir] [--format markdown|json] [--target ...]  Run measured CPU/CUDA benchmark suite
-    strata run <file.str> [--fn <name>]                               Execute on CPU oracle (default: main)
+    strata run <file.str> [--fn <name>] [--device auto|cpu|cuda]      Execute on GPU or CPU oracle
+                          [--data <corpus>] [--steps N] [--save-checkpoint <file.safetensors>]
     strata --help                                                     Show this help message"
     );
 }
@@ -218,65 +219,6 @@ fn cmd_grad(rest: &[String]) -> ExitCode {
         }
         Err(err) => {
             eprintln!("autodiff error: {err}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-fn cmd_run(rest: &[String]) -> ExitCode {
-    let mut file_path: Option<String> = None;
-    let mut entry_fn = "main".to_owned();
-    let mut idx = 0;
-
-    while idx < rest.len() {
-        match rest[idx].as_str() {
-            "--fn" => {
-                let Some(name) = rest.get(idx + 1) else {
-                    eprintln!("error: `--fn` requires a function name");
-                    return ExitCode::from(2);
-                };
-                entry_fn = name.clone();
-                idx += 2;
-            }
-            arg if arg.starts_with('-') => {
-                eprintln!("error: unknown option `{arg}` for `strata run`");
-                return ExitCode::from(2);
-            }
-            path => {
-                if file_path.is_some() {
-                    eprintln!("error: unexpected extra argument `{path}`");
-                    return ExitCode::from(2);
-                }
-                file_path = Some(path.to_owned());
-                idx += 1;
-            }
-        }
-    }
-
-    let Some(path) = file_path else {
-        eprintln!("error: `strata run` requires a `<file.str>` path");
-        return ExitCode::from(2);
-    };
-    let source = match load_file(&path) {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-
-    let module = match compile_source(&path, &source, use_color()) {
-        Ok(m) => m,
-        Err(rendered) => {
-            eprint!("{rendered}");
-            return ExitCode::from(1);
-        }
-    };
-
-    match run_function_value(&module, &entry_fn, &[]) {
-        Ok(result) => {
-            println!("{result}");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!("runtime error: {err}");
             ExitCode::from(1)
         }
     }

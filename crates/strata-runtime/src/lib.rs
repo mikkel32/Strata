@@ -1,6 +1,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod dataset;
+pub mod executor;
 mod ffi;
+pub mod gpu_ops;
+pub mod safetensors;
+pub mod trainer;
+mod trainer_cpu;
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -481,6 +487,33 @@ impl DeviceBuffer {
         let mut out = vec![0.0_f32; len];
         check_cu("cuMemcpyDtoH", unsafe {
             (self.session.api.cu_memcpy_dtoh)(out.as_mut_ptr().cast::<c_void>(), self.ptr, nbytes)
+        })?;
+        Ok(out)
+    }
+
+    pub fn copy_to_host_u32(&self, len: usize) -> Result<Vec<u32>, RuntimeError> {
+        let nbytes = len * std::mem::size_of::<u32>();
+        if nbytes > self.bytes {
+            return Err(RuntimeError::InvalidArgument(
+                "DtoH u32 buffer overflow".to_owned(),
+            ));
+        }
+        let mut out = vec![0_u32; len];
+        check_cu("cuMemcpyDtoH", unsafe {
+            (self.session.api.cu_memcpy_dtoh)(out.as_mut_ptr().cast::<c_void>(), self.ptr, nbytes)
+        })?;
+        Ok(out)
+    }
+
+    pub fn copy_to_host_u8(&self, len: usize) -> Result<Vec<u8>, RuntimeError> {
+        if len > self.bytes {
+            return Err(RuntimeError::InvalidArgument(
+                "DtoH u8 buffer overflow".to_owned(),
+            ));
+        }
+        let mut out = vec![0_u8; len];
+        check_cu("cuMemcpyDtoH", unsafe {
+            (self.session.api.cu_memcpy_dtoh)(out.as_mut_ptr().cast::<c_void>(), self.ptr, len)
         })?;
         Ok(out)
     }

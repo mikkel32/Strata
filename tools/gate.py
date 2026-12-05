@@ -19,7 +19,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 28
+TOTAL_STEPS = 30
 
 
 def check_no_stubs() -> bool:
@@ -47,7 +47,7 @@ def check_no_stubs() -> bool:
 
 def check_zero_div_t158_ptx(strata_bin: str) -> bool:
     """Enforce M9 invariant: emitted t1.58 PTX contains ZERO div/rem instructions."""
-    label = f"[26/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
+    label = f"[28/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
     print(f"\n==> {label}", flush=True)
     for target in ("sm_75", "sm_80", "sm_90"):
         proc = subprocess.run(
@@ -81,7 +81,7 @@ def check_zero_div_t158_ptx(strata_bin: str) -> bool:
 
 def check_python_baselines() -> bool:
     """Syntax-validate all Python benchmark & GPU runner scripts without creating __pycache__."""
-    label = f"[27/{TOTAL_STEPS}] Python benchmark & runner scripts AST syntax check"
+    label = f"[29/{TOTAL_STEPS}] Python benchmark & runner scripts AST syntax check"
     print(f"\n==> {label}", flush=True)
     scripts = [
         "bench/baselines/dense_bf16_gemm.py",
@@ -215,7 +215,7 @@ def main() -> int:
             [strata_bin, "emit-ptx", "examples/megakernel_step.str", "--target", "sm_90"],
         ),
         (
-            f"[19/{TOTAL_STEPS}] CLI fmt --check (std/, bench/suites/, examples/train_tiny_lm.str)",
+            f"[19/{TOTAL_STEPS}] CLI fmt --check (std/, bench/suites/, examples/train_*)",
             [
                 strata_bin,
                 "fmt",
@@ -223,11 +223,13 @@ def main() -> int:
                 "std/nn.str",
                 "std/quant.str",
                 "std/optim.str",
+                "std/io.str",
                 "bench/suites/dense_bf16_gemm.str",
                 "bench/suites/ternary_t158_linear.str",
                 "bench/suites/sparse_moe_top2.str",
                 "bench/suites/transformer_step.str",
                 "examples/train_tiny_lm.str",
+                "examples/train_shakespeare_gpu.str",
             ],
         ),
         (
@@ -286,6 +288,14 @@ def main() -> int:
                 "B=8,T=2048,D=1024",
             ],
         ),
+        (
+            f"[26/{TOTAL_STEPS}] M10 CLI check & run smoke (examples/train_shakespeare_gpu.str)",
+            [strata_bin, "run", "examples/train_shakespeare_gpu.str", "--device", "auto"],
+        ),
+        (
+            f"[27/{TOTAL_STEPS}] M10 CLI run --device auto/cpu parity smoke (examples/matmul.str)",
+            [strata_bin, "run", "examples/matmul.str", "--device", "cpu"],
+        ),
     ]
 
     for label, cmd in steps:
@@ -306,7 +316,7 @@ def main() -> int:
 
 
 def check_ptxas_if_installed() -> bool:
-    print(f"\n==> [28/{TOTAL_STEPS}] Optional ptxas hardware assembler check", flush=True)
+    print(f"\n==> [30/{TOTAL_STEPS}] Optional ptxas hardware assembler check", flush=True)
     ptxas = shutil.which("ptxas")
     if not ptxas:
         print(

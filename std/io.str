@@ -1,0 +1,23 @@
+// Strata Standard Library — Data & Checkpoint I/O Helpers (`std/io.str`)
+//
+// Provides Strata tensor helpers paired with the pure-Rust `.safetensors`
+// checkpoint and binary `u32` token-stream runtime host bridge (`strata-runtime`).
+// Gather an active `[T, D]` embedding slice from a token-ID window `[T]`.
+fn embed_token_window<V, T, D>(
+    emb_hbm: Tensor<f32, [V, D], HBM>,
+    token_ids_hbm: Tensor<i32, [T], HBM>,
+) -> Tensor<f32, [T, D], HBM> {
+    let emb_r = load_reg(load_sram(emb_hbm));
+    let ids_r = load_reg(load_sram(token_ids_hbm));
+    return store_hbm(store_sram(gather(emb_r, ids_r, 0)));
+}
+
+// Compute a single scalar checkpoint checksum (`sum(w * w)`) in HBM for
+// verifying lossless `.safetensors` save/reload parity.
+fn checkpoint_l2_norm_sq<M, N>(w_hbm: Tensor<f32, [M, N], HBM>) -> Tensor<f32, [1, 1], HBM> {
+    let w_r = load_reg(load_sram(w_hbm));
+    let sq = mul(w_r, w_r);
+    let row_sum = reduce_sum(sq, 1);
+    let total = reduce_sum(row_sum, 0);
+    return store_hbm(store_sram(total));
+}
