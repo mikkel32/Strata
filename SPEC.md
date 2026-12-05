@@ -436,6 +436,23 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - `strata bench --arena` and `bench/arena.py` measure Suites A–E live on CUDA silicon (`bench/ARENA_REPORT.md`), adding Suite C2 (Crown Jewel `Jagged+t1.58+MMA`), Suite E1 (SRAM-tiled FlashAttention-2 fwd/bwd), and Suite E2 (`M=1` KV-cache `t1.58` decode), paired with cloud A100/H100 PyTorch baselines `bench/baselines/jagged_t158_moe.py` and `bench/baselines/flash_attn.py`.
 - `tools/gate.py` enforces all 33 Strata 3.0 release checks across all 11 crates, live CUDA zero-fallback execution & custom SSM autodiff training, streaming GPU KV-cache sampling, real NVIDIA `ptxas` ELF64 CUBINs (`sm_75`/`sm_80`/`sm_90`, `0` spills), all 9 Python scripts, and the VS Code extension.
 
+---
+
+## 23. Strata 4.0 Extensions — Milestone 18 (Arbitrary-DAG PTX Fusion, Hardware CUDA Graphs & Task-Graph Megakernel)
+
+- **Automatic Arbitrary-DAG GPU Subgraph Fusion (`crates/strata-opt/src/fuse_gpu.rs` & `crates/strata-codegen-ptx/src/emit_fused.rs`):**
+  - Cycle-free quotient-DAG planner (`plan_module_gpu_fusion`) partitioning arbitrary top-level function blocks AND nested `ForLoop` bodies (forward and `strata-autodiff` backward graphs) into:
+    - `FusedElemCluster`: multi-input (`<= 16`), multi-output (`<= 8`) vertical + horizontal register-resident PTX kernels eliminating intermediate HBM round-trips (`Binary`, `Unary`, `Fill`, `Cast`, `MoveTier`, scalar `Broadcast`, `t1.58`/`u2` STE quantize/unpack, IEEE-754 RNE BF16 rounding).
+    - `FusedRowReduceCluster`: upstream single-consumer elementwise DAG + last-axis warp-shuffle `Reduce { Sum | Max | Mean }` + downstream scalar post-ops in 1 kernel.
+    - `FusedGemmCluster`: 2D `MatMul` fusing upstream 2D `Transpose` (`TN`/`NT`/`TT`) and/or single-use downstream `Add(acc, mm)` gradient-accumulation epilogue (`strata_rt_gemm_ext`).
+  - Verified via `verify_ptx` AND real NVIDIA `cuLink*` ELF64 CUBIN compilation with `0` spills (`max_regs <= 32`, `0 B stack`, `0 B lmem`) across `sm_75`/`sm_80`/`sm_90`.
+- **Async Stream Dispatch & Hardware CUDA Graph Capture/Replay (`crates/strata-runtime/src/cuda_graph.rs`, `executor_fused.rs`, `compiled_trainer.rs`):**
+  - `GpuKernelLib` caches resolved `CUfunction` handles and dispatches asynchronously onto an active `CUstream` (zero per-op `cuEventSynchronize`).
+  - `CompiledGpuTrainer` supports `GpuExecMode::{Unfused, Fused, FusedCudaGraph}`. In `FusedCudaGraph` mode, a 2-pass `BufferArena` (`Record` -> `Replay`) captures the entire fused forward + autodiff backward + GPU-resident bias-corrected AdamW (`strata_rt_adamw_tick` + `strata_rt_adamw_step_graph`) into a single `CudaGraphExec` (`cuStreamBeginCapture_v2` -> `cuGraphInstantiateWithFlags` -> `cuGraphLaunch`) with `0` `cuMemAlloc` inside capture and `1` host launch/step.
+- **Device-Side Task-Graph Persistent Megakernel (`strata_taskgraph_megakernel` in `emit_megakernel.rs`):**
+  - Single persistent GPU launch reading 64-byte `TaskDesc` descriptors via atomic work-queue (`atom.global.add.u32`) and hardware GPU-scope acquire-release dependency scoreboard (`ld.acquire.gpu.global.u32`, `st.release.gpu.global.u32`, `fence.acq_rel.gpu`) with `0` host sync across dependent `MatMul`, `Add`/`Sub`/`Mul`/`Relu`/`Silu`/`Tanh`/`ScaleAdd`, and `AdamW` tasks (`0` spills across `sm_75`/`sm_80`/`sm_90`).
+
+
 
 
 

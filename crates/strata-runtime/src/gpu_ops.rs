@@ -1,17 +1,25 @@
 //! Typed Rust launcher wrapper over Strata's pure-Rust JIT-compiled PTX runtime kernel suite.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::ptr;
 
 use strata_codegen_ptx::{PtxTarget, emit_runtime_ops_ptx};
 
-use crate::{CudaSession, DeviceBuffer, LoadedModule, RuntimeError};
+use crate::{CuFunction, CuStream, CudaSession, DeviceBuffer, LoadedModule, RuntimeError};
 
 /// Loaded GPU runtime PTX module bound to an active `CudaSession`.
+///
+/// Caches resolved `CUfunction` handles and dispatches asynchronously onto `active_stream`
+/// (zero per-op `cuEventCreate` / `cuEventSynchronize` overhead, 100% CUDA-Graph capture-safe).
 #[derive(Debug)]
 pub struct GpuKernelLib<'a> {
     pub session: &'a CudaSession,
     pub target: PtxTarget,
     module: LoadedModule,
+    func_cache: RefCell<HashMap<String, CuFunction>>,
+    active_stream: Cell<CuStream>,
 }
 
 impl<'a> GpuKernelLib<'a> {
@@ -30,7 +38,21 @@ impl<'a> GpuKernelLib<'a> {
             session,
             target,
             module,
+            func_cache: RefCell::new(HashMap::new()),
+            active_stream: Cell::new(ptr::null_mut()),
         })
+    }
+
+    /// Bind the active `CUstream` used by subsequent asynchronous kernel launches (including
+    /// CUDA Graph stream capture). Pass `std::ptr::null_mut()` for the default stream.
+    pub fn set_active_stream(&self, stream: CuStream) {
+        self.active_stream.set(stream);
+    }
+
+    /// Return the currently active `CUstream` handle.
+    #[must_use]
+    pub fn active_stream(&self) -> CuStream {
+        self.active_stream.get()
     }
 
     pub(crate) fn launch(
@@ -43,10 +65,29 @@ impl<'a> GpuKernelLib<'a> {
         if grid.0 == 0 || grid.1 == 0 || grid.2 == 0 {
             return Ok(());
         }
-        let _ = self
-            .session
-            .launch_kernel_timed(&self.module, name, grid, block, 0, params)?;
-        Ok(())
+        let func = {
+            let cache = self.func_cache.borrow();
+            cache.get(name).copied()
+        };
+        let func = match func {
+            Some(f) => f,
+            None => {
+                let f = self.session.get_function(&self.module, name)?;
+                self.func_cache.borrow_mut().insert(name.to_owned(), f);
+                f
+            }
+        };
+        // SAFETY: `func` belongs to `self.module` on `self.session` and `params` matches the kernel ABI.
+        unsafe {
+            self.session.launch_function_on_stream(
+                func,
+                grid,
+                block,
+                0,
+                self.active_stream.get(),
+                params,
+            )
+        }
     }
 
     /// M8 `128x128x8` (`8x8` register micro-tile, 128-bit vectorized I/O) FP32 GEMM: `C = A @ B`.
@@ -1056,6 +1097,105 @@ impl<'a> GpuKernelLib<'a> {
             "strata_rt_adamw_step",
             (n.div_ceil(256), 1, 1),
             (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Advance GPU-resident AdamW bias-correction state `[b1_pow, b2_pow, bc1_inv, bc2_inv]`
+    /// by one step inside a captured CUDA Graph (zero host scalar updates).
+    pub fn adamw_tick(&self, state: &DeviceBuffer) -> Result<(), RuntimeError> {
+        let mut pstate = state.as_device_ptr();
+        let mut b1: f32 = 0.9;
+        let mut b2: f32 = 0.999;
+        let mut params: [*mut c_void; 3] = [
+            (&mut pstate as *mut u64).cast(),
+            (&mut b1 as *mut f32).cast(),
+            (&mut b2 as *mut f32).cast(),
+        ];
+        self.launch("strata_rt_adamw_tick", (1, 1, 1), (1, 1, 1), &mut params)
+    }
+
+    /// CUDA-Graph-replayable AdamW update reading `bc1_inv`/`bc2_inv` from GPU `state`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn adamw_step_graph(
+        &self,
+        w: &DeviceBuffer,
+        g: &DeviceBuffer,
+        m: &DeviceBuffer,
+        v: &DeviceBuffer,
+        state: &DeviceBuffer,
+        n: u32,
+        lr: f32,
+        wd: f32,
+    ) -> Result<(), RuntimeError> {
+        let (mut pw, mut pg, mut pm, mut pv, mut pstate) = (
+            w.as_device_ptr(),
+            g.as_device_ptr(),
+            m.as_device_ptr(),
+            v.as_device_ptr(),
+            state.as_device_ptr(),
+        );
+        let mut pn = n;
+        let mut plr = lr;
+        let mut pwd = wd;
+        let mut b1: f32 = 0.9;
+        let mut b2: f32 = 0.999;
+        let mut eps: f32 = 1e-8;
+        let mut params: [*mut c_void; 11] = [
+            (&mut pw as *mut u64).cast(),
+            (&mut pg as *mut u64).cast(),
+            (&mut pm as *mut u64).cast(),
+            (&mut pv as *mut u64).cast(),
+            (&mut pstate as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut plr as *mut f32).cast(),
+            (&mut pwd as *mut f32).cast(),
+            (&mut b1 as *mut f32).cast(),
+            (&mut b2 as *mut f32).cast(),
+            (&mut eps as *mut f32).cast(),
+        ];
+        self.launch(
+            "strata_rt_adamw_step_graph",
+            (n.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M18 Fused 2D Transposed-Input + Accumulate-Epilogue GEMM (`flags`: 1=transA, 2=transB, 4=acc, 8=bf16).
+    #[allow(clippy::too_many_arguments)]
+    pub fn gemm_ext_f32(
+        &self,
+        a: &DeviceBuffer,
+        b: &DeviceBuffer,
+        c: &DeviceBuffer,
+        acc_ptr: u64,
+        m: u32,
+        k: u32,
+        n: u32,
+        flags: u32,
+    ) -> Result<(), RuntimeError> {
+        let (mut pa, mut pb, mut pc, mut pacc) = (
+            a.as_device_ptr(),
+            b.as_device_ptr(),
+            c.as_device_ptr(),
+            acc_ptr,
+        );
+        let (mut pm, mut pk, mut pn, mut pf) = (m, k, n, flags);
+        let mut params: [*mut c_void; 8] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pb as *mut u64).cast(),
+            (&mut pc as *mut u64).cast(),
+            (&mut pacc as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pf as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_gemm_ext",
+            (n.div_ceil(16), m.div_ceil(16), 1),
+            (16, 16, 1),
             &mut params,
         )
     }

@@ -56,6 +56,10 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
     out.push('\n');
     emit_adamw_step(&mut out);
     out.push('\n');
+    emit_adamw_graph_ops(&mut out);
+    out.push('\n');
+    emit_gemm_ext(&mut out);
+    out.push('\n');
 
     // 4. Fused NN & MoE kernels (RMSNorm, causal attention, SwiGLU, Top-2 MoE, Cross-Entropy, reductions).
     emit_runtime_nn_kernels(&mut out);
@@ -689,6 +693,220 @@ fn emit_adamw_step(out: &mut String) {
     let _ = writeln!(out, "    st.global.f32 [%rd7], %f9;");
     let _ = writeln!(out, "    st.global.f32 [%rd8], %f10;");
     let _ = writeln!(out, "L_AW_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
+/// M18 CUDA-Graph-native AdamW step counter tick + graph-replayable AdamW update.
+///
+/// `state` is a 4-float GPU buffer `[b1_pow, b2_pow, bc1_inv, bc2_inv]` initialized to
+/// `[1.0, 1.0, 1.0, 1.0]`. Each CUDA Graph replay launches `strata_rt_adamw_tick` (1 thread)
+/// followed by `strata_rt_adamw_step_graph` for every parameter, giving exact bias-corrected
+/// AdamW across unlimited graph replays with ZERO host intervention or graph re-instantiation.
+fn emit_adamw_graph_ops(out: &mut String) {
+    let one_hex = ptx_f32_hex(1.0);
+    let _ = writeln!(out, ".visible .entry strata_rt_adamw_tick(");
+    let _ = writeln!(out, "    .param .u64 p_state,");
+    let _ = writeln!(out, "    .param .f32 p_beta1,");
+    let _ = writeln!(out, "    .param .f32 p_beta2");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<2>;");
+    let _ = writeln!(out, "    .reg .u32 %r<2>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<2>;");
+    let _ = writeln!(out, "    .reg .f32 %f<8>;");
+    let _ = writeln!(out, "    mov.u32 %r0, %tid.x;");
+    let _ = writeln!(out, "    setp.ne.u32 %p0, %r0, 0;");
+    let _ = writeln!(out, "    @%p0 bra L_AWT_EXIT;");
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_state];");
+    let _ = writeln!(out, "    ld.param.f32 %f0, [p_beta1];");
+    let _ = writeln!(out, "    ld.param.f32 %f1, [p_beta2];");
+    let _ = writeln!(out, "    ld.global.f32 %f2, [%rd0];");
+    let _ = writeln!(out, "    ld.global.f32 %f3, [%rd0+4];");
+    let _ = writeln!(out, "    mul.f32 %f2, %f2, %f0;");
+    let _ = writeln!(out, "    mul.f32 %f3, %f3, %f1;");
+    let _ = writeln!(out, "    sub.f32 %f4, {one_hex}, %f2;");
+    let _ = writeln!(out, "    sub.f32 %f5, {one_hex}, %f3;");
+    let _ = writeln!(out, "    div.rn.f32 %f6, {one_hex}, %f4;");
+    let _ = writeln!(out, "    div.rn.f32 %f7, {one_hex}, %f5;");
+    let _ = writeln!(out, "    st.global.f32 [%rd0], %f2;");
+    let _ = writeln!(out, "    st.global.f32 [%rd0+4], %f3;");
+    let _ = writeln!(out, "    st.global.f32 [%rd0+8], %f6;");
+    let _ = writeln!(out, "    st.global.f32 [%rd0+12], %f7;");
+    let _ = writeln!(out, "L_AWT_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+    out.push('\n');
+
+    let _ = writeln!(out, ".visible .entry strata_rt_adamw_step_graph(");
+    let _ = writeln!(out, "    .param .u64 p_w,");
+    let _ = writeln!(out, "    .param .u64 p_g,");
+    let _ = writeln!(out, "    .param .u64 p_m,");
+    let _ = writeln!(out, "    .param .u64 p_v,");
+    let _ = writeln!(out, "    .param .u64 p_state,");
+    let _ = writeln!(out, "    .param .u32 p_n,");
+    let _ = writeln!(out, "    .param .f32 p_lr,");
+    let _ = writeln!(out, "    .param .f32 p_wd,");
+    let _ = writeln!(out, "    .param .f32 p_beta1,");
+    let _ = writeln!(out, "    .param .f32 p_beta2,");
+    let _ = writeln!(out, "    .param .f32 p_eps");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<2>;");
+    let _ = writeln!(out, "    .reg .u32 %r<6>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<12>;");
+    let _ = writeln!(out, "    .reg .f32 %f<20>;");
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_w];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_g];");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_m];");
+    let _ = writeln!(out, "    ld.param.u64 %rd3, [p_v];");
+    let _ = writeln!(out, "    ld.param.u64 %rd9, [p_state];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n];");
+    let _ = writeln!(out, "    ld.param.f32 %f0, [p_lr];");
+    let _ = writeln!(out, "    ld.param.f32 %f1, [p_wd];");
+    let _ = writeln!(out, "    ld.param.f32 %f2, [p_beta1];");
+    let _ = writeln!(out, "    ld.param.f32 %f3, [p_beta2];");
+    let _ = writeln!(out, "    ld.param.f32 %f6, [p_eps];");
+    let _ = writeln!(out, "    mov.u32 %r1, %ctaid.x;");
+    let _ = writeln!(out, "    mov.u32 %r2, %ntid.x;");
+    let _ = writeln!(out, "    mov.u32 %r3, %tid.x;");
+    let _ = writeln!(out, "    mad.lo.u32 %r4, %r1, %r2, %r3;");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r4, %r0;");
+    let _ = writeln!(out, "    @%p0 bra L_AWG_EXIT;");
+    let _ = writeln!(out, "    ld.global.f32 %f4, [%rd9+8];");
+    let _ = writeln!(out, "    ld.global.f32 %f5, [%rd9+12];");
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r4, 4;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd0, %rd4;");
+    let _ = writeln!(out, "    add.u64 %rd6, %rd1, %rd4;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd2, %rd4;");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd3, %rd4;");
+    let _ = writeln!(out, "    ld.global.f32 %f7, [%rd5];");
+    let _ = writeln!(out, "    ld.global.f32 %f8, [%rd6];");
+    let _ = writeln!(out, "    ld.global.f32 %f9, [%rd7];");
+    let _ = writeln!(out, "    ld.global.f32 %f10, [%rd8];");
+    let _ = writeln!(out, "    sub.f32 %f11, {one_hex}, %f2;");
+    let _ = writeln!(out, "    mul.f32 %f12, %f2, %f9;");
+    let _ = writeln!(out, "    fma.rn.f32 %f9, %f11, %f8, %f12;");
+    let _ = writeln!(out, "    sub.f32 %f13, {one_hex}, %f3;");
+    let _ = writeln!(out, "    mul.f32 %f14, %f8, %f8;");
+    let _ = writeln!(out, "    mul.f32 %f15, %f3, %f10;");
+    let _ = writeln!(out, "    fma.rn.f32 %f10, %f13, %f14, %f15;");
+    let _ = writeln!(out, "    mul.f32 %f16, %f9, %f4;");
+    let _ = writeln!(out, "    mul.f32 %f17, %f10, %f5;");
+    let _ = writeln!(out, "    sqrt.approx.f32 %f17, %f17;");
+    let _ = writeln!(out, "    add.f32 %f17, %f17, %f6;");
+    let _ = writeln!(out, "    div.rn.f32 %f18, %f16, %f17;");
+    let _ = writeln!(out, "    mul.f32 %f19, %f0, %f1;");
+    let _ = writeln!(out, "    sub.f32 %f19, {one_hex}, %f19;");
+    let _ = writeln!(out, "    mul.f32 %f7, %f7, %f19;");
+    let _ = writeln!(out, "    neg.f32 %f18, %f18;");
+    let _ = writeln!(out, "    fma.rn.f32 %f7, %f0, %f18, %f7;");
+    let _ = writeln!(out, "    st.global.f32 [%rd5], %f7;");
+    let _ = writeln!(out, "    st.global.f32 [%rd7], %f9;");
+    let _ = writeln!(out, "    st.global.f32 [%rd8], %f10;");
+    let _ = writeln!(out, "L_AWG_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
+/// M18 Fused 2D Transposed-Input + Accumulate-Epilogue GEMM (`strata_rt_gemm_ext`).
+///
+/// `flags` bitmask:
+/// - bit 0 (`1`): `trans_a` (`A` has shape `[K, M]`, reads `A[k * M + row]`)
+/// - bit 1 (`2`): `trans_b` (`B` has shape `[N, K]`, reads `B[col * K + k]`)
+/// - bit 2 (`4`): `has_acc` (`C[row, col] = sum + acc[row, col]`)
+/// - bit 3 (`8`): `round_bf16` (IEEE-754 RNE BF16 rounding before store)
+fn emit_gemm_ext(out: &mut String) {
+    let zero_hex = ptx_f32_hex(0.0);
+    let _ = writeln!(out, ".visible .entry strata_rt_gemm_ext(");
+    let _ = writeln!(out, "    .param .u64 p_a,");
+    let _ = writeln!(out, "    .param .u64 p_b,");
+    let _ = writeln!(out, "    .param .u64 p_c,");
+    let _ = writeln!(out, "    .param .u64 p_acc,");
+    let _ = writeln!(out, "    .param .u32 p_m,");
+    let _ = writeln!(out, "    .param .u32 p_k,");
+    let _ = writeln!(out, "    .param .u32 p_n,");
+    let _ = writeln!(out, "    .param .u32 p_flags");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<8>;");
+    let _ = writeln!(out, "    .reg .u32 %r<24>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<12>;");
+    let _ = writeln!(out, "    .reg .f32 %f<6>;");
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_a];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_b];");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_c];");
+    let _ = writeln!(out, "    ld.param.u64 %rd3, [p_acc];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_m];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_k];");
+    let _ = writeln!(out, "    ld.param.u32 %r2, [p_n];");
+    let _ = writeln!(out, "    ld.param.u32 %r3, [p_flags];");
+    let _ = writeln!(out, "    mov.u32 %r4, %ctaid.x;");
+    let _ = writeln!(out, "    mov.u32 %r5, %ntid.x;");
+    let _ = writeln!(out, "    mov.u32 %r6, %tid.x;");
+    let _ = writeln!(out, "    mad.lo.u32 %r7, %r4, %r5, %r6;"); // col
+    let _ = writeln!(out, "    mov.u32 %r8, %ctaid.y;");
+    let _ = writeln!(out, "    mov.u32 %r9, %ntid.y;");
+    let _ = writeln!(out, "    mov.u32 %r10, %tid.y;");
+    let _ = writeln!(out, "    mad.lo.u32 %r11, %r8, %r9, %r10;"); // row
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r11, %r0;");
+    let _ = writeln!(out, "    setp.ge.u32 %p1, %r7, %r2;");
+    let _ = writeln!(out, "    or.pred %p0, %p0, %p1;");
+    let _ = writeln!(out, "    @%p0 bra L_GE_EXIT;");
+    let _ = writeln!(out, "    and.b32 %r12, %r3, 1;");
+    let _ = writeln!(out, "    setp.ne.u32 %p2, %r12, 0;"); // trans_a
+    let _ = writeln!(out, "    and.b32 %r13, %r3, 2;");
+    let _ = writeln!(out, "    setp.ne.u32 %p3, %r13, 0;"); // trans_b
+    let _ = writeln!(out, "    and.b32 %r14, %r3, 4;");
+    let _ = writeln!(out, "    setp.ne.u32 %p4, %r14, 0;"); // has_acc
+    let _ = writeln!(out, "    and.b32 %r15, %r3, 8;");
+    let _ = writeln!(out, "    setp.ne.u32 %p5, %r15, 0;"); // round_bf16
+    let _ = writeln!(out, "    mov.f32 %f0, {zero_hex};");
+    let _ = writeln!(out, "    mov.u32 %r16, 0;"); // k
+    let _ = writeln!(out, "L_GE_KLOOP:");
+    let _ = writeln!(out, "    setp.ge.u32 %p6, %r16, %r1;");
+    let _ = writeln!(out, "    @%p6 bra L_GE_EPILOGUE;");
+    // A index: trans_a ? (k * M + row) : (row * K + k)
+    let _ = writeln!(out, "    mad.lo.u32 %r17, %r11, %r1, %r16;");
+    let _ = writeln!(out, "    mad.lo.u32 %r18, %r16, %r0, %r11;");
+    let _ = writeln!(out, "    selp.u32 %r17, %r18, %r17, %p2;");
+    // B index: trans_b ? (col * K + k) : (k * N + col)
+    let _ = writeln!(out, "    mad.lo.u32 %r19, %r16, %r2, %r7;");
+    let _ = writeln!(out, "    mad.lo.u32 %r20, %r7, %r1, %r16;");
+    let _ = writeln!(out, "    selp.u32 %r19, %r20, %r19, %p3;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r17, 4;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd5, %r19, 4;");
+    let _ = writeln!(out, "    add.u64 %rd6, %rd0, %rd4;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd1, %rd5;");
+    let _ = writeln!(out, "    ld.global.f32 %f1, [%rd6];");
+    let _ = writeln!(out, "    ld.global.f32 %f2, [%rd7];");
+    let _ = writeln!(out, "    fma.rn.f32 %f0, %f1, %f2, %f0;");
+    let _ = writeln!(out, "    add.u32 %r16, %r16, 1;");
+    let _ = writeln!(out, "    bra L_GE_KLOOP;");
+    let _ = writeln!(out, "L_GE_EPILOGUE:");
+    let _ = writeln!(out, "    mad.lo.u32 %r21, %r11, %r2, %r7;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd8, %r21, 4;");
+    let _ = writeln!(out, "    @!%p4 bra L_GE_NO_ACC;");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd3, %rd8;");
+    let _ = writeln!(out, "    ld.global.f32 %f3, [%rd9];");
+    let _ = writeln!(out, "    add.f32 %f0, %f0, %f3;");
+    let _ = writeln!(out, "L_GE_NO_ACC:");
+    let _ = writeln!(out, "    @!%p5 bra L_GE_STORE;");
+    let _ = writeln!(out, "    mov.b32 %r17, %f0;");
+    let _ = writeln!(out, "    and.b32 %r18, %r17, 0x7F800000;");
+    let _ = writeln!(out, "    setp.eq.u32 %p7, %r18, 0x7F800000;");
+    let _ = writeln!(out, "    shr.u32 %r19, %r17, 16;");
+    let _ = writeln!(out, "    and.b32 %r19, %r19, 1;");
+    let _ = writeln!(out, "    add.u32 %r20, %r19, 0x7FFF;");
+    let _ = writeln!(out, "    add.u32 %r22, %r17, %r20;");
+    let _ = writeln!(out, "    and.b32 %r22, %r22, 0xFFFF0000;");
+    let _ = writeln!(out, "    and.b32 %r23, %r17, 0xFFFF0000;");
+    let _ = writeln!(out, "    selp.u32 %r22, %r23, %r22, %p7;");
+    let _ = writeln!(out, "    mov.b32 %f0, %r22;");
+    let _ = writeln!(out, "L_GE_STORE:");
+    let _ = writeln!(out, "    add.u64 %rd10, %rd2, %rd8;");
+    let _ = writeln!(out, "    st.global.f32 [%rd10], %f0;");
+    let _ = writeln!(out, "L_GE_EXIT:");
     let _ = writeln!(out, "    ret;");
     let _ = writeln!(out, "}}");
 }

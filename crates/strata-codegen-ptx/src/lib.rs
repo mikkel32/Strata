@@ -1,4 +1,5 @@
 mod emit_flash_attn;
+mod emit_fused;
 mod emit_gemm;
 mod emit_jagged_t158_mma;
 mod emit_megakernel;
@@ -23,6 +24,8 @@ use strata_ir::{
 use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_types::ReduceKind;
 
+pub use emit_fused::emit_fused_plans_ptx;
+pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_megakernel_ptx};
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use target::{PtxError, PtxTarget, PtxVerifyError};
 pub use verify::verify_ptx;

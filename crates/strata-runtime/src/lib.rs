@@ -1,8 +1,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod compiled_trainer;
+pub mod cuda_graph;
 pub mod dataset;
 pub mod executor;
+mod executor_fused;
 mod executor_ops;
 mod ffi;
 pub mod gpu_ops;
@@ -11,6 +13,10 @@ pub mod safetensors;
 pub mod sampler;
 pub mod trainer;
 mod trainer_cpu;
+
+pub use cuda_graph::{CudaGraphExec, CudaStream};
+pub use executor_fused::{CompiledFusedModule, GpuExecMode};
+pub use ffi::{CuDevicePtr, CuFunction, CuStream};
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -25,8 +31,8 @@ use crate::ffi::{
     CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, CU_JIT_ERROR_LOG_BUFFER,
     CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_INFO_LOG_BUFFER, CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
     CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_TARGET, CU_TARGET_COMPUTE_75,
-    CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90, CUDA_SUCCESS, CuContext, CuDevice, CuDevicePtr,
-    CuEvent, CuFunction, CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
+    CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90, CUDA_SUCCESS, CuContext, CuDevice, CuEvent,
+    CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,9 +187,10 @@ pub fn detect_cuda_devices() -> Result<Vec<CudaDeviceInfo>, RuntimeError> {
     Ok(devices)
 }
 
-struct SessionInner {
-    api: CudaApi,
+pub(crate) struct SessionInner {
+    pub(crate) api: CudaApi,
     ctx: CuContext,
+    owns_ctx: bool,
     current_vram: Cell<u64>,
     peak_vram: Cell<u64>,
 }
@@ -191,6 +198,7 @@ struct SessionInner {
 impl fmt::Debug for SessionInner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionInner")
+            .field("owns_ctx", &self.owns_ctx)
             .field("current_vram", &self.current_vram.get())
             .field("peak_vram", &self.peak_vram.get())
             .finish()
@@ -199,7 +207,7 @@ impl fmt::Debug for SessionInner {
 
 impl Drop for SessionInner {
     fn drop(&mut self) {
-        if !self.ctx.is_null() {
+        if self.owns_ctx && !self.ctx.is_null() {
             // SAFETY: Context was created by `cuCtxCreate` and is destroyed once here.
             let _ = unsafe { (self.api.cu_ctx_destroy)(self.ctx) };
             self.ctx = ptr::null_mut();
@@ -210,7 +218,7 @@ impl Drop for SessionInner {
 /// Active CUDA context with VRAM accounting, PTX JIT loader, and CUDA-event kernel timer.
 #[derive(Debug)]
 pub struct CudaSession {
-    inner: Rc<SessionInner>,
+    pub(crate) inner: Rc<SessionInner>,
     pub device: CudaDeviceInfo,
 }
 
@@ -237,11 +245,45 @@ impl CudaSession {
             inner: Rc::new(SessionInner {
                 api,
                 ctx,
+                owns_ctx: true,
                 current_vram: Cell::new(0),
                 peak_vram: Cell::new(0),
             }),
             device,
         })
+    }
+
+    /// Attach to the caller's already-active CUDA context (e.g., PyTorch's CUDA context) without
+    /// taking ownership of context teardown. Falls back to `Self::new(device_ordinal)` if no
+    /// CUDA context is currently bound on the calling thread.
+    pub fn attach_or_new(device_ordinal: i32) -> Result<Self, RuntimeError> {
+        let api = CudaApi::load().map_err(RuntimeError::DriverNotAvailable)?;
+        check_cu("cuInit", unsafe { (api.cu_init)(0) })?;
+        let mut cur_ctx: CuContext = ptr::null_mut();
+        let code = unsafe { (api.cu_ctx_get_current)(&mut cur_ctx) };
+        if code == CUDA_SUCCESS && !cur_ctx.is_null() {
+            let devices = detect_cuda_devices()?;
+            let device = devices
+                .into_iter()
+                .find(|d| d.ordinal == device_ordinal)
+                .ok_or(RuntimeError::NoCudaDevice)?;
+            return Ok(Self {
+                inner: Rc::new(SessionInner {
+                    api,
+                    ctx: cur_ctx,
+                    owns_ctx: false,
+                    current_vram: Cell::new(0),
+                    peak_vram: Cell::new(0),
+                }),
+                device,
+            });
+        }
+        Self::new(device_ordinal)
+    }
+
+    /// Create a new non-blocking hardware CUDA stream on this session.
+    pub fn create_stream(&self) -> Result<CudaStream, RuntimeError> {
+        CudaStream::new(self)
     }
 
     #[must_use]
@@ -522,6 +564,226 @@ impl CudaSession {
             peak_vram_bytes: self.peak_vram_bytes(),
         })
     }
+
+    /// Resolve a kernel entry symbol to a reusable `CUfunction` handle.
+    pub fn get_function(
+        &self,
+        module: &LoadedModule,
+        kernel_name: &str,
+    ) -> Result<CuFunction, RuntimeError> {
+        let c_name = to_c_string(kernel_name).map_err(RuntimeError::InvalidArgument)?;
+        let mut func: CuFunction = ptr::null_mut();
+        check_cu("cuModuleGetFunction", unsafe {
+            (self.inner.api.cu_module_get_function)(&mut func, module.module, c_name.as_ptr())
+        })?;
+        Ok(func)
+    }
+
+    /// Launch a resolved `CUfunction` asynchronously onto `stream` (zero host sync,
+    /// zero event creation — compatible with `cuStreamBeginCapture` CUDA Graph capture!).
+    ///
+    /// # Safety
+    /// `func` must belong to a still-live `LoadedModule` in this session, and every pointer in
+    /// `kernel_params` must match the kernel's `.param` ABI.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn launch_function_on_stream(
+        &self,
+        func: CuFunction,
+        grid: (u32, u32, u32),
+        block: (u32, u32, u32),
+        shared_mem_bytes: u32,
+        stream: CuStream,
+        kernel_params: &mut [*mut c_void],
+    ) -> Result<(), RuntimeError> {
+        check_cu("cuLaunchKernel", unsafe {
+            (self.inner.api.cu_launch_kernel)(
+                func,
+                grid.0,
+                grid.1,
+                grid.2,
+                block.0,
+                block.1,
+                block.2,
+                shared_mem_bytes,
+                stream,
+                kernel_params.as_mut_ptr(),
+                ptr::null_mut(),
+            )
+        })
+    }
+
+    /// Launch a named kernel asynchronously onto `stream` (zero host sync).
+    ///
+    /// # Safety
+    /// `stream` must be null (default stream) or a valid `CUstream` on this context, and
+    /// `kernel_params` must match the kernel's `.param` ABI.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn launch_kernel_on_stream(
+        &self,
+        module: &LoadedModule,
+        kernel_name: &str,
+        grid: (u32, u32, u32),
+        block: (u32, u32, u32),
+        shared_mem_bytes: u32,
+        stream: CuStream,
+        kernel_params: &mut [*mut c_void],
+    ) -> Result<(), RuntimeError> {
+        let func = self.get_function(module, kernel_name)?;
+        // SAFETY: `func` was just resolved from `module` on this session.
+        unsafe {
+            self.launch_function_on_stream(
+                func,
+                grid,
+                block,
+                shared_mem_bytes,
+                stream,
+                kernel_params,
+            )
+        }
+    }
+
+    /// Asynchronous device-to-device copy on `stream` (CUDA-Graph capture-safe!).
+    ///
+    /// # Safety
+    /// `stream` must be null or a live `CUstream` on this context, and `dst`/`src` must be valid
+    /// device allocations of at least `bytes` bytes.
+    pub unsafe fn copy_dtod_async(
+        &self,
+        dst: CuDevicePtr,
+        src: CuDevicePtr,
+        bytes: usize,
+        stream: CuStream,
+    ) -> Result<(), RuntimeError> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemcpyDtoDAsync", unsafe {
+            (self.inner.api.cu_memcpy_dtod_async)(dst, src, bytes, stream)
+        })
+    }
+
+    /// Asynchronous host-to-device f32 upload on `stream`.
+    ///
+    /// # Safety
+    /// `stream` must be null or a live `CUstream` on this context, and `dst` must hold `src.len()*4` bytes.
+    pub unsafe fn copy_htod_f32_async(
+        &self,
+        dst: CuDevicePtr,
+        src: &[f32],
+        stream: CuStream,
+    ) -> Result<(), RuntimeError> {
+        let bytes = std::mem::size_of_val(src);
+        if bytes == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemcpyHtoDAsync", unsafe {
+            (self.inner.api.cu_memcpy_htod_async)(dst, src.as_ptr().cast::<c_void>(), bytes, stream)
+        })
+    }
+
+    /// Asynchronous device-to-host f32 download on `stream`.
+    ///
+    /// # Safety
+    /// `stream` must be null or a live `CUstream` on this context, and `src` must hold `dst.len()*4` bytes.
+    pub unsafe fn copy_dtoh_f32_async(
+        &self,
+        dst: &mut [f32],
+        src: CuDevicePtr,
+        stream: CuStream,
+    ) -> Result<(), RuntimeError> {
+        let bytes = std::mem::size_of_val(dst);
+        if bytes == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemcpyDtoHAsync", unsafe {
+            (self.inner.api.cu_memcpy_dtoh_async)(
+                dst.as_mut_ptr().cast::<c_void>(),
+                src,
+                bytes,
+                stream,
+            )
+        })
+    }
+}
+
+/// Real NVIDIA in-driver `ptxas` compilation metadata parsed from `cuLink*` verbose info logs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PtxasCompileStats {
+    pub kernels_compiled: usize,
+    pub max_registers: u32,
+    pub max_stack_frame_bytes: u32,
+    pub max_lmem_bytes: u32,
+    pub total_spill_stores: u32,
+    pub total_spill_loads: u32,
+}
+
+/// Parse `cuLinkComplete` verbose `ptxas` info logs to extract register pressure and spill stats.
+///
+/// Handles both standalone `ptxas` (`ptxas info : Compiling entry function ... / Used N registers ...`)
+/// and CUDA Driver `cuLink*` verbose format (`info : Function properties for ... / used N registers, ... N stack, ... N bytes lmem`).
+#[must_use]
+pub fn parse_ptxas_log(info_log: &str) -> PtxasCompileStats {
+    let mut stats = PtxasCompileStats::default();
+    for line in info_log.lines() {
+        let trimmed = line.trim();
+        let body = if let Some(rest) = trimmed.strip_prefix("ptxas info") {
+            rest.trim_start_matches([' ', ':'])
+        } else if let Some(rest) = trimmed.strip_prefix("info") {
+            rest.trim_start_matches([' ', ':'])
+        } else {
+            trimmed
+        };
+        if body.contains("Compiling entry function") || body.contains("Function properties for") {
+            stats.kernels_compiled += 1;
+        }
+        for needle in ["Used ", "used "] {
+            if let Some(pos) = body.find(needle) {
+                let after = &body[pos + needle.len()..];
+                let mut toks = after.split_whitespace();
+                if let (Some(num_str), Some(unit)) = (toks.next(), toks.next())
+                    && unit.starts_with("register")
+                    && let Ok(n) = num_str.parse::<u32>()
+                {
+                    stats.max_registers = stats.max_registers.max(n);
+                }
+            }
+        }
+        for needle in ["bytes stack frame", " stack"] {
+            if let Some(pos) = body.find(needle) {
+                let before = body[..pos].trim_end();
+                if let Some(num_str) = before.split_whitespace().last()
+                    && let Ok(n) = num_str.parse::<u32>()
+                {
+                    stats.max_stack_frame_bytes = stats.max_stack_frame_bytes.max(n);
+                }
+            }
+        }
+        if let Some(pos) = body.find("bytes lmem") {
+            let before = body[..pos].trim_end();
+            if let Some(num_str) = before.split_whitespace().last()
+                && let Ok(n) = num_str.parse::<u32>()
+            {
+                stats.max_lmem_bytes = stats.max_lmem_bytes.max(n);
+            }
+        }
+        if let Some(pos) = body.find("bytes spill stores") {
+            let before = body[..pos].trim_end();
+            if let Some(num_str) = before.split_whitespace().last()
+                && let Ok(n) = num_str.parse::<u32>()
+            {
+                stats.total_spill_stores = stats.total_spill_stores.saturating_add(n);
+            }
+        }
+        if let Some(pos) = body.find("bytes spill loads") {
+            let before = body[..pos].trim_end();
+            if let Some(num_str) = before.split_whitespace().last()
+                && let Ok(n) = num_str.parse::<u32>()
+            {
+                stats.total_spill_loads = stats.total_spill_loads.saturating_add(n);
+            }
+        }
+    }
+    stats
 }
 
 /// Measured CUDA event timing and peak tracked device VRAM for a kernel launch.
@@ -636,6 +898,29 @@ impl DeviceBuffer {
         }
         check_cu("cuMemcpyDtoD", unsafe {
             (self.session.api.cu_memcpy_dtod)(self.ptr, src.ptr, bytes)
+        })
+    }
+
+    /// Capture-safe asynchronous device-to-device copy on `stream`.
+    ///
+    /// # Safety
+    /// `stream` must be null or a valid `CUstream` on this CUDA context.
+    pub unsafe fn copy_from_device_async(
+        &self,
+        src: &Self,
+        bytes: usize,
+        stream: CuStream,
+    ) -> Result<(), RuntimeError> {
+        if bytes > self.bytes || bytes > src.bytes {
+            return Err(RuntimeError::InvalidArgument(
+                "DtoD async device buffer overflow".to_owned(),
+            ));
+        }
+        if bytes == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemcpyDtoDAsync", unsafe {
+            (self.session.api.cu_memcpy_dtod_async)(self.ptr, src.ptr, bytes, stream)
         })
     }
 

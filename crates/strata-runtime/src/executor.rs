@@ -12,17 +12,23 @@ use std::rc::Rc;
 
 use strata_codegen_cpu::{RuntimeValue, TensorValue};
 use strata_ir::{
-    BinaryOp, BlockId, Function, InstId, Module, Op, Terminator, UnaryOp, ValueId,
+    BinaryOp, BlockId, ConstTensorData, Function, InstId, Module, Op, Terminator, UnaryOp, ValueId,
     verify as verify_ir,
+};
+use strata_opt::{
+    BlockFusionPlan, ExecStep, FusedElemCluster, FusedGemmCluster, FusedRowReduceCluster,
 };
 use strata_types::{DType, DimExpr, DimVarId, MemoryTier, ReduceKind, SliceStart, TernaryLayout};
 
+use crate::executor_fused::{
+    BufferArena, CompiledFusedModule, GpuExecMode, launch_elem_cluster, launch_row_reduce_cluster,
+};
 use crate::executor_ops::{
     GpuJagged, GpuVal, gpu_route_topk, infer_dim_env_from_args, resolve_dim_u64, resolve_shape,
     row_major_strides, upload_const, upload_tensor,
 };
 use crate::gpu_ops::GpuKernelLib;
-use crate::{CudaSession, RuntimeError};
+use crate::{CudaSession, DeviceBuffer, RuntimeError};
 
 /// Statistics returned alongside a 100%-native GPU execution result.
 #[derive(Debug, Clone)]
@@ -32,15 +38,28 @@ pub struct GpuExecReport {
     pub cpu_fallback_ops: u64,
     pub peak_vram_bytes: u64,
     pub device_name: String,
+    pub fused_clusters: usize,
 }
 
 /// Execute any verified Strata `TensorIR` function 100% natively on the active CUDA GPU
-/// with ZERO CPU fallback (`cpu_fallback_ops == 0`).
+/// with ZERO CPU fallback (`cpu_fallback_ops == 0`) using M18 automatic DAG fusion.
 pub fn run_function_gpu(
     session: &CudaSession,
     module: &Module,
     fn_name: &str,
     args: &[TensorValue],
+) -> Result<GpuExecReport, RuntimeError> {
+    run_function_gpu_with_mode(session, module, fn_name, args, GpuExecMode::Fused)
+}
+
+/// Execute any verified Strata `TensorIR` function on GPU under an explicit `GpuExecMode`
+/// (`Unfused`, `Fused`, or `FusedCudaGraph`).
+pub fn run_function_gpu_with_mode(
+    session: &CudaSession,
+    module: &Module,
+    fn_name: &str,
+    args: &[TensorValue],
+    mode: GpuExecMode,
 ) -> Result<GpuExecReport, RuntimeError> {
     verify_ir(module).map_err(|errs| {
         RuntimeError::InvalidArgument(format!(
@@ -52,13 +71,32 @@ pub fn run_function_gpu(
         ))
     })?;
     let kernels = GpuKernelLib::load(session)?;
+    let fused = match mode {
+        GpuExecMode::Unfused => None,
+        GpuExecMode::Fused | GpuExecMode::FusedCudaGraph => Some(CompiledFusedModule::compile(
+            session,
+            module,
+            kernels.target,
+        )?),
+    };
+    let fused_clusters = fused
+        .as_ref()
+        .map_or(0, CompiledFusedModule::total_clusters);
     let mut launches = 0_u64;
     let mut gpu_args = Vec::with_capacity(args.len());
     for tv in args {
         gpu_args.push(upload_tensor(session, tv)?);
     }
-    let out_gpu =
-        eval_function_gpu_vals(&kernels, module, fn_name, &gpu_args, None, &mut launches)?;
+    let out_gpu = eval_function_gpu_vals_ex(
+        &kernels,
+        fused.as_ref(),
+        None,
+        module,
+        fn_name,
+        &gpu_args,
+        None,
+        &mut launches,
+    )?;
     session.synchronize()?;
     let result = out_gpu.to_host()?;
     Ok(GpuExecReport {
@@ -67,13 +105,17 @@ pub fn run_function_gpu(
         cpu_fallback_ops: 0,
         peak_vram_bytes: session.peak_vram_bytes(),
         device_name: session.device.to_string(),
+        fused_clusters,
     })
 }
 
-/// Execute a verified `TensorIR` function directly on GPU-resident `GpuVal` inputs, returning
-/// GPU-resident `GpuVal` outputs with ZERO intermediate host round-trips.
-pub(crate) fn eval_function_gpu_vals(
+/// Extended GPU function evaluator supporting M18 compiled fused subgraphs and capture-safe
+/// `BufferArena` allocation/replay for hardware CUDA Graphs.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_function_gpu_vals_ex(
     kernels: &GpuKernelLib<'_>,
+    fused: Option<&CompiledFusedModule>,
+    arena: Option<&mut BufferArena>,
     module: &Module,
     fn_name: &str,
     args: &[GpuVal],
@@ -96,6 +138,8 @@ pub(crate) fn eval_function_gpu_vals(
     };
     let mut ctx = GpuFnCtx {
         kernels,
+        fused,
+        arena,
         module,
         func,
         dim_env,
@@ -110,7 +154,8 @@ pub(crate) fn eval_function_gpu_vals(
     let entry = func.blocks.get(BlockId(0)).ok_or_else(|| {
         RuntimeError::InvalidArgument(format!("function `{fn_name}` has no entry block"))
     })?;
-    ctx.eval_insts(&entry.insts)?;
+    let entry_plan = fused.and_then(|f| f.plan_for(&func.name)).map(|p| &p.entry);
+    ctx.eval_block(&entry.insts, entry_plan)?;
     let Terminator::Return(ret_id) = entry.terminator;
     ctx.env
         .get(&ret_id)
@@ -118,8 +163,10 @@ pub(crate) fn eval_function_gpu_vals(
         .ok_or_else(|| RuntimeError::InvalidArgument("missing return value".to_owned()))
 }
 
-struct GpuFnCtx<'a, 'b> {
+struct GpuFnCtx<'a, 'b, 'c> {
     kernels: &'a GpuKernelLib<'b>,
+    fused: Option<&'a CompiledFusedModule>,
+    arena: Option<&'c mut BufferArena>,
     module: &'a Module,
     func: &'a Function,
     dim_env: BTreeMap<DimVarId, DimExpr>,
@@ -129,41 +176,270 @@ struct GpuFnCtx<'a, 'b> {
     launches: &'a mut u64,
 }
 
-impl GpuFnCtx<'_, '_> {
+impl GpuFnCtx<'_, '_, '_> {
     fn get(&self, id: ValueId) -> Result<&GpuVal, RuntimeError> {
         self.env
             .get(&id)
             .ok_or_else(|| RuntimeError::InvalidArgument(format!("missing GPU SSA value {id}")))
     }
 
-    fn eval_insts(&mut self, insts: &[InstId]) -> Result<(), RuntimeError> {
-        for &iid in insts {
-            let inst = self.func.insts.get(iid).ok_or_else(|| {
+    fn alloc_buf(&mut self, bytes: usize) -> Result<Rc<DeviceBuffer>, RuntimeError> {
+        match &mut self.arena {
+            Some(a) => a.alloc_bytes(self.kernels.session, bytes),
+            None => Ok(Rc::new(self.kernels.session.alloc_bytes(bytes)?)),
+        }
+    }
+
+    fn alloc_u32(&mut self, data: &[u32]) -> Result<Rc<DeviceBuffer>, RuntimeError> {
+        match &mut self.arena {
+            Some(a) => a.alloc_u32(self.kernels.session, data),
+            None => Ok(Rc::new(self.kernels.session.alloc_and_upload_u32(data)?)),
+        }
+    }
+
+    fn alloc_const(
+        &mut self,
+        data: &ConstTensorData,
+        shape: Vec<usize>,
+        tier: MemoryTier,
+    ) -> Result<GpuVal, RuntimeError> {
+        match &mut self.arena {
+            Some(a) => a.alloc_const(self.kernels.session, data, shape, tier),
+            None => upload_const(self.kernels.session, data, shape, tier),
+        }
+    }
+
+    fn eval_block(
+        &mut self,
+        insts: &[InstId],
+        block_plan: Option<&BlockFusionPlan>,
+    ) -> Result<(), RuntimeError> {
+        match (block_plan, self.fused) {
+            (Some(bp), Some(fused)) => {
+                for step in &bp.steps {
+                    match step {
+                        ExecStep::Single(iid) => self.eval_single_inst(*iid)?,
+                        ExecStep::FusedElem(cidx) => {
+                            let cluster = bp.elem_clusters.get(*cidx).ok_or_else(|| {
+                                RuntimeError::InvalidArgument(
+                                    "fused elem cluster index out of range".to_owned(),
+                                )
+                            })?;
+                            self.eval_elem_cluster(fused, cluster)?;
+                        }
+                        ExecStep::FusedRowReduce(ridx) => {
+                            let cluster = bp.reduce_clusters.get(*ridx).ok_or_else(|| {
+                                RuntimeError::InvalidArgument(
+                                    "fused row-reduce cluster index out of range".to_owned(),
+                                )
+                            })?;
+                            self.eval_row_reduce_cluster(fused, cluster)?;
+                        }
+                        ExecStep::FusedGemm(gidx) => {
+                            let cluster = bp.gemm_clusters.get(*gidx).ok_or_else(|| {
+                                RuntimeError::InvalidArgument(
+                                    "fused gemm cluster index out of range".to_owned(),
+                                )
+                            })?;
+                            self.eval_gemm_cluster(cluster)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => {
+                for &iid in insts {
+                    self.eval_single_inst(iid)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn eval_single_inst(&mut self, iid: InstId) -> Result<(), RuntimeError> {
+        let inst =
+            self.func.insts.get(iid).ok_or_else(|| {
                 RuntimeError::InvalidArgument("missing IR instruction".to_owned())
             })?;
-            let res_def = self
+        let res_def = self
+            .func
+            .values
+            .get(inst.result)
+            .ok_or_else(|| RuntimeError::InvalidArgument("missing ValueDef".to_owned()))?;
+        let res_vty = self
+            .module
+            .value_type_of(res_def.ty)
+            .ok_or_else(|| RuntimeError::InvalidArgument("missing TypeId".to_owned()))?;
+
+        let out_val = self.eval_op(iid, inst.result, &inst.op, res_vty)?;
+        self.env.insert(inst.result, out_val);
+        Ok(())
+    }
+
+    fn eval_elem_cluster(
+        &mut self,
+        fused: &CompiledFusedModule,
+        cluster: &FusedElemCluster,
+    ) -> Result<(), RuntimeError> {
+        let out_shape = resolve_shape(&cluster.shape, &self.dim_env, self.func)?;
+        let n: usize = out_shape.iter().product();
+        let mut in_ptrs = Vec::with_capacity(cluster.inputs.len());
+        for fi in &cluster.inputs {
+            let (_, _, _, buf) = self.get(fi.value)?.as_b32_buf()?;
+            in_ptrs.push(buf.as_device_ptr());
+        }
+        let mut out_bufs = Vec::with_capacity(cluster.outputs.len());
+        let mut out_tiers = Vec::with_capacity(cluster.outputs.len());
+        for fo in &cluster.outputs {
+            let tier = self
                 .func
                 .values
-                .get(inst.result)
-                .ok_or_else(|| RuntimeError::InvalidArgument("missing ValueDef".to_owned()))?;
-            let res_vty = self
-                .module
-                .value_type_of(res_def.ty)
-                .ok_or_else(|| RuntimeError::InvalidArgument("missing TypeId".to_owned()))?;
-
-            let out_val = self.eval_op(inst.result, &inst.op, res_vty)?;
-            self.env.insert(inst.result, out_val);
+                .get(fo.value)
+                .and_then(|vd| self.module.value_type_of(vd.ty))
+                .and_then(|vt| vt.as_tensor())
+                .map_or(MemoryTier::Reg, |t| t.tier);
+            out_bufs.push(self.alloc_buf(n * 4)?);
+            out_tiers.push(tier);
         }
+        let vals = launch_elem_cluster(
+            self.kernels,
+            fused,
+            cluster,
+            &in_ptrs,
+            &out_shape,
+            &out_bufs,
+            &out_tiers,
+        )?;
+        *self.launches += 1;
+        for (fo, val) in cluster.outputs.iter().zip(vals) {
+            self.env.insert(fo.value, val);
+        }
+        Ok(())
+    }
+
+    fn eval_row_reduce_cluster(
+        &mut self,
+        fused: &CompiledFusedModule,
+        cluster: &FusedRowReduceCluster,
+    ) -> Result<(), RuntimeError> {
+        let pre_shape = resolve_shape(&cluster.pre_shape, &self.dim_env, self.func)?;
+        let cols = *pre_shape.last().ok_or_else(|| {
+            RuntimeError::InvalidArgument("row-reduce cluster has rank-0 shape".to_owned())
+        })?;
+        let total: usize = pre_shape.iter().product();
+        let rows = total.checked_div(cols).unwrap_or(0);
+        let mut out_shape = pre_shape;
+        if let Some(last) = out_shape.last_mut() {
+            *last = 1;
+        }
+        let mut pre_ptrs = Vec::with_capacity(cluster.inputs.len());
+        for fi in &cluster.inputs {
+            let (_, _, _, buf) = self.get(fi.value)?.as_b32_buf()?;
+            pre_ptrs.push(buf.as_device_ptr());
+        }
+        let mut post_ptrs = Vec::with_capacity(cluster.post_inputs.len());
+        for fi in &cluster.post_inputs {
+            let (_, _, _, buf) = self.get(fi.value)?.as_b32_buf()?;
+            post_ptrs.push(buf.as_device_ptr());
+        }
+        let out_tier = self
+            .func
+            .values
+            .get(cluster.output.value)
+            .and_then(|vd| self.module.value_type_of(vd.ty))
+            .and_then(|vt| vt.as_tensor())
+            .map_or(MemoryTier::Reg, |t| t.tier);
+        let out_buf = self.alloc_buf(rows.max(1) * 4)?;
+        let val = launch_row_reduce_cluster(
+            self.kernels,
+            fused,
+            cluster,
+            &pre_ptrs,
+            &post_ptrs,
+            rows as u32,
+            cols as u32,
+            out_shape,
+            out_tier,
+            out_buf,
+        )?;
+        *self.launches += 1;
+        self.env.insert(cluster.output.value, val);
+        Ok(())
+    }
+
+    fn eval_gemm_cluster(&mut self, cluster: &FusedGemmCluster) -> Result<(), RuntimeError> {
+        let lv = self.get(cluster.lhs)?.clone();
+        let rv = self.get(cluster.rhs)?.clone();
+        let (a_shape, _, _, a_buf) = lv.as_b32_buf()?;
+        let (b_shape, _, _, b_buf) = rv.as_b32_buf()?;
+        let (m, k_dim) = if cluster.trans_a {
+            (a_shape[1], a_shape[0])
+        } else {
+            (a_shape[0], a_shape[1])
+        };
+        let n = if cluster.trans_b {
+            b_shape[0]
+        } else {
+            b_shape[1]
+        };
+        let acc_ptr = match cluster.acc {
+            Some(aid) => {
+                let (_, _, _, acc_buf) = self.get(aid)?.as_b32_buf()?;
+                acc_buf.as_device_ptr()
+            }
+            None => 0_u64,
+        };
+        let mut flags = 0_u32;
+        if cluster.trans_a {
+            flags |= 1;
+        }
+        if cluster.trans_b {
+            flags |= 2;
+        }
+        if cluster.acc.is_some() {
+            flags |= 4;
+        }
+        if cluster.out_dtype == DType::Bf16 {
+            flags |= 8;
+        }
+        let out_tier = self
+            .func
+            .values
+            .get(cluster.output)
+            .and_then(|vd| self.module.value_type_of(vd.ty))
+            .and_then(|vt| vt.as_tensor())
+            .map_or(MemoryTier::Reg, |t| t.tier);
+        let out_buf = self.alloc_buf(m * n * 4)?;
+        self.kernels.gemm_ext_f32(
+            a_buf,
+            b_buf,
+            &out_buf,
+            acc_ptr,
+            m as u32,
+            k_dim as u32,
+            n as u32,
+            flags,
+        )?;
+        *self.launches += 1;
+        self.env.insert(
+            cluster.output,
+            GpuVal::F32 {
+                shape: vec![m, n],
+                tier: out_tier,
+                logical_dtype: cluster.out_dtype,
+                buf: out_buf,
+            },
+        );
         Ok(())
     }
 
     fn eval_op(
         &mut self,
+        inst_id: InstId,
         result_id: ValueId,
         op: &Op,
         res_vty: &strata_types::ValueType,
     ) -> Result<GpuVal, RuntimeError> {
-        let s = self.kernels.session;
         let k = self.kernels;
         match op {
             Op::ConstTensor { data } => {
@@ -171,7 +447,7 @@ impl GpuFnCtx<'_, '_> {
                     RuntimeError::InvalidArgument("ConstTensor must have Tensor type".to_owned())
                 })?;
                 let shape = resolve_shape(&tty.shape, &self.dim_env, self.func)?;
-                upload_const(s, data, shape, tty.tier)
+                self.alloc_const(data, shape, tty.tier)
             }
             Op::Fill { scalar } => {
                 let tty = res_vty.as_tensor().ok_or_else(|| {
@@ -181,8 +457,7 @@ impl GpuFnCtx<'_, '_> {
                 let len: usize = shape.iter().product();
                 match tty.dtype {
                     DType::I32 => {
-                        let buf =
-                            Rc::new(s.alloc_and_upload_u32(&vec![*scalar as i32 as u32; len])?);
+                        let buf = self.alloc_u32(&vec![*scalar as i32 as u32; len])?;
                         Ok(GpuVal::I32 {
                             shape,
                             tier: tty.tier,
@@ -190,7 +465,7 @@ impl GpuFnCtx<'_, '_> {
                         })
                     }
                     DType::F32 | DType::Bf16 => {
-                        let buf = Rc::new(s.alloc_bytes(len * 4)?);
+                        let buf = self.alloc_buf(len * 4)?;
                         k.fill_f32(&buf, *scalar as f32, len as u32)?;
                         *self.launches += 1;
                         Ok(GpuVal::F32 {
@@ -201,7 +476,7 @@ impl GpuFnCtx<'_, '_> {
                         })
                     }
                     DType::T1_58 | DType::U2 | DType::Fp4 => {
-                        let buf = Rc::new(s.alloc_bytes(len * 4)?);
+                        let buf = self.alloc_buf(len * 4)?;
                         k.fill_f32(&buf, *scalar as f32, len as u32)?;
                         *self.launches += 1;
                         Ok(GpuVal::SubByte {
@@ -232,7 +507,7 @@ impl GpuFnCtx<'_, '_> {
                 {
                     if *target == DType::Bf16 && *logical_dtype != DType::Bf16 {
                         let n: usize = shape.iter().product();
-                        let rounded = Rc::new(s.alloc_bytes(n * 4)?);
+                        let rounded = self.alloc_buf(n * 4)?;
                         k.round_bf16_f32(buf, &rounded, n as u32)?;
                         *self.launches += 1;
                         *buf = rounded;
@@ -288,8 +563,8 @@ impl GpuFnCtx<'_, '_> {
                     meta.push(if dim == 1 { 0 } else { *st as u32 });
                 }
                 let total: usize = target_shape.iter().product();
-                let d_meta = s.alloc_and_upload_u32(&meta)?;
-                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                let d_meta = self.alloc_u32(&meta)?;
+                let out_buf = self.alloc_buf(total * 4)?;
                 k.broadcast_nd(in_buf, &out_buf, &d_meta, total as u32, rank as u32)?;
                 *self.launches += 1;
                 src.wrap_b32_like(target_shape, MemoryTier::Reg, out_buf)
@@ -341,7 +616,7 @@ impl GpuFnCtx<'_, '_> {
                 let mut out_shape = in_shape.to_vec();
                 out_shape.swap(a0, a1);
                 let total: usize = out_shape.iter().product();
-                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                let out_buf = self.alloc_buf(total * 4)?;
                 if in_shape.len() == 2 {
                     k.transpose_f32(in_buf, &out_buf, in_shape[0] as u32, in_shape[1] as u32)?;
                 } else {
@@ -388,7 +663,7 @@ impl GpuFnCtx<'_, '_> {
                 let mut out_shape = in_shape.to_vec();
                 out_shape[*axis] = len_u;
                 let total: usize = out_shape.iter().product();
-                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                let out_buf = self.alloc_buf(total * 4)?;
                 k.slice_nd(
                     in_buf,
                     &out_buf,
@@ -413,7 +688,7 @@ impl GpuFnCtx<'_, '_> {
                 let mut out_shape = l_shape.to_vec();
                 out_shape[*axis] = lhs_ax + rhs_ax;
                 let total: usize = out_shape.iter().product();
-                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                let out_buf = self.alloc_buf(total * 4)?;
                 k.concat_nd(
                     l_buf,
                     r_buf,
@@ -447,7 +722,7 @@ impl GpuFnCtx<'_, '_> {
                 let mut out_shape = s_shape.to_vec();
                 out_shape[*axis] = idx_len;
                 let total: usize = out_shape.iter().product();
-                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                let out_buf = self.alloc_buf(total * 4)?;
                 k.gather_nd(
                     s_buf,
                     &idx_buf,
@@ -489,8 +764,11 @@ impl GpuFnCtx<'_, '_> {
                     ));
                 };
                 let total: usize = d_shape.iter().product();
-                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
-                out_buf.copy_from_device(d_buf, total * 4)?;
+                let out_buf = self.alloc_buf(total * 4)?;
+                // SAFETY: `k.active_stream()` is either null (default stream) or a live stream on this session.
+                unsafe {
+                    out_buf.copy_from_device_async(d_buf, total * 4, k.active_stream())?;
+                }
                 let outer: usize = d_shape[..*axis].iter().product();
                 let dst_ax = d_shape[*axis];
                 let idx_len: usize = idx_shape.iter().product();
@@ -539,7 +817,7 @@ impl GpuFnCtx<'_, '_> {
                 };
                 let d = s_shape[1];
                 let total_slots = j.num_tokens * j.top_k;
-                let out_buf = Rc::new(s.alloc_bytes(total_slots * d * 4)?);
+                let out_buf = self.alloc_buf(total_slots * d * 4)?;
                 k.jagged_gather_gen(
                     s_buf,
                     &j.tok_ids,
@@ -588,7 +866,7 @@ impl GpuFnCtx<'_, '_> {
                 })?;
                 let d_out = w_shape[2];
                 let total_slots = j.num_tokens * j.top_k;
-                let out_buf = Rc::new(s.alloc_bytes(total_slots * d_out * 4)?);
+                let out_buf = self.alloc_buf(total_slots * d_out * 4)?;
                 let max_toks = j.num_tokens.max(1) as u32;
                 k.jagged_moe_f32(
                     x_buf,
@@ -636,7 +914,7 @@ impl GpuFnCtx<'_, '_> {
                 let g_buf = jg.data.as_ref().ok_or_else(|| {
                     RuntimeError::InvalidArgument("missing grad_out data".to_owned())
                 })?;
-                let dw_buf = Rc::new(s.alloc_bytes(jl.num_experts * d_in * d_out * 4)?);
+                let dw_buf = self.alloc_buf(jl.num_experts * d_in * d_out * 4)?;
                 k.grouped_mm_grad_w(
                     x_buf,
                     g_buf,
@@ -673,7 +951,7 @@ impl GpuFnCtx<'_, '_> {
                     RuntimeError::InvalidArgument("JaggedScatterAdd missing data".to_owned())
                 })?;
                 let out_len = jr.num_tokens * d;
-                let out_buf = Rc::new(s.alloc_bytes(out_len * 4)?);
+                let out_buf = self.alloc_buf(out_len * 4)?;
                 k.fill_f32(&out_buf, 0.0, out_len as u32)?;
                 *self.launches += 1;
                 let total_slots = jr.num_tokens * jr.top_k;
@@ -724,8 +1002,8 @@ impl GpuFnCtx<'_, '_> {
                     RuntimeError::InvalidArgument("RouteTopKGrad missing data".to_owned())
                 })?;
                 let total_slots = jrt.num_tokens * jrt.top_k;
-                let slot_dg = s.alloc_bytes(total_slots * 4)?;
-                let tok_wsum = s.alloc_bytes(jrt.num_tokens * 4)?;
+                let slot_dg = self.alloc_buf(total_slots * 4)?;
+                let tok_wsum = self.alloc_buf(jrt.num_tokens * 4)?;
                 k.fill_f32(&tok_wsum, 0.0, jrt.num_tokens as u32)?;
                 *self.launches += 1;
                 k.route_grad_dot(
@@ -739,7 +1017,7 @@ impl GpuFnCtx<'_, '_> {
                     d as u32,
                 )?;
                 *self.launches += 1;
-                let d_logits = Rc::new(s.alloc_bytes(jrt.num_tokens * jrt.num_experts * 4)?);
+                let d_logits = self.alloc_buf(jrt.num_tokens * jrt.num_experts * 4)?;
                 k.fill_f32(&d_logits, 0.0, (jrt.num_tokens * jrt.num_experts) as u32)?;
                 *self.launches += 1;
                 k.route_grad_finish(
@@ -771,7 +1049,7 @@ impl GpuFnCtx<'_, '_> {
                     RuntimeError::InvalidArgument("JaggedFill missing hidden_dim".to_owned())
                 })?;
                 let n = j.num_tokens * j.top_k * d;
-                let buf = Rc::new(s.alloc_bytes(n * 4)?);
+                let buf = self.alloc_buf(n * 4)?;
                 k.fill_f32(&buf, *scalar as f32, n as u32)?;
                 *self.launches += 1;
                 Ok(GpuVal::Jagged(GpuJagged {
@@ -815,6 +1093,10 @@ impl GpuFnCtx<'_, '_> {
                 for &aid in init_args {
                     carried.push(self.get(aid)?.clone());
                 }
+                let loop_plan = self
+                    .fused
+                    .and_then(|f| f.plan_for(&self.func.name))
+                    .and_then(|p| p.loop_bodies.get(&inst_id));
                 let prev_iv = self.loop_env.get(&body.iv).copied();
                 let mut cur = s_val;
                 while cur < e_val {
@@ -822,7 +1104,7 @@ impl GpuFnCtx<'_, '_> {
                     for (&pvid, val) in body.iter_params.iter().zip(&carried) {
                         self.env.insert(pvid, val.clone());
                     }
-                    self.eval_insts(&body.insts)?;
+                    self.eval_block(&body.insts, loop_plan)?;
                     let mut next_carried = Vec::with_capacity(body.yield_values.len());
                     for &yvid in &body.yield_values {
                         next_carried.push(self.get(yvid)?.clone());
@@ -865,8 +1147,10 @@ impl GpuFnCtx<'_, '_> {
                 for &a_id in args {
                     sub_args.push(self.get(a_id)?.clone());
                 }
-                eval_function_gpu_vals(
+                eval_function_gpu_vals_ex(
                     self.kernels,
+                    self.fused,
+                    self.arena.as_deref_mut(),
                     self.module,
                     &callee_fn.name,
                     &sub_args,
@@ -889,7 +1173,7 @@ impl GpuFnCtx<'_, '_> {
             ));
         };
         let n: usize = shape.iter().product();
-        let q_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+        let q_buf = self.alloc_buf(n * 4)?;
         match dtype {
             DType::T1_58 => self
                 .kernels
@@ -935,7 +1219,6 @@ impl GpuFnCtx<'_, '_> {
         }
         let m = a_shape[rank - 2];
         let k_dim = a_shape[rank - 1];
-        let s = self.kernels.session;
 
         // 2D fast path: fused M9 Zero-Div Radix3x5 GPU kernel when RHS came from packed T158!
         if rank == 2
@@ -944,15 +1227,15 @@ impl GpuFnCtx<'_, '_> {
                 shape: b_shape,
                 radix_buf: Some((packed, b_buf)),
                 ..
-            }) = self.get(packed_id)
+            }) = self.get(packed_id).cloned()
             && b_shape.len() == 2
             && packed.layout() == TernaryLayout::Radix3x5
         {
             let n = b_shape[1];
-            let out_buf = Rc::new(s.alloc_bytes(m * n * 4)?);
+            let out_buf = self.alloc_buf(m * n * 4)?;
             self.kernels.t158_radix_f32(
                 &a_buf,
-                b_buf,
+                &b_buf,
                 &out_buf,
                 m as u32,
                 k_dim as u32,
@@ -987,7 +1270,7 @@ impl GpuFnCtx<'_, '_> {
         let mut out_shape = a_shape[..rank - 2].to_vec();
         out_shape.push(m);
         out_shape.push(n);
-        let out_buf = Rc::new(s.alloc_bytes(batches * m * n * 4)?);
+        let out_buf = self.alloc_buf(batches * m * n * 4)?;
         if rank == 2 {
             self.kernels
                 .gemm_f32(&a_buf, &b_buf, &out_buf, m as u32, k_dim as u32, n as u32)?;
@@ -1042,7 +1325,7 @@ impl GpuFnCtx<'_, '_> {
                 GpuVal::F32 { buf: b_buf, .. },
             ) => {
                 let n: usize = shape.iter().product();
-                let out_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+                let out_buf = self.alloc_buf(n * 4)?;
                 self.kernels
                     .elem_binary(&a_buf, &b_buf, &out_buf, n as u32, op_code, 0, 1)?;
                 *self.launches += 1;
@@ -1068,7 +1351,7 @@ impl GpuFnCtx<'_, '_> {
                     RuntimeError::InvalidArgument("Jagged Binary missing rhs data".to_owned())
                 })?;
                 let n = jl.num_tokens * jl.top_k * d;
-                let out_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+                let out_buf = self.alloc_buf(n * 4)?;
                 self.kernels
                     .elem_binary(a_buf, b_buf, &out_buf, n as u32, op_code, 0, 1)?;
                 *self.launches += 1;
@@ -1105,7 +1388,7 @@ impl GpuFnCtx<'_, '_> {
                 buf: x_buf,
             } => {
                 let n: usize = shape.iter().product();
-                let out_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+                let out_buf = self.alloc_buf(n * 4)?;
                 self.kernels
                     .elem_unary(&x_buf, &out_buf, n as u32, op_code)?;
                 *self.launches += 1;
@@ -1128,7 +1411,7 @@ impl GpuFnCtx<'_, '_> {
                     RuntimeError::InvalidArgument("Jagged Unary missing data".to_owned())
                 })?;
                 let n = j.num_tokens * j.top_k * d;
-                let out_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+                let out_buf = self.alloc_buf(n * 4)?;
                 self.kernels
                     .elem_unary(x_buf, &out_buf, n as u32, op_code)?;
                 *self.launches += 1;
@@ -1170,7 +1453,7 @@ impl GpuFnCtx<'_, '_> {
         let inner: usize = shape[axis + 1..].iter().product();
         let mut out_shape = shape;
         out_shape[axis] = 1;
-        let out_buf = Rc::new(self.kernels.session.alloc_bytes(outer * inner * 4)?);
+        let out_buf = self.alloc_buf(outer * inner * 4)?;
         if inner == 1 {
             self.kernels
                 .reduce_row(&x_buf, &out_buf, outer as u32, axis_len as u32, rk)?;

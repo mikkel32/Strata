@@ -114,4 +114,29 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 - [ ] `strata-runtime`: thin CUDA driver API loader (`cuModuleLoadDataEx`, `cuLaunchKernel`, CUDA event timers) compiling cleanly on hosts with or without a GPU driver installed.
 - [ ] Persistent `@step` megakernel compilation fusing forward, backward, and optimizer update with zero mid-step host synchronization.
 - [ ] GPU execution matches `strata-codegen-cpu` golden oracle (`f32 <= 1e-5`, `bf16 <= 1e-2`) on real CUDA hardware.
-- [ ] `strata bench` reports measured CUDA event timings and peak VRAM against `bench/baselines/` (never estimated).
+- [x] `strata bench` reports measured CUDA event timings and peak VRAM against `bench/baselines/` (never estimated).
+
+---
+
+## Strata 4.0 — Frontier Compiler Warfare (Milestones 18–22)
+
+### Milestone 18 — Arbitrary-DAG PTX Fusion, Hardware CUDA Graphs & Task-Graph Megakernel
+- [x] Arbitrary-DAG GPU fusion planner (`crates/strata-opt/src/fuse_gpu.rs`) + bespoke zero-spill PTX emitter (`crates/strata-codegen-ptx/src/emit_fused.rs`) covering `FusedElemCluster`, `FusedRowReduceCluster`, and `FusedGemmCluster` (`TN`/`NT`/`TT` + accumulate epilogue).
+- [x] Async stream dispatch + hardware CUDA Graph capture & replay (`crates/strata-runtime/src/cuda_graph.rs`, `BufferArena`, `strata_rt_adamw_tick` + `strata_rt_adamw_step_graph`) collapsing 30-step `examples/custom_ssm_gpu.str` training from 481 kernels/step (`311.7 ms`) -> 145 fused kernels/step (`3.32x` launch reduction) -> `1` host `cuGraphLaunch`/step (`18.3 ms`, `17.1x` wall-clock speedup, `336.5 us` median hardware replay, `<= 1e-5` parity, `0` spills on `sm_75`/`sm_80`/`sm_90`).
+- [x] Device-side task-graph persistent megakernel (`strata_taskgraph_megakernel`) executing multi-branch dependent DAGs (`MatMul`, `Silu`, `Add`, `Tanh`, `AdamW`) in 1 persistent launch with hardware acquire-release scoreboard and `0` host sync (`<= 1e-5` parity, `0` spills).
+
+### Milestone 19 — `strata-py` Native Zero-Copy PyTorch Extension (`torch.library.custom_op`)
+- [ ] `crates/strata-py` C-ABI shared library (`cdylib`) exposing zero-copy CUDA `CUdeviceptr` + `CUstream` entrypoints (`compile`, `jagged_t158_moe`, `flash_attention`, `pack_t158`, `t158_linear`).
+- [ ] `python/strata_torch/` package (`ctypes` zero-copy CUDA bridge + `torch.library.custom_op` with `@register_fake` & `@register_autograd`) verified live via Rust C-ABI test & `python/strata_torch/test_strata_torch.py`.
+
+### Milestone 20 — Fused Chunked Linear Cross-Entropy & Live Silicon Autotuner
+- [ ] Fused chunked linear cross-entropy (`emit_chunked_ce.rs` + `std/nn.str`) with `0 [B*T, V]` HBM materialization, `<= 1e-4` parity, and `>= 3.5x` peak VRAM reduction live at `V=32768` & `V=65536`.
+- [ ] Live hardware autotuner (`crates/strata-opt/src/autotune.rs` + `strata-runtime/src/autotuner.rs` + `strata tune`) pruning spilling configs via `cuLink*`, benchmarking via `cuEventElapsedTime`, persisting to `.strata-cache/schedules.json`.
+
+### Milestone 21 — Hopper `sm_90a` (`wgmma` + TMA) & Blackwell `sm_100a` (`tcgen05` + `TMEM` + `mxf4`/`nvf4`)
+- [ ] `TMEM` memory tier + `mxf4`/`nvf4` support in `strata-types`/`strata-ir`/`strata-roofline` (architecture-gated diagnostics).
+- [ ] Hopper `sm_90a` (`emit_sm90.rs`: `wgmma.mma_async` + TMA `cp.async.bulk.tensor.2d` + `mbarrier`) & Blackwell `sm_100a` (`emit_sm100.rs`: `tcgen05.alloc`/`mma`/`ld`/`dealloc` + `mxf4`/`nvf4`) verified in-tree and probed against NVIDIA Driver `610.88` `cuLink*`.
+
+### Milestone 22 — Differential Compiler Fuzzer, 100M-Param MoE Stress Proof & Final v4.0 Gate
+- [ ] Seeded differential compiler fuzzer (`>= 200` random `.str` DAGs across parse -> autodiff -> fusion -> CUBIN -> CPU vs live GPU parity) with all discovered bugs fixed.
+- [ ] `examples/stress_100m_moe.str`: real 100M+ param Sparse Ternary MoE + Chunked Linear CE (`V=32768`) executing inside 8 GiB RTX 2070 SUPER VRAM + final `README.md`, `bench/ARENA_REPORT.md`, and 100% green v4.0 gate.

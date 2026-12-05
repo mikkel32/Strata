@@ -11,7 +11,12 @@ pub type CuFunction = *mut c_void;
 pub type CuStream = *mut c_void;
 pub type CuEvent = *mut c_void;
 pub type CuLinkState = *mut c_void;
+pub type CuGraph = *mut c_void;
+pub type CuGraphExec = *mut c_void;
 pub type CuDevicePtr = u64;
+
+pub const CU_STREAM_NON_BLOCKING: c_uint = 1;
+pub const CU_STREAM_CAPTURE_MODE_THREAD_LOCAL: c_int = 1;
 
 pub const CUDA_SUCCESS: CuResult = 0;
 pub const CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT: c_int = 16;
@@ -37,12 +42,31 @@ pub type FnCuDeviceGetAttribute =
 pub type FnCuDeviceTotalMem = unsafe extern "system" fn(*mut usize, CuDevice) -> CuResult;
 pub type FnCuCtxCreate = unsafe extern "system" fn(*mut CuContext, c_uint, CuDevice) -> CuResult;
 pub type FnCuCtxDestroy = unsafe extern "system" fn(CuContext) -> CuResult;
+pub type FnCuCtxGetCurrent = unsafe extern "system" fn(*mut CuContext) -> CuResult;
 pub type FnCuCtxSynchronize = unsafe extern "system" fn() -> CuResult;
 pub type FnCuMemAlloc = unsafe extern "system" fn(*mut CuDevicePtr, usize) -> CuResult;
 pub type FnCuMemFree = unsafe extern "system" fn(CuDevicePtr) -> CuResult;
 pub type FnCuMemcpyHtoD = unsafe extern "system" fn(CuDevicePtr, *const c_void, usize) -> CuResult;
 pub type FnCuMemcpyDtoH = unsafe extern "system" fn(*mut c_void, CuDevicePtr, usize) -> CuResult;
 pub type FnCuMemcpyDtoD = unsafe extern "system" fn(CuDevicePtr, CuDevicePtr, usize) -> CuResult;
+pub type FnCuMemcpyHtoDAsync =
+    unsafe extern "system" fn(CuDevicePtr, *const c_void, usize, CuStream) -> CuResult;
+pub type FnCuMemcpyDtoHAsync =
+    unsafe extern "system" fn(*mut c_void, CuDevicePtr, usize, CuStream) -> CuResult;
+pub type FnCuMemcpyDtoDAsync =
+    unsafe extern "system" fn(CuDevicePtr, CuDevicePtr, usize, CuStream) -> CuResult;
+pub type FnCuStreamCreate = unsafe extern "system" fn(*mut CuStream, c_uint) -> CuResult;
+pub type FnCuStreamDestroy = unsafe extern "system" fn(CuStream) -> CuResult;
+pub type FnCuStreamSynchronize = unsafe extern "system" fn(CuStream) -> CuResult;
+pub type FnCuStreamBeginCapture = unsafe extern "system" fn(CuStream, c_int) -> CuResult;
+pub type FnCuStreamEndCapture = unsafe extern "system" fn(CuStream, *mut CuGraph) -> CuResult;
+pub type FnCuGraphGetNodes =
+    unsafe extern "system" fn(CuGraph, *mut *mut c_void, *mut usize) -> CuResult;
+pub type FnCuGraphInstantiateWithFlags =
+    unsafe extern "system" fn(*mut CuGraphExec, CuGraph, u64) -> CuResult;
+pub type FnCuGraphLaunch = unsafe extern "system" fn(CuGraphExec, CuStream) -> CuResult;
+pub type FnCuGraphExecDestroy = unsafe extern "system" fn(CuGraphExec) -> CuResult;
+pub type FnCuGraphDestroy = unsafe extern "system" fn(CuGraph) -> CuResult;
 pub type FnCuModuleLoadDataEx = unsafe extern "system" fn(
     *mut CuModule,
     *const c_void,
@@ -156,12 +180,26 @@ pub struct CudaApi {
     pub cu_device_total_mem: FnCuDeviceTotalMem,
     pub cu_ctx_create: FnCuCtxCreate,
     pub cu_ctx_destroy: FnCuCtxDestroy,
+    pub cu_ctx_get_current: FnCuCtxGetCurrent,
     pub cu_ctx_synchronize: FnCuCtxSynchronize,
     pub cu_mem_alloc: FnCuMemAlloc,
     pub cu_mem_free: FnCuMemFree,
     pub cu_memcpy_htod: FnCuMemcpyHtoD,
     pub cu_memcpy_dtoh: FnCuMemcpyDtoH,
     pub cu_memcpy_dtod: FnCuMemcpyDtoD,
+    pub cu_memcpy_htod_async: FnCuMemcpyHtoDAsync,
+    pub cu_memcpy_dtoh_async: FnCuMemcpyDtoHAsync,
+    pub cu_memcpy_dtod_async: FnCuMemcpyDtoDAsync,
+    pub cu_stream_create: FnCuStreamCreate,
+    pub cu_stream_destroy: FnCuStreamDestroy,
+    pub cu_stream_synchronize: FnCuStreamSynchronize,
+    pub cu_stream_begin_capture: FnCuStreamBeginCapture,
+    pub cu_stream_end_capture: FnCuStreamEndCapture,
+    pub cu_graph_get_nodes: FnCuGraphGetNodes,
+    pub cu_graph_instantiate_with_flags: FnCuGraphInstantiateWithFlags,
+    pub cu_graph_launch: FnCuGraphLaunch,
+    pub cu_graph_exec_destroy: FnCuGraphExecDestroy,
+    pub cu_graph_destroy: FnCuGraphDestroy,
     pub cu_module_load_data_ex: FnCuModuleLoadDataEx,
     pub cu_link_create: FnCuLinkCreate,
     pub cu_link_add_data: FnCuLinkAddData,
@@ -219,12 +257,50 @@ impl CudaApi {
                     )?,
                     cu_ctx_create: load_fn(lib, c"cuCtxCreate_v2", Some(c"cuCtxCreate"))?,
                     cu_ctx_destroy: load_fn(lib, c"cuCtxDestroy_v2", Some(c"cuCtxDestroy"))?,
+                    cu_ctx_get_current: load_fn(lib, c"cuCtxGetCurrent", None)?,
                     cu_ctx_synchronize: load_fn(lib, c"cuCtxSynchronize", None)?,
                     cu_mem_alloc: load_fn(lib, c"cuMemAlloc_v2", Some(c"cuMemAlloc"))?,
                     cu_mem_free: load_fn(lib, c"cuMemFree_v2", Some(c"cuMemFree"))?,
                     cu_memcpy_htod: load_fn(lib, c"cuMemcpyHtoD_v2", Some(c"cuMemcpyHtoD"))?,
                     cu_memcpy_dtoh: load_fn(lib, c"cuMemcpyDtoH_v2", Some(c"cuMemcpyDtoH"))?,
                     cu_memcpy_dtod: load_fn(lib, c"cuMemcpyDtoD_v2", Some(c"cuMemcpyDtoD"))?,
+                    cu_memcpy_htod_async: load_fn(
+                        lib,
+                        c"cuMemcpyHtoDAsync_v2",
+                        Some(c"cuMemcpyHtoDAsync"),
+                    )?,
+                    cu_memcpy_dtoh_async: load_fn(
+                        lib,
+                        c"cuMemcpyDtoHAsync_v2",
+                        Some(c"cuMemcpyDtoHAsync"),
+                    )?,
+                    cu_memcpy_dtod_async: load_fn(
+                        lib,
+                        c"cuMemcpyDtoDAsync_v2",
+                        Some(c"cuMemcpyDtoDAsync"),
+                    )?,
+                    cu_stream_create: load_fn(lib, c"cuStreamCreate", None)?,
+                    cu_stream_destroy: load_fn(
+                        lib,
+                        c"cuStreamDestroy_v2",
+                        Some(c"cuStreamDestroy"),
+                    )?,
+                    cu_stream_synchronize: load_fn(lib, c"cuStreamSynchronize", None)?,
+                    cu_stream_begin_capture: load_fn(
+                        lib,
+                        c"cuStreamBeginCapture_v2",
+                        Some(c"cuStreamBeginCapture"),
+                    )?,
+                    cu_stream_end_capture: load_fn(lib, c"cuStreamEndCapture", None)?,
+                    cu_graph_get_nodes: load_fn(lib, c"cuGraphGetNodes", None)?,
+                    cu_graph_instantiate_with_flags: load_fn(
+                        lib,
+                        c"cuGraphInstantiateWithFlags",
+                        None,
+                    )?,
+                    cu_graph_launch: load_fn(lib, c"cuGraphLaunch", None)?,
+                    cu_graph_exec_destroy: load_fn(lib, c"cuGraphExecDestroy", None)?,
+                    cu_graph_destroy: load_fn(lib, c"cuGraphDestroy", None)?,
                     cu_module_load_data_ex: load_fn(lib, c"cuModuleLoadDataEx", None)?,
                     cu_link_create: load_fn(lib, c"cuLinkCreate_v2", Some(c"cuLinkCreate"))?,
                     cu_link_add_data: load_fn(lib, c"cuLinkAddData_v2", Some(c"cuLinkAddData"))?,

@@ -1,3 +1,4 @@
+pub mod fuse_gpu;
 pub mod passes;
 mod rewrite;
 pub mod sched_lower;
@@ -5,6 +6,10 @@ pub mod tiling;
 
 use strata_ir::{IrBuildError, Module, verify};
 
+pub use fuse_gpu::{
+    BlockFusionPlan, ExecStep, FunctionFusionPlan, FusedElemCluster, FusedGemmCluster, FusedInput,
+    FusedOp, FusedOutput, FusedRowReduceCluster, plan_module_gpu_fusion,
+};
 pub use passes::{cse, dce, eliminate_redundant_moves_and_fuse, sink_bit_unpack};
 pub use sched_lower::{SchedLowerError, lower_to_sched_ir};
 pub use tiling::{TileLowerError, lower_to_tile_ir, search_best_schedule};
