@@ -66,6 +66,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-lsp"
+version = "0.1.0"
+dependencies = [
+ "strata-ir",
+ "strata-roofline",
+ "strata-syntax",
+ "strata-types",
+]
+
+[[package]]
 name = "strata-opt"
 version = "0.1.0"
 dependencies = [

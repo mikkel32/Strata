@@ -1,0 +1,23 @@
+// Strata Benchmark Suite 3: 8-Expert Top-2 Zero-Padding Jagged Sparse MoE
+fn sparse_moe_top2(
+    x_hbm: Tensor<f32, [16, 8], HBM>,
+    router_hbm: Tensor<f32, [8, 8], HBM>,
+    experts_hbm: Tensor<f32, [8, 8, 8], HBM>,
+) -> Tensor<f32, [16, 8], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let router = load_reg(load_sram(router_hbm));
+    let experts = load_reg(load_sram(experts_hbm));
+    let logits = matmul(x, router);
+    let route: Jagged<f32, [8, *], top_k: 2, REG> = route_topk(logits, 2);
+    let routed: Jagged<f32, [8, *, 8], top_k: 2, REG> = jagged_gather(x, route);
+    let out = silu(grouped_matmul(routed, experts));
+    let combined = jagged_scatter_add(out, route);
+    return store_hbm(store_sram(combined));
+}
+
+fn main() -> Tensor<f32, [16, 8], HBM> {
+    let x = fill<f32, [16, 8], HBM>(0.25);
+    let router = fill<f32, [8, 8], HBM>(0.125);
+    let experts = fill<f32, [8, 8, 8], HBM>(0.2);
+    return sparse_moe_top2(x, router, experts);
+}

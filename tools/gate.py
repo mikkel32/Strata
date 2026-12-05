@@ -19,7 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 def check_no_stubs() -> bool:
     """Defense-in-depth scan verifying zero todo!/unimplemented! macros in crates/."""
-    print("==> [1/19] Zero-stub static check (crates/)", flush=True)
+    print("==> [1/22] Zero-stub static check (crates/)", flush=True)
     pattern = re.compile(r"\b(todo|unimplemented)!\s*\(")
     violations: list[str] = []
     for rs_file in sorted((ROOT / "crates").rglob("*.rs")):
@@ -60,31 +60,34 @@ def main() -> int:
     )
 
     steps = [
-        ("[2/19] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
+        ("[2/22] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
         (
-            "[3/19] Strict Clippy lint",
+            "[3/22] Strict Clippy lint",
             ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
         ),
-        ("[4/19] Workspace tests", ["cargo", "test", "--workspace"]),
-        ("[5/19] Build strata CLI", ["cargo", "build", "--quiet", "-p", "strata-cli"]),
+        ("[4/22] Workspace tests", ["cargo", "test", "--workspace"]),
         (
-            "[6/19] CLI check smoke (examples/matmul.str)",
+            "[5/22] Build strata CLI & strata-lsp",
+            ["cargo", "build", "--quiet", "-p", "strata-cli", "-p", "strata-lsp"],
+        ),
+        (
+            "[6/22] CLI check smoke (examples/matmul.str)",
             [strata_bin, "check", "examples/matmul.str"],
         ),
         (
-            "[7/19] CLI ir smoke (examples/matmul.str)",
+            "[7/22] CLI ir smoke (examples/matmul.str)",
             [strata_bin, "ir", "examples/matmul.str"],
         ),
         (
-            "[8/19] CLI run smoke (examples/matmul.str)",
+            "[8/22] CLI run smoke (examples/matmul.str)",
             [strata_bin, "run", "examples/matmul.str"],
         ),
         (
-            "[9/19] CLI grad + remat smoke (examples/autodiff_mlp.str)",
+            "[9/22] CLI grad + remat smoke (examples/autodiff_mlp.str)",
             [strata_bin, "grad", "examples/autodiff_mlp.str", "--fn", "mlp_loss", "--vram-cap", "300"],
         ),
         (
-            "[10/19] CLI roofline smoke (examples/matmul.str on A100)",
+            "[10/22] CLI roofline smoke (examples/matmul.str on A100)",
             [
                 strata_bin,
                 "roofline",
@@ -98,7 +101,7 @@ def main() -> int:
             ],
         ),
         (
-            "[11/19] CLI opt --tile smoke (examples/matmul.str on H100)",
+            "[11/22] CLI opt --tile smoke (examples/matmul.str on H100)",
             [
                 strata_bin,
                 "opt",
@@ -111,15 +114,15 @@ def main() -> int:
             ],
         ),
         (
-            "[12/19] CLI run smoke (examples/moe_jagged.str)",
+            "[12/22] CLI run smoke (examples/moe_jagged.str)",
             [strata_bin, "run", "examples/moe_jagged.str"],
         ),
         (
-            "[13/19] CLI grad smoke (examples/moe_jagged.str)",
+            "[13/22] CLI grad smoke (examples/moe_jagged.str)",
             [strata_bin, "grad", "examples/moe_jagged.str", "--fn", "moe_loss"],
         ),
         (
-            "[14/19] CLI emit-ptx smoke (examples/matmul.str on sm_80)",
+            "[14/22] CLI emit-ptx smoke (examples/matmul.str on sm_80)",
             [
                 strata_bin,
                 "emit-ptx",
@@ -131,20 +134,52 @@ def main() -> int:
             ],
         ),
         (
-            "[15/19] CLI emit-ptx smoke (examples/moe_jagged.str on sm_90)",
+            "[15/22] CLI emit-ptx smoke (examples/moe_jagged.str on sm_90)",
             [strata_bin, "emit-ptx", "examples/moe_jagged.str", "--target", "sm_90"],
         ),
         (
-            "[16/19] CLI run smoke (examples/megakernel_step.str with std/)",
+            "[16/22] CLI run smoke (examples/megakernel_step.str with std/)",
             [strata_bin, "run", "examples/megakernel_step.str"],
         ),
         (
-            "[17/19] CLI opt --sched smoke (examples/megakernel_step.str)",
+            "[17/22] CLI opt --sched smoke (examples/megakernel_step.str)",
             [strata_bin, "opt", "examples/megakernel_step.str", "--sched", "--target", "a100"],
         ),
         (
-            "[18/19] CLI emit-ptx megakernel smoke (examples/megakernel_step.str on sm_90)",
+            "[18/22] CLI emit-ptx megakernel smoke (examples/megakernel_step.str on sm_90)",
             [strata_bin, "emit-ptx", "examples/megakernel_step.str", "--target", "sm_90"],
+        ),
+        (
+            "[19/22] CLI fmt --check smoke (std/ & bench/suites/)",
+            [
+                strata_bin,
+                "fmt",
+                "--check",
+                "std/nn.str",
+                "std/quant.str",
+                "std/optim.str",
+                "bench/suites/dense_bf16_gemm.str",
+                "bench/suites/ternary_t158_linear.str",
+                "bench/suites/sparse_moe_top2.str",
+                "bench/suites/transformer_step.str",
+            ],
+        ),
+        (
+            "[20/22] CLI bench smoke (bench/suites/ markdown)",
+            [strata_bin, "bench", "bench/suites", "--format", "markdown", "--iters", "2"],
+        ),
+        (
+            "[21/22] PyTorch baseline scripts syntax check",
+            [
+                sys.executable,
+                "-m",
+                "py_compile",
+                "bench/baselines/dense_bf16_gemm.py",
+                "bench/baselines/ternary_t158_linear.py",
+                "bench/baselines/sparse_moe_top2.py",
+                "bench/baselines/transformer_step.py",
+                "bench/run_on_gpu.py",
+            ],
         ),
     ]
 
@@ -160,7 +195,7 @@ def main() -> int:
 
 
 def check_ptxas_if_installed() -> bool:
-    print("\n==> [19/19] Optional ptxas hardware assembler check", flush=True)
+    print("\n==> [22/22] Optional ptxas hardware assembler check", flush=True)
     ptxas = shutil.which("ptxas")
     if not ptxas:
         print("OK: ptxas not installed locally; in-tree PTX verifier + live CUDA JIT tests cover validation.", flush=True)

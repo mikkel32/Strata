@@ -1,0 +1,37 @@
+// Strata Benchmark Suite 4: Persistent @step Transformer Block Megakernel
+use std::nn;
+use std::quant;
+
+@step(vram_cap: 32768)
+fn transformer_step(
+    x_hbm: Tensor<f32, [8, 8], HBM>,
+    norm_w_hbm: Tensor<f32, [1, 8], HBM>,
+    q_w_hbm: Tensor<f32, [8, 8], HBM>,
+    k_w_hbm: Tensor<f32, [8, 8], HBM>,
+    v_w_hbm: Tensor<f32, [8, 8], HBM>,
+    scale_hbm: Tensor<f32, [1, 1], HBM>,
+    ffn_w_hbm: Tensor<f32, [8, 8], HBM>,
+    targets_hbm: Tensor<f32, [8, 8], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    let normed = nn::rmsnorm(x_hbm, norm_w_hbm);
+    let n_r = load_reg(load_sram(normed));
+    let q = store_hbm(store_sram(matmul(n_r, load_reg(load_sram(q_w_hbm)))));
+    let k = store_hbm(store_sram(matmul(n_r, load_reg(load_sram(k_w_hbm)))));
+    let v = store_hbm(store_sram(matmul(n_r, load_reg(load_sram(v_w_hbm)))));
+    let attn = nn::flash_attention<[4]>(q, k, v, scale_hbm);
+    let resid = store_hbm(store_sram(load_reg(load_sram(x_hbm)) + load_reg(load_sram(attn))));
+    let logits = quant::ternary_linear(resid, ffn_w_hbm);
+    return nn::cross_entropy(logits, targets_hbm);
+}
+
+fn main() -> Tensor<f32, [1, 1], HBM> {
+    let x = fill<f32, [8, 8], HBM>(0.25);
+    let nw = fill<f32, [1, 8], HBM>(1.0);
+    let qw = fill<f32, [8, 8], HBM>(0.2);
+    let kw = fill<f32, [8, 8], HBM>(0.2);
+    let vw = fill<f32, [8, 8], HBM>(0.2);
+    let scale = fill<f32, [1, 1], HBM>(0.353553);
+    let ffn_w = fill<f32, [8, 8], HBM>(1.0);
+    let targets = fill<f32, [8, 8], HBM>(0.125);
+    return transformer_step(x, nw, qw, kw, vw, scale, ffn_w, targets);
+}

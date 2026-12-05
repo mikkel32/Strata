@@ -302,6 +302,24 @@ let state = for i in 0..N step S init(acc = init_val) {
 - `std/quant.str`: `quantize_t158_ste`, `quantize_t158_sparse_ste`, `quantize_t158_fast_ste`, `ternary_linear`, `quantize_fp4_ste`, `quantize_u2_ste`.
 - `std/optim.str`: decoupled `adamw_step` and Newton-Schulz orthogonalized `muon_step`.
 
+---
+
+## 11. Milestone 6 Extensions — Formatter (`strata fmt`), Language Server (`strata-lsp`), and Benchmark Suite (`strata bench`)
+
+### 11.1 Canonical Idempotent Formatter (`strata fmt`)
+- `strata_syntax::format_source` parses and formats every Strata construct (`use`, `@step`/`@megakernel`, `fn`, `Tensor`/`Jagged`/tuple types, `let`, `for`/`yield`, `return`, Pratt binary/unary expressions, `tensor<...>`, `fill<...>`) canonically with 4-space indentation while preserving comments.
+- Strictly idempotent: `format_source(format_source(s)) == format_source(s)`.
+- CLI: `strata fmt [--check|--write|-w] <file.str...>`.
+
+### 11.2 Pure-Rust Language Server (`crates/strata-lsp`)
+- Zero-external-dependency JSON-RPC 2.0 LSP 3.17 server (`unsafe_code = "forbid"`) over stdio with `Content-Length` framing.
+- Supports `initialize`, `shutdown`, `exit`, `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose`, live `textDocument/publishDiagnostics` (with UTF-16 ranges), `textDocument/hover` (inferred tensor/`Jagged` types, bitwidths, memory tiers, and static A100 roofline summaries), and `textDocument/definition` (local variables, functions, and cross-file `use std::...` jumps).
+
+### 11.3 Head-to-Head Benchmark Suite (`bench/` & `strata bench`)
+- `bench/baselines/` provides clean PyTorch (`torch.compile`) baselines for dense BF16 GEMM + SiLU, ternary `t1.58` vs dense linear, 8-expert top-2 sparse MoE, and a Transformer training step.
+- `bench/suites/` provides matching Strata `.str` benchmarks executed by `strata bench [suite_dir] [--format markdown|json] [--target a100|h100|b200] [--iters N]`.
+- Reports strictly measured timings (CPU oracle wall-clock microseconds + live CUDA hardware `cuEventElapsedTime` microseconds and peak VRAM when a CUDA GPU is detected, or explicit `skipped (no CUDA device)` on CPU-only hosts — zero fabricated metrics).
+
 
 
 

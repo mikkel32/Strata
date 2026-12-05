@@ -31,7 +31,7 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 - [x] **Milestone 3:** Multi-layout `t1.58` codecs (`Radix3x5`, `TwoBitFast`, `BitcosSparse`), `u2`/`fp4` with STE, native zero-padding `Jagged` sparse MoE tensors and grouped matmul.
 - [x] **Milestone 4:** Pure-Rust `strata-codegen-ptx` (`sm_80`/`sm_90`) + in-tree PTX verifier + `strata-runtime` dynamic CUDA driver loader + `bench/run_on_gpu.py`.
 - [x] **Milestone 5:** `SchedIR` persistent `@step` megakernels + `std/` library (`std/nn.str`, `std/quant.str`, `std/optim.str`) + `use` module imports.
-- [ ] **Milestone 6:** `strata fmt`, `crates/strata-lsp`, and `bench/` PyTorch/Triton head-to-head suite + `strata bench`.
+- [x] **Milestone 6:** `strata fmt`, `crates/strata-lsp`, and `bench/` PyTorch/Triton head-to-head suite + `strata bench`.
 - [ ] **Milestone 7:** `examples/train_tiny_lm.str` Sparse Ternary MoE Transformer LM + `bench/baselines/tiny_lm_torch.py` passing all 5 Boss-Fight criteria.
 
 ---

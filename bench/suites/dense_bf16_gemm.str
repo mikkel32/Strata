@@ -1,0 +1,16 @@
+// Strata Benchmark Suite 1: Dense BF16 GEMM + Fused SiLU Epilogue
+fn dense_bf16_gemm<M, K, N>(
+    a_hbm: Tensor<bf16, [M, K], HBM>,
+    b_hbm: Tensor<bf16, [K, N], HBM>,
+) -> Tensor<bf16, [M, N], HBM> {
+    let a = load_reg(load_sram(a_hbm));
+    let b = load_reg(load_sram(b_hbm));
+    let y = silu(matmul(a, b));
+    return store_hbm(store_sram(y));
+}
+
+fn main() -> Tensor<bf16, [16, 16], HBM> {
+    let a = fill<bf16, [16, 16], HBM>(0.25);
+    let b = fill<bf16, [16, 16], HBM>(0.5);
+    return dense_bf16_gemm(a, b);
+}

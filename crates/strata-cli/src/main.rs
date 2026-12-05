@@ -1,3 +1,4 @@
+mod bench;
 mod commands;
 
 use std::env;
@@ -23,18 +24,14 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "check" => cmd_check(&args[1..]),
+        "fmt" => commands::cmd_fmt(&args[1..], use_color()),
         "ir" => cmd_ir(&args[1..]),
         "grad" => cmd_grad(&args[1..]),
         "roofline" => commands::cmd_roofline(&args[1..], use_color()),
         "opt" => commands::cmd_opt(&args[1..], use_color()),
         "emit-ptx" => commands::cmd_emit_ptx(&args[1..], use_color()),
+        "bench" => bench::cmd_bench(&args[1..], use_color()),
         "run" => cmd_run(&args[1..]),
-        "bench" => {
-            eprintln!(
-                "error: `strata bench` is scheduled for Milestone 6 (PyTorch/Triton Benchmark Suite)."
-            );
-            ExitCode::from(2)
-        }
         other => {
             eprintln!("error: unknown subcommand `{other}`\n");
             print_usage();
@@ -46,15 +43,17 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.1.0 (Milestone 4 — Native NVIDIA PTX Backend & CUDA Driver Runtime)
+strata 0.1.0 (Milestone 6 — Formatter, LSP & Head-to-Head Benchmark Suite)
 
 USAGE:
     strata check <file.str>                                           Parse, check, and verify TensorIR
+    strata fmt [--check|--write] <file.str...>                        Format Strata source canonically
     strata ir <file.str>                                              Emit verified TensorIR SSA text
     strata grad <file.str> [--fn <name>] [--vram-cap N]               Emit verified VJP TensorIR + remat report
     strata roofline <file.str> [--fn <name>] --target a100|h100|b200 [--dims M=...,K=...,N=...]
-    strata opt <file.str> [--tile] [--target a100|h100|b200] [--dims ...]
+    strata opt <file.str> [--tile|--sched] [--target a100|h100|b200] [--dims ...]
     strata emit-ptx <file.str> --target sm_80|sm_90|sm_75 [--dims ...] Emit verified NVIDIA PTX 8.0+
+    strata bench [suite_dir] [--format markdown|json] [--target ...]  Run measured CPU/CUDA benchmark suite
     strata run <file.str> [--fn <name>]                               Execute on CPU oracle (default: main)
     strata --help                                                     Show this help message"
     );

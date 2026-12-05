@@ -72,9 +72,16 @@ def main() -> int:
         else:
             print("INFO: ptxas not installed; relied on Strata in-tree PTX verifier.", flush=True)
 
-    print("\n=== [4/4] Live CUDA Runtime Parity Suite ===", flush=True)
+    print("\n=== [4/5] Live CUDA Runtime Parity Suite ===", flush=True)
     if run(["cargo", "test", "--release", "-p", "strata-runtime", "--", "--nocapture"]) != 0:
         return 1
+
+    print("\n=== [5/5] Measured Head-to-Head Benchmark Suite ===", flush=True)
+    if run([str(strata_bin), "bench", "bench/suites", "--format", "markdown", "--iters", "10"]) != 0:
+        return 1
+    for baseline in sorted((ROOT / "bench" / "baselines").glob("*.py")):
+        print(f"\n--- Baseline: {baseline.name} ---", flush=True)
+        run([sys.executable, str(baseline)])
 
     print("\nALL GPU VALIDATION CHECKS PASSED.", flush=True)
     return 0

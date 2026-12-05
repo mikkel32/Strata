@@ -1,6 +1,5 @@
 // Strata Standard Library — Fused Optimizers (`std/optim.str`)
 // Pure-Strata register-fused AdamW and Muon (Newton-Schulz orthogonalized momentum) steps.
-
 // Decoupled Weight-Decay AdamW Parameter Update: returns (param_new, m_new, v_new)
 fn adamw_step<M, N>(
     param_hbm: Tensor<f32, [M, N], HBM>,
@@ -16,25 +15,18 @@ fn adamw_step<M, N>(
     let v = load_reg(load_sram(v_hbm));
     let lr = broadcast<[M, N]>(load_reg(load_sram(lr_hbm)));
     let wd = broadcast<[M, N]>(load_reg(load_sram(wd_hbm)));
-
     let beta1 = fill<f32, [M, N], REG>(0.9);
     let one_m_b1 = fill<f32, [M, N], REG>(0.1);
     let beta2 = fill<f32, [M, N], REG>(0.999);
     let one_m_b2 = fill<f32, [M, N], REG>(0.001);
     let eps = fill<f32, [M, N], REG>(0.00000001);
     let ones = fill<f32, [M, N], REG>(1.0);
-
     let m_new = add(mul(beta1, m), mul(one_m_b1, g));
     let v_new = add(mul(beta2, v), mul(one_m_b2, mul(g, g)));
     let decay = sub(ones, mul(lr, wd));
     let step_delta = mul(lr, mul(m_new, rsqrt(add(v_new, eps))));
     let p_new = sub(mul(p, decay), step_delta);
-
-    return (
-        store_hbm(store_sram(p_new)),
-        store_hbm(store_sram(m_new)),
-        store_hbm(store_sram(v_new)),
-    );
+    return (store_hbm(store_sram(p_new)), store_hbm(store_sram(m_new)), store_hbm(store_sram(v_new)));
 }
 
 // Muon Optimizer Step: Nesterov Momentum + 5-step Newton-Schulz Orthogonalization.
@@ -50,15 +42,12 @@ fn muon_step<M, N>(
     let mom = load_reg(load_sram(mom_hbm));
     let lr = broadcast<[M, N]>(load_reg(load_sram(lr_hbm)));
     let mu = fill<f32, [M, N], REG>(0.95);
-
     let mom_new = add(mul(mu, mom), g);
     let nesterov = add(g, mul(mu, mom_new));
-
     // Frobenius-normalize update matrix so singular values lie in [0, 1] before Newton-Schulz.
     let frob_sq = reduce_sum(reduce_sum(mul(nesterov, nesterov), 0), 1);
     let inv_norm = rsqrt(add(frob_sq, fill<f32, [1, 1], REG>(0.0000001)));
     let x0 = mul(nesterov, broadcast<[M, N]>(inv_norm));
-
     // 5-iteration Newton-Schulz orthogonalization: X_{k+1} = 1.5 * X_k - 0.5 * (X_k @ X_k^T) @ X_k
     let c15 = fill<f32, [M, N], REG>(1.5);
     let c05 = fill<f32, [M, N], REG>(0.5);
@@ -68,7 +57,6 @@ fn muon_step<M, N>(
         let next = sub(mul(c15, x), mul(c05, cubic));
         yield next;
     };
-
     let p_new = sub(p, mul(lr, x_orth));
     return (store_hbm(store_sram(p_new)), store_hbm(store_sram(mom_new)));
 }

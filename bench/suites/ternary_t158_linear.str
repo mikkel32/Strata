@@ -1,0 +1,16 @@
+// Strata Benchmark Suite 2: Packed t1.58 Ternary Linear Layer (Register-Sunk Unpack)
+fn ternary_t158_linear<M, K, N>(
+    x_hbm: Tensor<bf16, [M, K], HBM>,
+    w_hbm: Tensor<t1.58, [K, N], HBM>,
+) -> Tensor<bf16, [M, N], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let w = unpack<bf16>(load_reg(load_sram(w_hbm)));
+    let y = relu(matmul(x, w));
+    return store_hbm(store_sram(y));
+}
+
+fn main() -> Tensor<bf16, [16, 16], HBM> {
+    let x = fill<bf16, [16, 16], HBM>(0.5);
+    let w = fill<t1.58, [16, 16], HBM>(1);
+    return ternary_t158_linear(x, w);
+}

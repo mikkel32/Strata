@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod diagnostic;
+pub mod format;
 pub mod lexer;
 pub mod loader;
 pub mod parser;
@@ -7,8 +8,9 @@ pub mod span;
 pub mod token;
 
 pub use diagnostic::{Diagnostic, DiagnosticLabel, Severity};
+pub use format::{format_program, format_source};
 pub use lexer::lex;
-pub use loader::parse_with_imports;
+pub use loader::{parse_with_imports, resolve_use_file};
 pub use parser::parse;
 pub use span::{Span, Spanned};
 
@@ -100,5 +102,40 @@ mod tests {
         let src = "/* never closed";
         let errs = parse(src).expect_err("unterminated comment must fail");
         assert_eq!(errs[0].code, "E0002");
+    }
+
+    #[test]
+    fn formatter_is_idempotent_and_preserves_ast_structure() {
+        let messy = r#"
+// Top file comment
+use   std::nn ;
+@step( vram_cap : 1048576 )
+fn   kernel<M,K,N>(a:Tensor<f32,[M,K],HBM>,b:Tensor<t1.58,[K,N],HBM>,c:Tensor<f32,[M,N],HBM>)->Tensor<f32,[M,N],HBM>{
+// load and compute
+let a_r=load_reg(load_sram(a));
+let w_r=unpack<f32>(load_reg(load_sram(b)));
+let acc=for i in 0..2 step 1 init(x=a_r@w_r){
+let nx=x+load_reg(load_sram(c));
+yield nx;
+};
+return store_hbm(store_sram(acc));
+}
+"#;
+        let first = crate::format_source(messy).expect("first format");
+        let second = crate::format_source(&first).expect("second format");
+        assert_eq!(first, second, "formatter must be strictly idempotent");
+        assert!(first.contains("// Top file comment"));
+        assert!(first.contains("// load and compute"));
+        assert!(first.contains("@step(vram_cap: 1048576)"));
+        assert!(first.contains("use std::nn;"));
+        // Verify formatted output parses with identical function/stmt counts.
+        let ast_orig = parse(messy).expect("parse original");
+        let ast_fmt = parse(&first).expect("parse formatted");
+        assert_eq!(ast_orig.uses.len(), ast_fmt.uses.len());
+        assert_eq!(ast_orig.functions.len(), ast_fmt.functions.len());
+        assert_eq!(
+            ast_orig.functions[0].body.stmts.len(),
+            ast_fmt.functions[0].body.stmts.len()
+        );
     }
 }

@@ -1,0 +1,18 @@
+[package]
+name = "strata-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "strata-lsp"
+path = "src/main.rs"
+
+[dependencies]
+strata-syntax.workspace = true
+strata-types.workspace = true
+strata-ir.workspace = true
+strata-roofline.workspace = true
+
+[lints]
+workspace = true

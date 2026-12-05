@@ -10,6 +10,7 @@ members = [
     "crates/strata-codegen-cpu",
     "crates/strata-codegen-ptx",
     "crates/strata-runtime",
+    "crates/strata-lsp",
     "crates/strata-cli",
 ]
 

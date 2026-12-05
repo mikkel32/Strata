@@ -146,6 +146,12 @@ fn load_use_path(
     loaded_files.insert(canonical);
 }
 
+/// Resolve a `use a::b;` module path to its `.str` source file on disk, if present.
+#[must_use]
+pub fn resolve_use_file(segs: &[&str], search_roots: &[&Path]) -> Option<PathBuf> {
+    find_module_file(segs, search_roots)
+}
+
 fn find_module_file(segs: &[&str], search_roots: &[&Path]) -> Option<PathBuf> {
     if segs.is_empty() {
         return None;

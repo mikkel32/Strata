@@ -196,7 +196,7 @@ pub(crate) fn emit_persistent_megakernel_entry(
                     let _ = writeln!(out, "    @%p3 atom.global.add.u32 %r7, [%rd13], 1;");
                     let _ = writeln!(out, "    @!%p3 bra L_GBAR_{barrier_id}_JOIN;");
                     let _ = writeln!(out, "L_GBAR_{barrier_id}_SPIN:");
-                    let _ = writeln!(out, "    ld.global.u32 %r11, [%rd13];");
+                    let _ = writeln!(out, "    ld.global.cg.u32 %r11, [%rd13];");
                     let _ = writeln!(out, "    setp.lt.u32 %p4, %r11, %r5;");
                     let _ = writeln!(out, "    @%p4 bra L_GBAR_{barrier_id}_SPIN;");
                     let _ = writeln!(out, "L_GBAR_{barrier_id}_JOIN:");

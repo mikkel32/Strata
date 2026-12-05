@@ -6,6 +6,7 @@ use strata_codegen_ptx::{PtxTarget, emit_module_ptx};
 use strata_ir::{print_module, print_sched_module, print_tile_module};
 use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_roofline::{GpuTarget, analyze_function};
+use strata_syntax::format_source;
 
 pub fn parse_dims_arg(raw: &str) -> Result<BTreeMap<String, u64>, String> {
     let mut map = BTreeMap::new();
@@ -319,5 +320,71 @@ pub fn cmd_emit_ptx(rest: &[String], color: bool) -> ExitCode {
             eprintln!("PTX emission error: {err}");
             ExitCode::from(1)
         }
+    }
+}
+
+pub fn cmd_fmt(rest: &[String], color: bool) -> ExitCode {
+    let mut check_only = false;
+    let mut write_in_place = false;
+    let mut files = Vec::new();
+
+    for arg in rest {
+        match arg.as_str() {
+            "--check" => check_only = true,
+            "--write" | "-w" => write_in_place = true,
+            other if other.starts_with('-') => {
+                eprintln!("error: unknown option `{other}` for `strata fmt`");
+                return ExitCode::from(2);
+            }
+            path => files.push(path.to_owned()),
+        }
+    }
+
+    if files.is_empty() {
+        eprintln!("error: `strata fmt` requires at least one `<file.str>` path");
+        return ExitCode::from(2);
+    }
+
+    let mut unformatted = 0_usize;
+    for path in &files {
+        let source = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: failed to read `{path}`: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let formatted = match format_source(&source) {
+            Ok(f) => f,
+            Err(diags) => {
+                eprint!("{}", render_all(&diags, path, &source, color));
+                return ExitCode::from(1);
+            }
+        };
+        let normalized_src = source.replace("\r\n", "\n");
+        if check_only {
+            if normalized_src != formatted {
+                eprintln!("unformatted: `{path}`");
+                unformatted += 1;
+            }
+        } else if write_in_place {
+            if normalized_src != formatted
+                && let Err(e) = std::fs::write(path, &formatted)
+            {
+                eprintln!("error: failed to write `{path}`: {e}");
+                return ExitCode::from(1);
+            }
+        } else {
+            print!("{formatted}");
+        }
+    }
+
+    if unformatted > 0 {
+        eprintln!(
+            "error: {unformatted} file(s) not canonically formatted (run `strata fmt --write <file.str>`)"
+        );
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
