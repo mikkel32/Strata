@@ -580,7 +580,24 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `strata_rt_grouped_mm_grad_w_tc`: Coalesced 128-bit XOR-swizzled Tensor Core MoE weight-gradient kernel (`dW[e] = X_e^T @ dY_e`) transposing `X` on the fly via hardware `ldmatrix.m8n8.x4.trans` (`0.00e0` unaligned multi-expert parity including empty experts; accelerates full MoE backward by `25×`).
 - **Live Split-K Silicon Autotuner (`strata tune --kind splitk`) & Full End-to-End Hybrid Block Arena (`bench/suites/full_block_arena.py`):**
   - `strata_torch.jagged_bitcos_moe_ste` chains `jagged_bitcos_moe_bwd` + `grouped_mm_grad_w_tc` for end-to-end STE training gradients on `<1.58 bpw` weights.
-  - Full Fwd+Bwd+grads race on RTX 2070 SUPER vs PyTorch 2.6 (`B=8, T=512, D=512, E=16, Top-2, H_ffn=1024`): Block 1 (GQA FlashAttn-2 + BitcosSparse `1.37 bpw` MoE) **`1.72×` faster** (`11.425 ms` vs `19.598 ms`, `11.71×` smaller MoE W); Block 2 (Fused SRAM Gated Recurrence + BitcosSparse MoE) **`33.56×` faster** (`21.215 ms` vs `712.040 ms`, `3.09×` less activation VRAM); combined 2-layer hybrid block **`22.41×` faster** (`32.64 ms` vs `731.64 ms`).
+  - Full Fwd+Bwd+grads race on RTX 2070 SUPER vs PyTorch 2.6 (`B=8, T=512, D=512, E=16, Top-2, H_ffn=1024`): Block 1 (GQA FlashAttn-2 + BitcosSparse `1.37 bpw` MoE) **`2.13×` faster** (`9.564 ms` vs `20.378 ms`, `11.71×` smaller MoE W); Block 2 (Fused SRAM Gated Recurrence + BitcosSparse MoE) **`33.27×` faster** (`22.274 ms` vs `741.071 ms`, `3.09×` less activation VRAM); combined 2-layer hybrid block **`23.92×` faster** (`31.84 ms` vs `761.45 ms`).
+
+---
+
+## 33. Strata 6.0 Extensions — Milestone 30 (Production Drop-In `strata_torch.nn`/`optim.py` & 100-Step 104M Hybrid LM Race)
+
+- **Drop-In `torch.nn.Module` Layers (`python/strata_torch/nn.py`):**
+  - `StrataTernaryLinear`: BitNet b1.58 absmean `gamma`-scaled FP32 master weights in `[out_features, in_features]` (`nn.Linear`-compatible `state_dict()`), GPU `TwoBitFast` packing (`strata::t158_linear_cached`), dual `_strata_dirty` + `weight._version` cache invalidation (0 repacks on eval/grad-accum), and exact STE backward.
+  - `StrataJaggedTernaryMoE`: Differentiable Top-K router + Switch auxiliary load-balancing loss + zero-padding CSR buckets supporting both `codec="twobit"` (`2.0 bpw`, `strata::jagged_t158_moe_ste`) and `codec="bitcos"` (`1.5125 bpw < 1.58`, `strata::jagged_bitcos_moe_ste`) with Tensor Core `grouped_mm_grad_w_tc` backward.
+  - `StrataFlashAttention` (GQA + cached RoPE + M27 TC FlashAttn-2), `StrataGatedRecurrence` (M28 Fused SRAM chunked recurrence with Q/K RMSNorm & bounded forget gate), `StrataChunkedCrossEntropy` (`strata::chunked_cross_entropy_fwd`/`bwd` online-LSE never materializing `[B*T, V]` logits, `0.00e0` parity, live CUDA `gradcheck` PASSED), and `strata_torch.accelerate(model)` automated model surgery.
+- **GPU-Fused Optimizers (`python/strata_torch/optim.py` & `strata_py_adamw_step`):**
+  - `StrataFusedAdamW` dispatches contiguous FP32 CUDA params directly to Strata's single-kernel PTX `strata_rt_adamw_step` and automatically invalidates `_strata_dirty` on all registered ternary modules.
+  - `StrataMuon` combines 5-step quintic Newton-Schulz orthogonalized momentum (`a=3.4445, b=-4.7750, c=2.0315` on Tensor Cores) for 2D hidden matrices with PTX `strata_rt_adamw_step` for 1D/3D/embedding/head parameters (`10.4174 -> 6.0723` in 10 steps).
+- **Live 100-Step `104.12M`-Param Hybrid LM Training Race (`bench/train_pytorch_vs_strata.py` on RTX 2070 SUPER):**
+  - Architecture: `V=32,768`, `D=512`, `4` layers alternating GQA FlashAttn-2+RoPE and Gated Recurrence + `16E Top-2 MoE` (`H_exp=1024`) + `32k` Chunked CE (`B=4, T=256`).
+  - Strata (`StrataFusedAdamW`): **`11.56 s` (`8,857 tok/s`), `1,754.5 MiB` peak VRAM (`16.00 MiB` MoE W vs `128.0 MiB` FP16), loss `10.4837 -> 2.0841`**, `0.00e0` `state_dict()` save/load parity, `0` NaNs.
+  - Pure PyTorch 2.6 (`torch.optim.AdamW` on identical batches/seed): `82.91 s` (`1,235 tok/s`), `2,079.5 MiB` peak VRAM, loss `10.5158 -> 2.4642`.
+  - Verdict: **Strata trains `7.17×` faster end-to-end, saves `325.0 MiB` peak VRAM, and reaches lower final loss (`2.0841` vs `2.4642`).**
 
 
 

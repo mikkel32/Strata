@@ -612,6 +612,26 @@ def grouped_mm_grad_w_tc_ptrs(
     )
 
 
+def adamw_step_ptrs(
+    w_f32: int,
+    g_f32: int,
+    m_f32: int,
+    v_f32: int,
+    num_elems: int,
+    lr: float,
+    wd: float,
+    step: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_adamw_step(
+            w_f32, g_f32, m_f32, v_f32, num_elems, float(lr), float(wd), int(step), stream
+        ),
+        "strata_py_adamw_step",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Optional Drop-In PyTorch `torch.library.custom_op` + `@register_fake` + `@register_autograd`
 # ---------------------------------------------------------------------------
@@ -1507,5 +1527,284 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
 
     def fused_swiglu(x: torch.Tensor, w_gate: torch.Tensor, w_up: torch.Tensor) -> torch.Tensor:
         return torch.ops.strata.fused_swiglu(x, w_gate, w_up)
+
+    # ---- M30: Cached-Weight Ternary Linear & TwoBitFast Jagged MoE STE ----
+    @torch.library.custom_op("strata::t158_linear_cached", mutates_args=())
+    def _torch_t158_linear_cached(
+        x: torch.Tensor,
+        w_master: torch.Tensor,
+        w_twobit_u8: torch.Tensor,
+        w_ste_half: torch.Tensor,
+    ) -> torch.Tensor:
+        if not x.is_cuda:
+            raise StrataRuntimeError("strata::t158_linear_cached requires CUDA tensors")
+        hdtype = _tc_half_dtype(x.device)
+        xh = _ensure_tc_half(x, hdtype)
+        m, k = int(xh.shape[0]), int(xh.shape[1])
+        n = int(w_master.shape[1])
+        out = torch.empty((m, n), dtype=torch.float32, device=xh.device)
+        t158_linear_fwd_ptrs(
+            xh.data_ptr(), w_twobit_u8.data_ptr(), out.data_ptr(), m, k, n, _cur_stream(xh)
+        )
+        return out.to(x.dtype)
+
+    @_torch_t158_linear_cached.register_fake
+    def _(
+        x: torch.Tensor,
+        w_master: torch.Tensor,
+        w_twobit_u8: torch.Tensor,
+        w_ste_half: torch.Tensor,
+    ) -> torch.Tensor:
+        return x.new_empty((x.shape[0], w_master.shape[1]))
+
+    def _t158_cached_setup_ctx(ctx: object, inputs: tuple, output: torch.Tensor) -> None:
+        _ = output
+        x, w_master, _w_u8, w_ste_half = inputs
+        ctx.save_for_backward(x, w_ste_half)  # type: ignore[attr-defined]
+        ctx.need_dw = bool(w_master.requires_grad)  # type: ignore[attr-defined]
+        ctx.w_dtype = w_master.dtype  # type: ignore[attr-defined]
+
+    def _t158_cached_backward(
+        ctx: object, grad_out: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None, None, None]:
+        x, w_ste_half = ctx.saved_tensors  # type: ignore[attr-defined]
+        hdtype = _tc_half_dtype(grad_out.device)
+        dy_h = _ensure_tc_half(grad_out, hdtype)
+        # Tensor Core STE backward: dX = dY @ W_ste^T, dW_master = X^T @ dY
+        dx = torch.matmul(dy_h, w_ste_half.t()).to(x.dtype)
+        dw = None
+        if ctx.need_dw:  # type: ignore[attr-defined]
+            x_h = _ensure_tc_half(x, hdtype)
+            dw = torch.matmul(x_h.t(), dy_h).to(ctx.w_dtype)  # type: ignore[attr-defined]
+        return dx, dw, None, None
+
+    _torch_t158_linear_cached.register_autograd(
+        _t158_cached_backward, setup_context=_t158_cached_setup_ctx
+    )
+
+    def t158_linear_cached(
+        x: torch.Tensor,
+        w_master: torch.Tensor,
+        w_twobit_u8: torch.Tensor,
+        w_ste_half: torch.Tensor,
+    ) -> torch.Tensor:
+        return torch.ops.strata.t158_linear_cached(x, w_master, w_twobit_u8, w_ste_half)
+
+    @torch.library.custom_op("strata::jagged_t158_moe_ste", mutates_args=())
+    def _torch_jagged_t158_moe_ste(
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        w_twobit_u8: torch.Tensor,
+        w_master: torch.Tensor,
+        w_ste_half: torch.Tensor,
+        max_expert_tokens: int,
+    ) -> torch.Tensor:
+        if not x_routed.is_cuda:
+            raise StrataRuntimeError("strata::jagged_t158_moe_ste requires CUDA tensors")
+        hdtype = _tc_half_dtype(x_routed.device)
+        xh = _ensure_tc_half(x_routed, hdtype)
+        off_c = offsets_i32.contiguous()
+        w_c = w_twobit_u8.contiguous()
+        total_routed, d_in = int(xh.shape[0]), int(xh.shape[1])
+        d_out = int(w_master.shape[2])
+        num_experts = int(off_c.shape[0]) - 1
+        out = torch.empty((total_routed, d_out), dtype=torch.float32, device=xh.device)
+        jagged_t158_moe_fwd_ptrs(
+            xh.data_ptr(),
+            off_c.data_ptr(),
+            w_c.data_ptr(),
+            out.data_ptr(),
+            total_routed,
+            d_in,
+            d_out,
+            max_expert_tokens,
+            num_experts,
+            _cur_stream(xh),
+        )
+        return out
+
+    @_torch_jagged_t158_moe_ste.register_fake
+    def _(
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        w_twobit_u8: torch.Tensor,
+        w_master: torch.Tensor,
+        w_ste_half: torch.Tensor,
+        max_expert_tokens: int,
+    ) -> torch.Tensor:
+        return x_routed.new_empty((x_routed.shape[0], w_master.shape[2]), dtype=torch.float32)
+
+    def _jt158_ste_setup_ctx(ctx: object, inputs: tuple, output: torch.Tensor) -> None:
+        _ = output
+        x_routed, off, _w_u8, w_master, w_ste_half, max_tok = inputs
+        ctx.save_for_backward(x_routed, off, w_ste_half)  # type: ignore[attr-defined]
+        ctx.max_tok = max_tok  # type: ignore[attr-defined]
+        ctx.need_dw = bool(w_master.requires_grad)  # type: ignore[attr-defined]
+        ctx.w_dtype = w_master.dtype  # type: ignore[attr-defined]
+
+    def _jt158_ste_backward(
+        ctx: object, grad_out: torch.Tensor
+    ) -> tuple[torch.Tensor, None, None, torch.Tensor | None, None, None]:
+        x_routed, off, w_ste_half = ctx.saved_tensors  # type: ignore[attr-defined]
+        hdtype = _tc_half_dtype(grad_out.device)
+        dy_h = _ensure_tc_half(grad_out, hdtype)
+        x_h = _ensure_tc_half(x_routed, hdtype)
+        off_c = off.contiguous()
+        total_routed, d_in = int(x_h.shape[0]), int(x_h.shape[1])
+        d_out = int(dy_h.shape[1])
+        num_experts = int(off_c.shape[0]) - 1
+        # dW via Strata's 0-spill Tensor Core grouped_mm_grad_w_tc kernel (single launch!)
+        dw_ret = None
+        if ctx.need_dw:  # type: ignore[attr-defined]
+            dw = torch.empty((num_experts, d_in, d_out), dtype=torch.float32, device=dy_h.device)
+            grouped_mm_grad_w_tc_ptrs(
+                x_h.data_ptr(),
+                dy_h.data_ptr(),
+                off_c.data_ptr(),
+                dw.data_ptr(),
+                total_routed,
+                d_in,
+                d_out,
+                num_experts,
+                _cur_stream(dy_h),
+            )
+            dw_ret = dw.to(ctx.w_dtype)  # type: ignore[attr-defined]
+        # dX per expert bucket via batched/sliced Tensor Core matmul with quantized W_ste^T
+        dx = torch.empty((total_routed, d_in), dtype=hdtype, device=dy_h.device)
+        off_cpu = off_c.cpu().tolist()
+        for e in range(num_experts):
+            s, end = int(off_cpu[e]), int(off_cpu[e + 1])
+            if end > s:
+                torch.matmul(dy_h[s:end], w_ste_half[e].t(), out=dx[s:end])
+        return dx.to(x_routed.dtype), None, None, dw_ret, None, None
+
+    _torch_jagged_t158_moe_ste.register_autograd(
+        _jt158_ste_backward, setup_context=_jt158_ste_setup_ctx
+    )
+
+    def jagged_t158_moe_ste(
+        x_routed: torch.Tensor,
+        offsets_i32: torch.Tensor,
+        w_twobit_u8: torch.Tensor,
+        w_master: torch.Tensor,
+        w_ste_half: torch.Tensor,
+        max_expert_tokens: int,
+    ) -> torch.Tensor:
+        return torch.ops.strata.jagged_t158_moe_ste(
+            x_routed, offsets_i32, w_twobit_u8, w_master, w_ste_half, max_expert_tokens
+        )
+
+    # ---- M30: Chunked Linear Cross-Entropy (NEVER materializes [N, V] logits!) ----
+    @torch.library.custom_op("strata::chunked_cross_entropy_fwd", mutates_args=())
+    def _torch_chunked_ce_fwd(
+        hidden: torch.Tensor,
+        weight: torch.Tensor,
+        targets: torch.Tensor,
+        chunk_size: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        h_2d = hidden.reshape(-1, hidden.shape[-1])
+        t_1d = targets.reshape(-1).long()
+        n_tok = int(h_2d.shape[0])
+        vocab = int(weight.shape[0])
+        c = max(1, int(chunk_size))
+        row_max = torch.full((n_tok,), -1e30, dtype=torch.float32, device=h_2d.device)
+        row_sum = torch.zeros((n_tok,), dtype=torch.float32, device=h_2d.device)
+        tgt_logit = torch.zeros((n_tok,), dtype=torch.float32, device=h_2d.device)
+        for v0 in range(0, vocab, c):
+            v1 = min(vocab, v0 + c)
+            z = torch.nn.functional.linear(h_2d, weight[v0:v1]).float()
+            cm = z.max(dim=-1).values
+            new_max = torch.maximum(row_max, cm)
+            row_sum = row_sum * torch.exp(row_max - new_max) + torch.exp(z - new_max.unsqueeze(-1)).sum(dim=-1)
+            row_max = new_max
+            mask = (t_1d >= v0) & (t_1d < v1)
+            if mask.any():
+                idx = (t_1d[mask] - v0).unsqueeze(-1)
+                tgt_logit[mask] = z[mask].gather(-1, idx).squeeze(-1)
+        lse = row_max + torch.log(row_sum)
+        loss = (lse - tgt_logit).mean()
+        return loss, lse
+
+    @_torch_chunked_ce_fwd.register_fake
+    def _(
+        hidden: torch.Tensor,
+        weight: torch.Tensor,
+        targets: torch.Tensor,
+        chunk_size: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        n_tok = hidden.numel() // hidden.shape[-1]
+        return hidden.new_empty((), dtype=torch.float32), hidden.new_empty((n_tok,), dtype=torch.float32)
+
+    @torch.library.custom_op("strata::chunked_cross_entropy_bwd", mutates_args=())
+    def _torch_chunked_ce_bwd(
+        hidden: torch.Tensor,
+        weight: torch.Tensor,
+        targets: torch.Tensor,
+        lse: torch.Tensor,
+        grad_loss: torch.Tensor,
+        chunk_size: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        orig_shape = hidden.shape
+        h_2d = hidden.reshape(-1, hidden.shape[-1])
+        t_1d = targets.reshape(-1).long()
+        n_tok, d_model = int(h_2d.shape[0]), int(h_2d.shape[1])
+        vocab = int(weight.shape[0])
+        c = max(1, int(chunk_size))
+        scale = grad_loss.float() / float(max(n_tok, 1))
+        dh = torch.zeros((n_tok, d_model), dtype=torch.float32, device=h_2d.device)
+        dw = torch.empty((vocab, d_model), dtype=weight.dtype, device=weight.device)
+        row_arange = torch.arange(n_tok, device=h_2d.device)
+        for v0 in range(0, vocab, c):
+            v1 = min(vocab, v0 + c)
+            w_c = weight[v0:v1]
+            z = torch.nn.functional.linear(h_2d, w_c).float()
+            dz = torch.exp(z - lse.unsqueeze(-1))
+            mask = (t_1d >= v0) & (t_1d < v1)
+            if mask.any():
+                dz[row_arange[mask], t_1d[mask] - v0] -= 1.0
+            dz.mul_(scale)
+            dz_cast = dz.to(h_2d.dtype)
+            dh.add_(torch.matmul(dz_cast, w_c).float())
+            dw[v0:v1] = torch.matmul(dz_cast.t(), h_2d).to(weight.dtype)
+        return dh.to(hidden.dtype).reshape(orig_shape), dw
+
+    @_torch_chunked_ce_bwd.register_fake
+    def _(
+        hidden: torch.Tensor,
+        weight: torch.Tensor,
+        targets: torch.Tensor,
+        lse: torch.Tensor,
+        grad_loss: torch.Tensor,
+        chunk_size: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return torch.empty_like(hidden), torch.empty_like(weight)
+
+    def _cce_setup_ctx(
+        ctx: object, inputs: tuple, output: tuple[torch.Tensor, torch.Tensor]
+    ) -> None:
+        hidden, weight, targets, chunk_size = inputs
+        _loss, lse = output
+        ctx.save_for_backward(hidden, weight, targets, lse)  # type: ignore[attr-defined]
+        ctx.chunk_size = chunk_size  # type: ignore[attr-defined]
+
+    def _cce_backward(
+        ctx: object, grad_loss: torch.Tensor, _grad_lse: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor, None, None]:
+        hidden, weight, targets, lse = ctx.saved_tensors  # type: ignore[attr-defined]
+        dh, dw = torch.ops.strata.chunked_cross_entropy_bwd(
+            hidden, weight, targets, lse, grad_loss, ctx.chunk_size  # type: ignore[attr-defined]
+        )
+        return dh, dw, None, None
+
+    _torch_chunked_ce_fwd.register_autograd(_cce_backward, setup_context=_cce_setup_ctx)
+
+    def chunked_cross_entropy(
+        hidden: torch.Tensor,
+        weight: torch.Tensor,
+        targets: torch.Tensor,
+        chunk_size: int = 1024,
+    ) -> torch.Tensor:
+        loss, _ = torch.ops.strata.chunked_cross_entropy_fwd(hidden, weight, targets, chunk_size)
+        return loss
 
     TORCH_OPS_REGISTERED = True

@@ -349,6 +349,19 @@ class StrataLib:
         ]
         c.strata_py_grouped_mm_grad_w_tc.restype = _C_I32
 
+        c.strata_py_adamw_step.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_F32,
+            _C_F32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_adamw_step.restype = _C_I32
+
         c.strata_py_compile_str.argtypes = [_C_CHAR_P, _C_SIZE, ctypes.POINTER(_C_U64)]
         c.strata_py_compile_str.restype = _C_I32
 

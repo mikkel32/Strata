@@ -1,0 +1,46 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "arch": "sm_75",
+  "torch": "2.6.0+cu124",
+  "model_params": 104116752,
+  "config": {
+    "vocab": 32768,
+    "d_model": 512,
+    "num_layers": 4,
+    "num_experts": 16,
+    "d_expert": 1024,
+    "top_k": 2,
+    "batch": 4,
+    "seq": 256,
+    "steps": 100
+  },
+  "unit_checks": {
+    "chunked_ce_gradcheck": "PASSED",
+    "chunked_ce_parity_err": 0.0,
+    "fused_swiglu_gradcheck": "PASSED",
+    "bitcos_moe_bpw": 1.5125,
+    "accelerate_replaced": 2
+  },
+  "strata": {
+    "wall_s": 11.662,
+    "tok_per_s": 8780.4,
+    "peak_vram_mib": 1754.5,
+    "moe_packed_mib": 16.0,
+    "loss_step1": 10.4837,
+    "loss_mid": 2.7025,
+    "loss_final": 2.0621,
+    "ckpt_roundtrip_diff": 0.0
+  },
+  "pytorch": {
+    "wall_s": 82.951,
+    "tok_per_s": 1234.5,
+    "peak_vram_mib": 2079.5,
+    "moe_fp16_mib": 128.0,
+    "loss_step1": 10.5158,
+    "loss_mid": 2.7171,
+    "loss_final": 2.4642
+  },
+  "speedup_vs_pytorch": 7.11,
+  "vram_saved_mib": 325.0,
+  "vram_ratio": 1.19
+}

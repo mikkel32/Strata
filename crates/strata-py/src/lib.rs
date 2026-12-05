@@ -1258,3 +1258,37 @@ pub unsafe extern "C" fn strata_py_grouped_mm_grad_w_tc(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// Execute Strata's fused single-kernel PTX AdamW update zero-copy on GPU pointers (`f32`).
+///
+/// # Safety
+/// `w_f32`, `g_f32`, `m_f32`, and `v_f32` must each point to `num_elems` valid `f32` elements on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_adamw_step(
+    w_f32: u64,
+    g_f32: u64,
+    m_f32: u64,
+    v_f32: u64,
+    num_elems: u32,
+    lr: f32,
+    wd: f32,
+    step: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bytes = (num_elems as usize) * 4;
+        let bw = unsafe { s.borrow_device_ptr(w_f32, bytes) };
+        let bg = unsafe { s.borrow_device_ptr(g_f32, bytes) };
+        let bm = unsafe { s.borrow_device_ptr(m_f32, bytes) };
+        let bv = unsafe { s.borrow_device_ptr(v_f32, bytes) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .adamw_step(&bw, &bg, &bm, &bv, num_elems, lr, wd, step);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

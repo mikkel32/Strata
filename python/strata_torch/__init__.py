@@ -5,6 +5,7 @@ from .ops import (
     TORCH_OPS_REGISTERED,
     CompiledStrataModule,
     CudaBuffer,
+    adamw_step_ptrs,
     compile,
     f32_to_half_ptrs,
     flash_attn_bwd_ptrs,
@@ -16,6 +17,7 @@ from .ops import (
     gated_recurrence_fwd_ptrs,
     gemm_tc_128x128_ptrs,
     gemm_tc_splitk_ptrs,
+    grouped_mm_grad_w_tc_ptrs,
     jagged_bitcos_moe_bwd_ptrs,
     jagged_bitcos_moe_fwd_ptrs,
     jagged_t158_moe_fwd_ptrs,
@@ -31,6 +33,7 @@ __all__ = [
     "StrataLib",
     "StrataRuntimeError",
     "TORCH_OPS_REGISTERED",
+    "adamw_step_ptrs",
     "compile",
     "f32_to_half_ptrs",
     "find_library_path",
@@ -44,6 +47,7 @@ __all__ = [
     "gemm_tc_128x128_ptrs",
     "gemm_tc_splitk_ptrs",
     "get_lib",
+    "grouped_mm_grad_w_tc_ptrs",
     "jagged_bitcos_moe_bwd_ptrs",
     "jagged_bitcos_moe_fwd_ptrs",
     "jagged_t158_moe_fwd_ptrs",
@@ -54,24 +58,54 @@ __all__ = [
 ]
 
 if TORCH_OPS_REGISTERED:
+    from . import nn, optim
+    from .nn import (
+        AccelerateReport,
+        StrataChunkedCrossEntropy,
+        StrataFlashAttention,
+        StrataGatedRecurrence,
+        StrataJaggedTernaryMoE,
+        StrataRMSNorm,
+        StrataTernaryLinear,
+        accelerate,
+    )
     from .ops import (
+        chunked_cross_entropy,
         flash_attention,
         flash_attention_tc,
         fused_swiglu,
         gated_recurrence,
         jagged_bitcos_moe,
-    jagged_bitcos_moe_ste,
+        jagged_bitcos_moe_ste,
         jagged_t158_moe,
+        jagged_t158_moe_ste,
         t158_linear,
+        t158_linear_cached,
     )
+    from .optim import StrataFusedAdamW, StrataMuon
 
     __all__ += [
+        "AccelerateReport",
+        "StrataChunkedCrossEntropy",
+        "StrataFlashAttention",
+        "StrataFusedAdamW",
+        "StrataGatedRecurrence",
+        "StrataJaggedTernaryMoE",
+        "StrataMuon",
+        "StrataRMSNorm",
+        "StrataTernaryLinear",
+        "accelerate",
+        "chunked_cross_entropy",
         "flash_attention",
         "flash_attention_tc",
         "fused_swiglu",
         "gated_recurrence",
         "jagged_bitcos_moe",
-    "jagged_bitcos_moe_ste",
+        "jagged_bitcos_moe_ste",
         "jagged_t158_moe",
+        "jagged_t158_moe_ste",
+        "nn",
+        "optim",
         "t158_linear",
+        "t158_linear_cached",
     ]
