@@ -1,0 +1,12 @@
+[package]
+name = "strata-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+strata-syntax.workspace = true
+strata-types.workspace = true
+
+[lints]
+workspace = true

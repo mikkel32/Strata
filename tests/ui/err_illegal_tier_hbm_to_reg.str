@@ -1,0 +1,3 @@
+fn bad_tier_skip(a: Tensor<f32, [4, 4], HBM>) -> Tensor<f32, [4, 4], REG> {
+    return load_reg(a);
+}

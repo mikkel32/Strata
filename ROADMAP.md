@@ -1,0 +1,85 @@
+# Strata Compiler Roadmap
+
+Strata is developed in strict vertical phases. Each phase must satisfy all exit criteria and pass `python tools/gate.py` before work begins on the next phase.
+
+---
+
+## Phase 0 — End-to-End Vertical Slice (Complete)
+
+**Goal:** Standalone pure-Rust front-end, type/shape/memory-tier checker, verified `TensorIR`, deterministic CPU reference interpreter, and CLI running real `f32`/`bf16` matmul + activation kernels.
+
+**Crates:** `strata-syntax`, `strata-types`, `strata-ir`, `strata-codegen-cpu`, `strata-cli`.
+
+### Exit Criteria
+- [x] `SPEC.md` (v0.1 grammar, `f32`/`bf16`/`t1.58`, `HBM`/`SRAM`/`REG`, `TensorIR` SSA invariants) and `ROADMAP.md` (Phases 0–4) committed.
+- [x] Cargo workspace (`edition = "2024"`) and `tools/gate.py` running `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and CLI smoke checks.
+- [x] `strata-syntax`: span-tracked lexer, recursive-descent/Pratt parser, `ariadne` diagnostics with source spans and fix hints, explicit rejection of future-phase constructs.
+- [x] `strata-types`: canonical symbolic shape algebra, `f32`/`bf16` (IEEE RNE)/`t1.58` (5 trits/byte) types, strict `HBM <-> SRAM <-> REG` memory-tier checker.
+- [x] `strata-ir`: arena-backed `TensorIR` SSA with typed IDs, deterministic printer, AST lowering, and strict `strata_ir::verify` called on every build/lowering path.
+- [x] `strata-codegen-cpu`: deterministic CPU golden oracle supporting `f32`, `bf16`, and `t1.58` pack/unpack with numerical parity unit tests.
+- [x] `strata-cli`: working `strata check`, `strata ir`, and `strata run` commands.
+- [x] `examples/matmul.str` executes real `f32` and `bf16` matrix multiplication + activation on CPU.
+- [x] Automated test coverage in `tests/ui/` (valid + shape-mismatch, illegal memory-tier, `t1.58` direct-compute, and future-phase diagnostics), `tests/ir/` (verified IR snapshots), and negative IR verifier unit tests.
+- [x] `python tools/gate.py` passes with zero warnings and zero stubs.
+
+---
+
+## Phase 1 — Sub-Byte Types, `TileIR` Lowering & Optimization Passes
+
+**Goal:** Extend sub-byte support to `u2`, `fp4`, and `fp8`; introduce `TileIR` for explicit tiled execution; implement fusion and register bit-unpack sinking in `strata-opt`.
+
+**Crates Added:** `strata-opt` (plus `TileIR` module in `strata-ir`).
+
+### Exit Criteria
+- [ ] `u2`, `fp4` (E2M1), and `fp8` (E4M3/E5M2) types specified in `SPEC.md`, bit-packed in `strata-types`, and validated on CPU oracle.
+- [ ] `TileIR` SSA representation and strict `verify_tile_ir` verifier in `strata-ir`.
+- [ ] `TensorIR -> TileIR` tiling pass with explicit SRAM double-buffering shapes and compile-time SRAM capacity validation.
+- [ ] `strata-opt` passes: elementwise epilogue fusion (matmul + bias + activation) and bit-unpack sinking (`t1.58`/`fp4` unpacked directly in `REG` without SRAM materialization).
+- [ ] Every `strata-opt` pass calls `strata_ir::verify` and preserves CPU oracle parity (`f32 <= 1e-5`, `bf16 <= 1e-2`).
+- [ ] `tests/ir/` structural snapshots for before/after optimization passes.
+
+---
+
+## Phase 2 — Static Roofline Diagnostics & Sparse `Jagged` MoE Tensors
+
+**Goal:** Deliver compile-time A100/H100/B200 roofline diagnostics and first-class `Jagged` routed tensors for zero-padding sparse Mixture-of-Experts execution.
+
+**Crates Added:** `strata-roofline`.
+
+### Exit Criteria
+- [ ] Hardware profiles (`A100`, `H100`, `B200`) modeling peak FLOP/s, HBM bandwidth, SRAM capacity, and register pressure.
+- [ ] `strata roofline <file.str> --arch <a100|h100|b200>` reports arithmetic intensity (FLOP/byte), memory-bound vs. compute-bound regime, register spill warnings, and actionable fix hints with source spans.
+- [ ] `Jagged<DType, [Tokens, D], Experts, Tier>` syntax, offset-table type rules, and `TensorIR`/`TileIR` ops (`route`, `grouped_matmul`, `unroute`).
+- [ ] CPU golden oracle executes zero-padding sparse MoE routing and grouped matmul matching dense masked reference within tolerance.
+- [ ] `tests/ui/` roofline warning snapshots and `Jagged` type-error diagnostics.
+
+---
+
+## Phase 3 — Symbolic Reverse-Mode Autodiff & VRAM-Budget Rematerialization
+
+**Goal:** Differentiate `TensorIR` SSA programs symbolically into forward+backward graphs with automated activation checkpointing under a static VRAM budget.
+
+**Crates Added:** `strata-autodiff`.
+
+### Exit Criteria
+- [ ] `@grad` annotation and differentiation entrypoints parsed, type-checked, and lowered.
+- [ ] Symbolic VJP rules for `MatMul`, `Binary`, `Unary` (`relu`, `silu`, `gelu`), `Transpose`, `MoveTier`, `Cast`, and straight-through estimator (STE) gradients for sub-byte quantized weights (`t1.58`/`fp4`).
+- [ ] Static liveness and peak-HBM estimator paired with a VRAM-budget rematerialization solver trading cheap recomputation for activation memory.
+- [ ] Every generated backward `TensorIR` function passes `strata_ir::verify`.
+- [ ] Central finite-difference gradient verification in `f32`/`f64` achieves relative error `<= 1e-4` across all differentiable ops and composed MLP/attention blocks.
+
+---
+
+## Phase 4 — Direct NVIDIA PTX Codegen, `SchedIR` & Persistent `@step` Megakernels
+
+**Goal:** Emit NVIDIA PTX directly in pure Rust (zero LLVM/C++ FFI), schedule async pipelines (`cp.async` / TMA + MMA), and execute fused forward + backward + optimizer `@step` megakernels with measured GPU parity and benchmarks.
+
+**Crates Added:** `strata-codegen-ptx`, `strata-runtime` (plus `SchedIR` in `strata-ir`).
+
+### Exit Criteria
+- [ ] `SchedIR` with warp/CTA partitioning, software-pipelined async copies, and barrier verification in `strata-ir`.
+- [ ] `strata-codegen-ptx`: pure-Rust PTX emitter targeting `sm_80` (A100) and `sm_90` (H100), including fused `t1.58` register unpacking and Tensor Core MMA instructions.
+- [ ] `strata-runtime`: thin CUDA driver API loader (`cuModuleLoadDataEx`, `cuLaunchKernel`, CUDA event timers) compiling cleanly on hosts with or without a GPU driver installed.
+- [ ] Persistent `@step` megakernel compilation fusing forward, backward, and optimizer update with zero mid-step host synchronization.
+- [ ] GPU execution matches `strata-codegen-cpu` golden oracle (`f32 <= 1e-5`, `bf16 <= 1e-2`) on real CUDA hardware.
+- [ ] `strata bench` reports measured CUDA event timings and peak VRAM against `bench/baselines/` (never estimated).

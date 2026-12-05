@@ -1,0 +1,12 @@
+fn mm<M, K, N>(
+    a: Tensor<f32, [M, K], REG>,
+    b: Tensor<f32, [K, N], REG>,
+) -> Tensor<f32, [M, N], REG> {
+    return matmul(a, b);
+}
+
+fn caller() -> Tensor<f32, [2, 2], REG> {
+    let a = fill<f32, [2, 3], REG>(1.0);
+    let b = fill<f32, [5, 2], REG>(1.0);
+    return mm(a, b);
+}

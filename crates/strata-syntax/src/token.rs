@@ -1,0 +1,155 @@
+use std::fmt;
+
+use crate::span::Span;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FutureDType {
+    U2,
+    Fp4,
+    Fp8,
+}
+
+impl FutureDType {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::U2 => "u2",
+            Self::Fp4 => "fp4",
+            Self::Fp8 => "fp8",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FutureKeyword {
+    Jagged,
+    Tile,
+}
+
+impl FutureKeyword {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Jagged => "Jagged",
+            Self::Tile => "tile",
+        }
+    }
+
+    #[must_use]
+    pub const fn target_phase(self) -> &'static str {
+        match self {
+            Self::Jagged => "Phase 2 (Sparse MoE Jagged Tensors)",
+            Self::Tile => "Phase 1 (TileIR Lowering)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenKind {
+    // Active keywords
+    Fn,
+    Let,
+    Return,
+    TensorType,
+    TensorLit,
+    Fill,
+
+    // Active element types
+    F32,
+    Bf16,
+    T1_58,
+
+    // Active memory tiers
+    Hbm,
+    Sram,
+    Reg,
+
+    // Future-phase reserved constructs (rejected with structured diagnostics)
+    FutureDType(FutureDType),
+    FutureKeyword(FutureKeyword),
+
+    // Identifiers and literals
+    Ident(String),
+    Int(u64),
+    Float(f64),
+
+    // Delimiters and punctuation
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    LAngle,
+    RAngle,
+    Comma,
+    Colon,
+    Semicolon,
+    Arrow,
+    Eq,
+
+    // Operators
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    At,
+
+    Eof,
+}
+
+impl fmt::Display for TokenKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fn => f.write_str("`fn`"),
+            Self::Let => f.write_str("`let`"),
+            Self::Return => f.write_str("`return`"),
+            Self::TensorType => f.write_str("`Tensor`"),
+            Self::TensorLit => f.write_str("`tensor`"),
+            Self::Fill => f.write_str("`fill`"),
+            Self::F32 => f.write_str("`f32`"),
+            Self::Bf16 => f.write_str("`bf16`"),
+            Self::T1_58 => f.write_str("`t1.58`"),
+            Self::Hbm => f.write_str("`HBM`"),
+            Self::Sram => f.write_str("`SRAM`"),
+            Self::Reg => f.write_str("`REG`"),
+            Self::FutureDType(dt) => write!(f, "`{}`", dt.as_str()),
+            Self::FutureKeyword(kw) => write!(f, "`{}`", kw.as_str()),
+            Self::Ident(name) => write!(f, "identifier `{name}`"),
+            Self::Int(v) => write!(f, "integer `{v}`"),
+            Self::Float(v) => write!(f, "float `{v}`"),
+            Self::LParen => f.write_str("`(`"),
+            Self::RParen => f.write_str("`)`"),
+            Self::LBrace => f.write_str("`{`"),
+            Self::RBrace => f.write_str("`}`"),
+            Self::LBracket => f.write_str("`[`"),
+            Self::RBracket => f.write_str("`]`"),
+            Self::LAngle => f.write_str("`<`"),
+            Self::RAngle => f.write_str("`>`"),
+            Self::Comma => f.write_str("`,`"),
+            Self::Colon => f.write_str("`:`"),
+            Self::Semicolon => f.write_str("`;`"),
+            Self::Arrow => f.write_str("`->`"),
+            Self::Eq => f.write_str("`=`"),
+            Self::Plus => f.write_str("`+`"),
+            Self::Minus => f.write_str("`-`"),
+            Self::Star => f.write_str("`*`"),
+            Self::Slash => f.write_str("`/`"),
+            Self::At => f.write_str("`@`"),
+            Self::Eof => f.write_str("end of file"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+impl Token {
+    #[must_use]
+    pub const fn new(kind: TokenKind, span: Span) -> Self {
+        Self { kind, span }
+    }
+}

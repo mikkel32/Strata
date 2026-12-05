@@ -1,0 +1,6 @@
+fn bad_shape(
+    a: Tensor<f32, [2, 3], REG>,
+    b: Tensor<f32, [4, 2], REG>,
+) -> Tensor<f32, [2, 2], REG> {
+    return matmul(a, b);
+}

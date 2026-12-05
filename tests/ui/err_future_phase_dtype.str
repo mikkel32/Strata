@@ -1,0 +1,3 @@
+fn future_fp4(x: Tensor<fp4, [4, 4], HBM>) -> Tensor<fp4, [4, 4], HBM> {
+    return x;
+}

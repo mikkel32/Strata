@@ -1,0 +1,206 @@
+# Strata Language & IR Specification (v0.1 — Phase 0)
+
+Strata (`.str`, CLI: `strata`) is a compiled, memory-hierarchy-aware, differentiable systems language for AI training. This document defines the **v0.1 (Phase 0)** surface grammar, static type system, bit-packing layouts, memory-tier discipline, `TensorIR` SSA invariants, and deterministic CPU numerical semantics.
+
+Constructs reserved for Phases 1–4 are explicitly marked and MUST be rejected with a structured compiler diagnostic in Phase 0 (never silently ignored or stubbed).
+
+---
+
+## 1. Lexical Structure
+
+### 1.1 Whitespace & Comments
+- Whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) separates tokens.
+- Line comments start with `//` and extend to the next newline.
+- Block comments (`/* ... */`) support nesting.
+
+### 1.2 Keywords
+- **Active (v0.1):** `fn`, `let`, `return`, `Tensor`, `tensor`, `fill`, `f32`, `bf16`, `HBM`, `SRAM`, `REG`
+  - Sub-byte ternary type keyword: `t1.58` (lexed as a single `DType` token `T1_58`).
+- **Reserved for Future Phases (explicit diagnostic):**
+  - Phase 1: `u2`, `fp4`, `fp8`
+  - Phase 2: `Jagged`, `tile`
+  - Phase 3: `@grad`, `@remat`
+  - Phase 4: `@step`
+
+### 1.3 Identifiers & Literals
+- `Ident`: `[A-Za-z_][A-Za-z0-9_]*`
+- `IntLit`: `[0-9]+` (decimal unsigned integer; used in dimension expressions and tensor literals)
+- `FloatLit`: `[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?` or `[0-9]+[eE][+-]?[0-9]+`
+- Negative numeric values are parsed via unary prefix `-`.
+
+### 1.4 Punctuation & Operators
+- Delimiters: `(`, `)`, `{`, `}`, `[`, `]`, `<`, `>`
+- Separators: `,`, `:`, `;`, `->`
+- Assignment: `=`
+- Expression operators: `+`, `-`, `*`, `/`, `@` (matrix multiply)
+
+---
+
+## 2. Surface Grammar (EBNF, v0.1)
+
+```ebnf
+Program      := { FunctionDecl } EOF ;
+
+FunctionDecl := "fn" Ident [ DimParamList ] "(" [ ParamList ] ")" "->" Type Block ;
+DimParamList := "<" Ident { "," Ident } [ "," ] ">" ;
+ParamList    := Param { "," Param } [ "," ] ;
+Param        := Ident ":" Type ;
+
+Type         := "Tensor" "<" DType "," Shape "," MemoryTier ">" ;
+DType        := "f32" | "bf16" | "t1.58" ;
+MemoryTier   := "HBM" | "SRAM" | "REG" ;
+Shape        := "[" DimExpr { "," DimExpr } [ "," ] "]" ;
+
+(* Symbolic dimension algebra — Pratt precedence *)
+DimExpr      := DimTerm { ("+" | "-") DimTerm } ;
+DimTerm      := DimAtom { ("*" | "/") DimAtom } ;
+DimAtom      := IntLit | Ident | "(" DimExpr ")" ;
+
+Block        := "{" { Stmt } "}" ;
+Stmt         := LetStmt | ReturnStmt ;
+LetStmt      := "let" Ident [ ":" Type ] "=" Expr ";" ;
+ReturnStmt   := "return" Expr ";" ;
+
+(* Value expressions — Pratt precedence *)
+Expr         := AddExpr ;
+AddExpr      := MulExpr { ("+" | "-") MulExpr } ;
+MulExpr      := UnaryExpr { ("*" | "@") UnaryExpr } ;
+UnaryExpr    := "-" UnaryExpr | PrimaryExpr ;
+
+PrimaryExpr  := TensorLit
+              | FillExpr
+              | CallExpr
+              | Ident
+              | NumberLit
+              | "(" Expr ")" ;
+
+TensorLit    := "tensor" "<" DType "," Shape "," MemoryTier ">"
+                "(" "[" [ SignedNum { "," SignedNum } [ "," ] ] "]" ")" ;
+FillExpr     := "fill" "<" DType "," Shape "," MemoryTier ">" "(" SignedNum ")" ;
+CallExpr     := Ident [ TypeArgList ] "(" [ ArgList ] ")" ;
+TypeArgList  := "<" DType ">" ;
+ArgList      := Expr { "," Expr } [ "," ] ;
+SignedNum    := [ "-" ] ( FloatLit | IntLit ) ;
+```
+
+### 2.1 Built-in Operations (v0.1)
+Every built-in may be invoked by name; binary ops also accept infix syntax:
+
+| Operation | Infix | Operand Tier | Result Tier | Type / Shape Rule |
+|---|---|---|---|---|
+| `load_sram(x)` | — | `HBM` | `SRAM` | Preserves `dtype` and `shape`. |
+| `load_reg(x)` | — | `SRAM` | `REG` | Preserves `dtype` and `shape`. |
+| `store_sram(x)` | — | `REG` | `SRAM` | Preserves `dtype` and `shape`. |
+| `store_hbm(x)` | — | `SRAM` | `HBM` | Preserves `dtype` and `shape`. |
+| `matmul(a, b)` | `a @ b` | `REG`, `REG` | `REG` | Compute dtype `T ∈ {f32, bf16}`; `a: [M, K]`, `b: [K, N]` -> `[M, N]`. |
+| `add(a, b)` | `a + b` | `REG`, `REG` | `REG` | Compute dtype `T`; identical shapes `S` -> `S`. |
+| `sub(a, b)` | `a - b` | `REG`, `REG` | `REG` | Compute dtype `T`; identical shapes `S` -> `S`. |
+| `mul(a, b)` | `a * b` | `REG`, `REG` | `REG` | Compute dtype `T`; identical shapes `S` -> `S`. |
+| `neg(x)` | `-x` | `REG` | `REG` | Compute dtype `T`; preserves `shape`. |
+| `relu(x)` | — | `REG` | `REG` | Compute dtype `T`; preserves `shape`. |
+| `silu(x)` | — | `REG` | `REG` | Compute dtype `T`; preserves `shape`. |
+| `gelu(x)` | — | `REG` | `REG` | Compute dtype `T`; preserves `shape`. |
+| `transpose(x)` | — | `REG` | `REG` | Any `DType`; rank-2 `[M, N]` -> `[N, M]`. |
+| `cast<T>(x)` | — | `REG` | `REG` | `x.dtype, T ∈ {f32, bf16}`; preserves `shape`. |
+| `unpack<T>(x)` | — | `REG` | `REG` | `x.dtype == t1.58`, `T ∈ {f32, bf16}`; preserves `shape`. |
+| `pack_t158(x)` | — | `REG` | `REG` | `x.dtype ∈ {f32, bf16}`, result `t1.58`; preserves `shape`. |
+
+---
+
+## 3. Type System, Bit-Packing & Memory Hierarchy
+
+### 3.1 Element Types (`DType`)
+
+| Type | Category | Storage Layout | Bytes for `N` Elements | Compute-Capable? |
+|---|---|---|---|---|
+| `f32` | Floating-point | IEEE 754 binary32 (little-endian) | `4 * N` | Yes |
+| `bf16` | Floating-point | IEEE 754 bfloat16 (1 sign, 8 exp, 7 mantissa) | `2 * N` | Yes |
+| `t1.58` | Sub-byte ternary | Packed base-3, 5 trits/byte (`{-1, 0, +1}`) | `ceil(N / 5)` | No (must `unpack` in `REG`) |
+
+#### `bf16` Conversion & Rounding
+- `f32 -> bf16` uses **IEEE 754 round-to-nearest-even (RNE)** on the upper 16 bits of the IEEE 754 `f32` bit pattern:
+  - NaNs preserve payload/quietness (quiet NaN bit forced to `1` so NaNs never become ±Inf).
+  - ±Inf and ±0.0 are preserved exactly.
+  - Finite values add `0x7FFF + ((bits >> 16) & 1)` before shifting right by 16 bits.
+- `bf16 -> f32` zero-extends the low 16 bits (`(bits as u32) << 16`).
+
+#### `t1.58` Bit-Packing Layout
+- Each element is a signed trit $t \in \{-1, 0, +1\}$, mapped to an unsigned base-3 digit $d = t + 1 \in \{0, 1, 2\}$.
+- Five consecutive row-major elements $(t_0, t_1, t_2, t_3, t_4)$ are packed into one unsigned byte:
+  $$B = \sum_{i=0}^{4} (t_i + 1) \cdot 3^i \in [0, 242]$$
+- Trailing padding elements in the final byte (when `N % 5 != 0`) are encoded as `0` (trit `-1` is `0` digit; padding slots are ignored beyond `N` and stored as digit `0`).
+- Valid encoded bytes lie strictly in `0..=242`; bytes `243..=255` are invalid and rejected by the unpacker.
+- `pack_t158` converts finite floating-point values deterministically via threshold quantization:
+  - $x \ge 0.5 \mapsto +1$
+  - $x \le -0.5 \mapsto -1$
+  - $-0.5 < x < 0.5 \mapsto 0$
+  - Non-finite values (`NaN`, `±Inf`) produce a runtime error.
+
+### 3.2 Memory Hierarchy (`MemoryTier`)
+
+Strata enforces a strict 3-level hardware memory ladder:
+
+```text
+  HBM  <===[ load_sram / store_hbm ]===>  SRAM  <===[ load_reg / store_sram ]===>  REG
+```
+
+1. **Adjacent-Hop Invariant:** Transfers may only move between adjacent tiers:
+   - Legal: `HBM -> SRAM`, `SRAM -> REG`, `REG -> SRAM`, `SRAM -> HBM`.
+   - Illegal (compile-time error): `HBM -> REG`, `REG -> HBM`, and redundant same-tier moves (`HBM -> HBM`, `SRAM -> SRAM`, `REG -> REG`).
+2. **Compute-in-Registers Invariant:** All arithmetic, matrix multiplication, activations, casts, and `t1.58` pack/unpack operations require all operands and results to reside in `REG`. Operating directly on `HBM` or `SRAM` tensors is a compile-time error.
+3. **Storage-Only `t1.58` Invariant:** `t1.58` tensors may be stored in `HBM`, staged into `SRAM`, loaded into `REG`, and transposed in `REG`, but cannot be passed directly to arithmetic/matmul/activation ops in Phase 0 without `unpack<f32|bf16>`.
+
+### 3.3 Symbolic Shape Algebra
+
+- Shapes are ordered non-empty lists `[D_0, D_1, ..., D_{r-1}]` (rank $r \ge 1$).
+- Concrete dimensions must be strictly positive ($D \ge 1$). Zero-sized dimensions are rejected at compile time.
+- Dimension expressions (`DimExpr`) form an algebraic IR normalized to canonical form:
+  - Constant folding (`2 + 3 -> 5`, `4 * 8 -> 32`, `16 / 4 -> 4`).
+  - Identity & annihilator simplification (`M + 0 -> M`, `M * 1 -> M`, `M / 1 -> M`, `M - 0 -> M`, `M - M -> 0`).
+  - Canonical associative/commutative term ordering for sums and products (`M + N == N + M`, `2 * K == K * 2`).
+  - Exact division cancellation (`(c * M) / c -> M` for $c > 0$).
+- Function calls unify callee dimension parameters `<D_0, ...>` against argument shapes left-to-right, rejecting inconsistent bindings (e.g., `K` bound to `3` and `4`) and unbound parameters that cannot be inferred from argument shapes.
+
+---
+
+## 4. `TensorIR` SSA Invariants
+
+`TensorIR` is an arena-backed, strictly typed SSA intermediate representation (`crates/strata-ir`). Every IR builder and lowering pass MUST pass `strata_ir::verify(&module)` before returning.
+
+### 4.1 Structural & SSA Invariants
+1. **Typed Arena IDs:** `FuncId`, `BlockId`, `ValueId`, `InstId`, and `TypeId` are distinct newtypes backed by typed arenas. Every ID referenced in a module must be in-bounds of its arena.
+2. **Valid Type Table:** Every `TypeId` in `module.types` has rank $\ge 1$ and no constant zero dimension.
+3. **Entry Block & Dominance:** Every `Function` has at least one `BasicBlock` (`BlockId(0)`). In Phase 0, functions are single-block SSA graphs terminated by `Terminator::Return(ValueId)`.
+4. **Unique Definitions & Def-Before-Use:**
+   - Each parameter `i` defines a unique `ValueId` with `ValueOrigin::Param(i)`.
+   - Each `InstId` appears in at most one block and defines a unique `ValueId` with `ValueOrigin::Inst(inst_id)`.
+   - Every operand `ValueId` used by an instruction or terminator MUST already be defined (either a function parameter or an earlier instruction in the same block).
+5. **Return Type Match:** The terminator's returned `ValueId` MUST have the exact `TypeId` (structurally equal `TensorType`) declared as `func.ret_type`.
+
+### 4.2 Per-Opcode Invariants
+- `ConstTensor { data }`: Result shape must be concrete; `data` variant must match result `DType`; element count must equal $\prod D_i$; all `f32`/`bf16` values must be finite; `PackedT158` length must match $\prod D_i$.
+- `Fill { scalar }`: `scalar` must be finite; if `dtype == t1.58`, `scalar` must be one of `{-1.0, 0.0, 1.0}`.
+- `MoveTier { src, from, to }`: `src.tier == from`, `result.tier == to`, `(from, to)` is a valid adjacent hop, `src.dtype == result.dtype`, `src.shape == result.shape`.
+- `MatMul { lhs, rhs }`: `lhs`, `rhs`, and `result` are in `REG`; identical compute-capable `DType`; `lhs.shape == [M, K]`, `rhs.shape == [K, N]`, `result.shape == [M, N]` (under canonical symbolic equality).
+- `Binary { kind, lhs, rhs }`: `lhs`, `rhs`, and `result` are in `REG`; identical compute-capable `DType`; identical canonical shapes.
+- `Unary { kind, input }`: `input` and `result` are in `REG`; identical compute-capable `DType`; identical canonical shapes.
+- `Transpose { input }`: `input` and `result` are in `REG`; identical `DType`; rank-2 `[M, N] -> [N, M]`.
+- `Cast { input, target }`: `input` and `result` are in `REG`; both `input.dtype` and `target` are compute-capable; `result.dtype == target`; identical shapes.
+- `UnpackT158 { input, target }`: `input` and `result` are in `REG`; `input.dtype == t1.58`; `target` is compute-capable; `result.dtype == target`; identical shapes.
+- `PackT158 { input }`: `input` and `result` are in `REG`; `input.dtype` is compute-capable; `result.dtype == t1.58`; identical shapes.
+- `Call { callee, dim_args, args }`: `callee` exists; `dim_args.len() == callee.dim_params.len()`; `args.len() == callee.params.len()`; every argument type matches the callee's corresponding parameter type after substituting `dim_args`; result type matches substituted `callee.ret_type`.
+
+---
+
+## 5. Deterministic CPU Reference Semantics (Golden Oracle)
+
+`strata-codegen-cpu` is the deterministic numerical oracle for all future optimization passes and GPU PTX kernels:
+- **Row-major layout:** A rank-2 tensor `[M, N]` stores element `(r, c)` at linear index `r * N + c`.
+- **Deterministic summation order:** `matmul` computes `C[i, j] = sum_{k=0..K-1} A[i, k] * B[k, j]` in strictly increasing `k` order using `f32` accumulation for both `f32` and `bf16` (matching FP32 Tensor Core accumulator semantics). For `bf16`, the accumulated `f32` sum is rounded once to `bf16` (RNE).
+- **Activation definitions (evaluated in `f32`, rounded to `bf16` when `dtype == bf16`):**
+  - `relu(x) = if x > 0.0 { x } else { 0.0 }`
+  - `silu(x) = x / (1.0 + (-x).exp())`
+  - `gelu(x) = 0.5 * x * (1.0 + (0.797_884_6_f32 * (x + 0.044_715_f32 * x * x * x)).tanh())`
+- **Verification tolerances for future backends vs. CPU oracle:**
+  - `f32`: max absolute error $\le 10^{-5}$
+  - `bf16`: max absolute error $\le 10^{-2}$

@@ -1,0 +1,14 @@
+module {
+  fn @matmul_relu<M, K, N>(%v0: Tensor<f32, [M, K], HBM>, %v1: Tensor<f32, [K, N], HBM>) -> Tensor<f32, [M, N], HBM> {
+  bb0:
+    %v2 = move_tier HBM->SRAM %v0 : Tensor<f32, [M, K], SRAM>
+    %v3 = move_tier SRAM->REG %v2 : Tensor<f32, [M, K], REG>
+    %v4 = move_tier HBM->SRAM %v1 : Tensor<f32, [K, N], SRAM>
+    %v5 = move_tier SRAM->REG %v4 : Tensor<f32, [K, N], REG>
+    %v6 = matmul %v3, %v5 : Tensor<f32, [M, N], REG>
+    %v7 = relu %v6 : Tensor<f32, [M, N], REG>
+    %v8 = move_tier REG->SRAM %v7 : Tensor<f32, [M, N], SRAM>
+    %v9 = move_tier SRAM->HBM %v8 : Tensor<f32, [M, N], HBM>
+    ret %v9 : Tensor<f32, [M, N], HBM>
+  }
+}

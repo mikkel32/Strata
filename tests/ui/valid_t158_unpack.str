@@ -1,0 +1,9 @@
+fn unpack_linear<M, K, N>(
+    x: Tensor<bf16, [M, K], HBM>,
+    w: Tensor<t1.58, [K, N], HBM>,
+) -> Tensor<bf16, [M, N], HBM> {
+    let xr = load_reg(load_sram(x));
+    let wr = unpack<bf16>(load_reg(load_sram(w)));
+    let out = silu(matmul(xr, wr));
+    return store_hbm(store_sram(out));
+}

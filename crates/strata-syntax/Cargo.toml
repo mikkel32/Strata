@@ -1,0 +1,11 @@
+[package]
+name = "strata-syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ariadne.workspace = true
+
+[lints]
+workspace = true

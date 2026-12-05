@@ -1,0 +1,478 @@
+mod expr;
+
+use crate::ast::{
+    DTypeSyntax, DimAst, DimAstKind, DimBinOp, FunctionDecl, MemoryTierSyntax, ParamDecl, Program,
+    ShapeExpr, TypeExpr,
+};
+use crate::diagnostic::Diagnostic;
+use crate::lexer::lex;
+use crate::span::{Span, Spanned};
+use crate::token::{Token, TokenKind};
+
+/// Parse a Strata source string into a span-tracked AST.
+pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
+    let tokens = lex(source)?;
+    let mut parser = Parser::new(tokens);
+    parser.parse_program()
+}
+
+pub(crate) struct Parser {
+    pub(crate) tokens: Vec<Token>,
+    pub(crate) pos: usize,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+impl Parser {
+    fn new(tokens: Vec<Token>) -> Self {
+        Self {
+            tokens,
+            pos: 0,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    pub(crate) fn current(&self) -> &Token {
+        self.tokens
+            .get(self.pos)
+            .or_else(|| self.tokens.last())
+            .unwrap_or(&EOF_TOKEN)
+    }
+
+    pub(crate) fn is_eof(&self) -> bool {
+        matches!(self.current().kind, TokenKind::Eof)
+    }
+
+    pub(crate) fn bump(&mut self) -> Token {
+        if self.pos < self.tokens.len() {
+            let tok = self.tokens[self.pos].clone();
+            if !matches!(tok.kind, TokenKind::Eof) {
+                self.pos += 1;
+            }
+            tok
+        } else {
+            EOF_TOKEN.clone()
+        }
+    }
+
+    pub(crate) fn expect(&mut self, expected: &TokenKind, hint: &str) -> Option<Token> {
+        if &self.current().kind == expected {
+            Some(self.bump())
+        } else {
+            let found = self.current().clone();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0101",
+                    format!("expected {expected}, found {}", found.kind),
+                    found.span,
+                )
+                .with_label(found.span, format!("expected {expected} here"))
+                .with_help(hint),
+            );
+            None
+        }
+    }
+
+    pub(crate) fn expect_ident(&mut self, role: &str) -> Option<Spanned<String>> {
+        let tok = self.current().clone();
+        match tok.kind {
+            TokenKind::Ident(name) => {
+                self.bump();
+                Some(Spanned::new(name, tok.span))
+            }
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0101",
+                        format!("expected {role}, found {}", tok.kind),
+                        tok.span,
+                    )
+                    .with_label(tok.span, format!("expected {role}"))
+                    .with_help(format!("provide a valid identifier for the {role}")),
+                );
+                None
+            }
+        }
+    }
+
+    fn synchronize_to_item(&mut self) {
+        while !self.is_eof() {
+            if matches!(self.current().kind, TokenKind::Fn | TokenKind::At) {
+                break;
+            }
+            self.bump();
+        }
+    }
+
+    fn parse_program(&mut self) -> Result<Program, Vec<Diagnostic>> {
+        let mut functions = Vec::new();
+        while !self.is_eof() {
+            if self.current().kind == TokenKind::At {
+                self.reject_future_attribute();
+                self.synchronize_to_item();
+                continue;
+            }
+            if let Some(func) = self.parse_function() {
+                functions.push(func);
+            } else {
+                self.synchronize_to_item();
+            }
+        }
+
+        if self.diagnostics.is_empty() {
+            Ok(Program { functions })
+        } else {
+            Err(std::mem::take(&mut self.diagnostics))
+        }
+    }
+
+    fn reject_future_attribute(&mut self) {
+        let at_tok = self.bump();
+        let next = self.current().clone();
+        if let TokenKind::Ident(attr_name) = &next.kind {
+            let span = at_tok.span.merge(next.span);
+            let phase_info = match attr_name.as_str() {
+                "grad" | "remat" => Some("Phase 3 (Symbolic Reverse-Mode Autodiff)"),
+                "step" => Some("Phase 4 (Persistent Megakernel Compilation)"),
+                _ => None,
+            };
+            self.bump();
+            if let Some(phase) = phase_info {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0100",
+                        format!("attribute `@{attr_name}` is not supported in Phase 0"),
+                        span,
+                    )
+                    .with_label(span, format!("reserved for {phase}"))
+                    .with_help("remove this attribute to compile against the Phase 0 v0.1 spec"),
+                );
+                return;
+            }
+            self.diagnostics.push(
+                Diagnostic::error("E0101", format!("unknown attribute `@{attr_name}`"), span)
+                    .with_label(span, "unrecognized item attribute")
+                    .with_help("Phase 0 top-level items must begin with `fn`"),
+            );
+        } else {
+            self.diagnostics.push(
+                Diagnostic::error("E0101", "unexpected `@` at top level", at_tok.span)
+                    .with_label(at_tok.span, "expected `fn` declaration")
+                    .with_help("define a function with `fn name(...) -> Tensor<...> { ... }`"),
+            );
+        }
+    }
+
+    fn parse_function(&mut self) -> Option<FunctionDecl> {
+        let fn_tok = self.expect(&TokenKind::Fn, "start top-level declarations with `fn`")?;
+        let name = self.expect_ident("function name")?;
+
+        let mut dim_params = Vec::new();
+        if self.current().kind == TokenKind::LAngle {
+            self.bump();
+            if self.current().kind == TokenKind::RAngle {
+                let span = self.current().span;
+                self.diagnostics.push(
+                    Diagnostic::error("E0101", "empty dimension parameter list `<>`", span)
+                        .with_label(span, "expected at least one symbolic dimension name")
+                        .with_help("omit `<>` or declare dimension parameters like `<M, K, N>`"),
+                );
+            } else {
+                loop {
+                    let dim_name = self.expect_ident("dimension parameter")?;
+                    dim_params.push(dim_name);
+                    if self.current().kind == TokenKind::Comma {
+                        self.bump();
+                        if self.current().kind == TokenKind::RAngle {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect(
+                &TokenKind::RAngle,
+                "close dimension parameter list with `>`",
+            )?;
+        }
+
+        self.expect(&TokenKind::LParen, "add `(` to begin function parameters")?;
+        let mut params = Vec::new();
+        if self.current().kind != TokenKind::RParen {
+            loop {
+                let param_name = self.expect_ident("parameter name")?;
+                self.expect(&TokenKind::Colon, "add `:` between parameter name and type")?;
+                let ty = self.parse_type()?;
+                let span = param_name.span.merge(ty.span);
+                params.push(ParamDecl {
+                    name: param_name,
+                    ty,
+                    span,
+                });
+                if self.current().kind == TokenKind::Comma {
+                    self.bump();
+                    if self.current().kind == TokenKind::RParen {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RParen, "close parameter list with `)`")?;
+        self.expect(
+            &TokenKind::Arrow,
+            "specify the return type with `-> Tensor<...>`",
+        )?;
+        let ret_type = self.parse_type()?;
+        let body = self.parse_block()?;
+        let span = fn_tok.span.merge(body.span);
+
+        Some(FunctionDecl {
+            name,
+            dim_params,
+            params,
+            ret_type,
+            body,
+            span,
+        })
+    }
+
+    pub(crate) fn parse_type(&mut self) -> Option<TypeExpr> {
+        if let TokenKind::FutureKeyword(kw) = self.current().kind {
+            let tok = self.bump();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0100",
+                    format!("`{}` types are not supported in Phase 0", kw.as_str()),
+                    tok.span,
+                )
+                .with_label(tok.span, format!("reserved for {}", kw.target_phase()))
+                .with_help("use `Tensor<DType, [Dims...], Tier>` in Phase 0"),
+            );
+            return None;
+        }
+
+        let start = self
+            .expect(
+                &TokenKind::TensorType,
+                "Phase 0 types have the form `Tensor<DType, [Dims...], Tier>`",
+            )?
+            .span;
+        self.parse_type_angle_args(start)
+    }
+
+    pub(crate) fn parse_type_angle_args(&mut self, start: Span) -> Option<TypeExpr> {
+        self.expect(&TokenKind::LAngle, "add `<DType, [Shape], Tier>`")?;
+        let dtype = self.parse_dtype()?;
+        self.expect(&TokenKind::Comma, "add `,` after element type")?;
+        let shape = self.parse_shape()?;
+        self.expect(&TokenKind::Comma, "add `,` after tensor shape")?;
+        let tier = self.parse_tier()?;
+        let end = self
+            .expect(&TokenKind::RAngle, "close type parameters with `>`")?
+            .span;
+        Some(TypeExpr {
+            dtype,
+            shape,
+            tier,
+            span: start.merge(end),
+        })
+    }
+
+    pub(crate) fn parse_dtype(&mut self) -> Option<Spanned<DTypeSyntax>> {
+        let tok = self.current().clone();
+        match tok.kind {
+            TokenKind::F32 => {
+                self.bump();
+                Some(Spanned::new(DTypeSyntax::F32, tok.span))
+            }
+            TokenKind::Bf16 => {
+                self.bump();
+                Some(Spanned::new(DTypeSyntax::Bf16, tok.span))
+            }
+            TokenKind::T1_58 => {
+                self.bump();
+                Some(Spanned::new(DTypeSyntax::T1_58, tok.span))
+            }
+            TokenKind::FutureDType(dt) => {
+                self.bump();
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0100",
+                        format!(
+                            "sub-byte type `{}` is not supported in Phase 0",
+                            dt.as_str()
+                        ),
+                        tok.span,
+                    )
+                    .with_label(tok.span, "reserved for Phase 1 (Extended Sub-Byte Types)")
+                    .with_help("use one of the Phase 0 element types: `f32`, `bf16`, or `t1.58`"),
+                );
+                None
+            }
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0101",
+                        format!(
+                            "expected element type (`f32`, `bf16`, `t1.58`), found {}",
+                            tok.kind
+                        ),
+                        tok.span,
+                    )
+                    .with_label(tok.span, "expected dtype here")
+                    .with_help("specify `f32`, `bf16`, or `t1.58`"),
+                );
+                None
+            }
+        }
+    }
+
+    fn parse_tier(&mut self) -> Option<Spanned<MemoryTierSyntax>> {
+        let tok = self.current().clone();
+        match tok.kind {
+            TokenKind::Hbm => {
+                self.bump();
+                Some(Spanned::new(MemoryTierSyntax::Hbm, tok.span))
+            }
+            TokenKind::Sram => {
+                self.bump();
+                Some(Spanned::new(MemoryTierSyntax::Sram, tok.span))
+            }
+            TokenKind::Reg => {
+                self.bump();
+                Some(Spanned::new(MemoryTierSyntax::Reg, tok.span))
+            }
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0101",
+                        format!(
+                            "expected memory tier (`HBM`, `SRAM`, `REG`), found {}",
+                            tok.kind
+                        ),
+                        tok.span,
+                    )
+                    .with_label(tok.span, "invalid memory tier")
+                    .with_help(
+                        "specify an explicit memory hierarchy tier: `HBM`, `SRAM`, or `REG`",
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn parse_shape(&mut self) -> Option<ShapeExpr> {
+        let start = self
+            .expect(&TokenKind::LBracket, "wrap tensor dimensions in `[...]`")?
+            .span;
+        let mut dims = Vec::new();
+        if self.current().kind == TokenKind::RBracket {
+            let end = self.bump().span;
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0102",
+                    "empty tensor shape `[]` is not permitted",
+                    start.merge(end),
+                )
+                .with_label(start.merge(end), "tensors must have rank >= 1")
+                .with_help("provide at least one positive dimension, e.g. `[1]` or `[M, N]`"),
+            );
+            return None;
+        }
+        loop {
+            let dim = self.parse_dim_bp(0)?;
+            dims.push(dim);
+            if self.current().kind == TokenKind::Comma {
+                self.bump();
+                if self.current().kind == TokenKind::RBracket {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        let end = self
+            .expect(&TokenKind::RBracket, "close tensor shape with `]`")?
+            .span;
+        Some(ShapeExpr {
+            dims,
+            span: start.merge(end),
+        })
+    }
+
+    /// Pratt parser for symbolic dimension algebra expressions (`M + N`, `2 * K`, `(M + 1) / 2`).
+    fn parse_dim_bp(&mut self, min_bp: u8) -> Option<DimAst> {
+        let tok = self.current().clone();
+        let mut lhs = match tok.kind {
+            TokenKind::Int(v) => {
+                self.bump();
+                DimAst {
+                    kind: DimAstKind::Const(v),
+                    span: tok.span,
+                }
+            }
+            TokenKind::Ident(name) => {
+                self.bump();
+                DimAst {
+                    kind: DimAstKind::Var(name),
+                    span: tok.span,
+                }
+            }
+            TokenKind::LParen => {
+                self.bump();
+                let inner = self.parse_dim_bp(0)?;
+                let close = self.expect(&TokenKind::RParen, "close `(` in dimension expression")?;
+                DimAst {
+                    kind: inner.kind,
+                    span: tok.span.merge(close.span),
+                }
+            }
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0101",
+                        format!("expected dimension expression, found {}", tok.kind),
+                        tok.span,
+                    )
+                    .with_label(tok.span, "expected positive integer or dimension parameter")
+                    .with_help("use a dimension literal like `64` or a parameter like `M`"),
+                );
+                return None;
+            }
+        };
+
+        loop {
+            let (op, l_bp, r_bp) = match self.current().kind {
+                TokenKind::Plus => (DimBinOp::Add, 1, 2),
+                TokenKind::Minus => (DimBinOp::Sub, 1, 2),
+                TokenKind::Star => (DimBinOp::Mul, 3, 4),
+                TokenKind::Slash => (DimBinOp::Div, 3, 4),
+                _ => break,
+            };
+            if l_bp < min_bp {
+                break;
+            }
+            self.bump();
+            let rhs = self.parse_dim_bp(r_bp)?;
+            let span = lhs.span.merge(rhs.span);
+            lhs = DimAst {
+                kind: DimAstKind::Binary {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                span,
+            };
+        }
+
+        Some(lhs)
+    }
+}
+
+static EOF_TOKEN: Token = Token {
+    kind: TokenKind::Eof,
+    span: Span { start: 0, end: 0 },
+};

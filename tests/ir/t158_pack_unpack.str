@@ -1,0 +1,6 @@
+fn roundtrip_t158<M, N>(x: Tensor<f32, [M, N], HBM>) -> Tensor<f32, [M, N], HBM> {
+    let xr = load_reg(load_sram(x));
+    let packed = pack_t158(xr);
+    let unpacked = unpack<f32>(packed);
+    return store_hbm(store_sram(unpacked));
+}

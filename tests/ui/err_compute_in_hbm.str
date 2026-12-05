@@ -1,0 +1,6 @@
+fn bad_compute_in_hbm(
+    a: Tensor<f32, [4, 4], HBM>,
+    b: Tensor<f32, [4, 4], HBM>,
+) -> Tensor<f32, [4, 4], REG> {
+    return matmul(a, b);
+}

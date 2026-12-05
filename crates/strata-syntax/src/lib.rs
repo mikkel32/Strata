@@ -1,0 +1,90 @@
+pub mod ast;
+pub mod diagnostic;
+pub mod lexer;
+pub mod parser;
+pub mod span;
+pub mod token;
+
+pub use diagnostic::{Diagnostic, DiagnosticLabel, Severity};
+pub use lexer::lex;
+pub use parser::parse;
+pub use span::{Span, Spanned};
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{BinaryAstOp, DTypeSyntax, ExprKind, MemoryTierSyntax, Stmt};
+    use crate::parser::parse;
+
+    #[test]
+    fn parses_generic_matmul_and_pratt_precedence() {
+        let src = r#"
+            fn f<M, K, N>(
+                a: Tensor<f32, [M, K], REG>,
+                b: Tensor<f32, [K, N], REG>,
+                c: Tensor<f32, [M, N], REG>,
+            ) -> Tensor<f32, [M, N], REG> {
+                let y = a @ b + c;
+                return y;
+            }
+        "#;
+        let prog = parse(src).expect("valid program must parse");
+        assert_eq!(prog.functions.len(), 1);
+        let func = &prog.functions[0];
+        assert_eq!(func.dim_params.len(), 3);
+        assert_eq!(func.params[0].ty.dtype.node, DTypeSyntax::F32);
+        assert_eq!(func.params[0].ty.tier.node, MemoryTierSyntax::Reg);
+
+        // Verify `a @ b + c` parses as `(a @ b) + c` (higher precedence for `@`).
+        let Stmt::Let { value, .. } = &func.body.stmts[0] else {
+            panic!("expected let stmt");
+        };
+        let ExprKind::Binary { op, lhs, .. } = &value.kind else {
+            panic!("expected binary expr");
+        };
+        assert_eq!(*op, BinaryAstOp::Add);
+        assert!(matches!(
+            lhs.kind,
+            ExprKind::Binary {
+                op: BinaryAstOp::MatMul,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parses_t158_and_symbolic_dim_algebra() {
+        let src = r#"
+            fn w<M, N>(x: Tensor<t1.58, [M + N, 2 * N], HBM>) -> Tensor<t1.58, [M + N, 2 * N], HBM> {
+                return x;
+            }
+        "#;
+        let prog = parse(src).expect("t1.58 and dim algebra must parse");
+        assert_eq!(
+            prog.functions[0].params[0].ty.dtype.node,
+            DTypeSyntax::T1_58
+        );
+        assert_eq!(prog.functions[0].params[0].ty.shape.dims.len(), 2);
+    }
+
+    #[test]
+    fn rejects_future_phase_constructs_with_clear_diagnostics() {
+        let src_fp4 = "fn f(x: Tensor<fp4, [4, 4], HBM>) -> Tensor<fp4, [4, 4], HBM> { return x; }";
+        let errs = parse(src_fp4).expect_err("fp4 must be rejected in Phase 0");
+        let rendered = errs[0].render("test.str", src_fp4, false);
+        assert!(rendered.contains("E0100"));
+        assert!(rendered.contains("Phase 1"));
+
+        let src_step =
+            "@step fn f(x: Tensor<f32, [2, 2], HBM>) -> Tensor<f32, [2, 2], HBM> { return x; }";
+        let errs = parse(src_step).expect_err("@step must be rejected in Phase 0");
+        let rendered = errs[0].render("test.str", src_step, false);
+        assert!(rendered.contains("Phase 4"));
+    }
+
+    #[test]
+    fn rejects_unterminated_block_comment() {
+        let src = "/* never closed";
+        let errs = parse(src).expect_err("unterminated comment must fail");
+        assert_eq!(errs[0].code, "E0002");
+    }
+}

@@ -1,0 +1,3 @@
+fn bad_store_skip(x: Tensor<f32, [4, 4], REG>) -> Tensor<f32, [4, 4], HBM> {
+    return store_hbm(x);
+}

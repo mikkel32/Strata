@@ -1,0 +1,9 @@
+fn matmul_silu_bf16<M, K, N>(
+    a: Tensor<bf16, [M, K], HBM>,
+    b: Tensor<bf16, [K, N], HBM>,
+) -> Tensor<bf16, [M, N], HBM> {
+    let ar = load_reg(load_sram(a));
+    let br = load_reg(load_sram(b));
+    let y = silu(matmul(ar, br));
+    return store_hbm(store_sram(y));
+}

@@ -1,0 +1,9 @@
+fn matmul_relu<M, K, N>(
+    a: Tensor<f32, [M, K], HBM>,
+    b: Tensor<f32, [K, N], HBM>,
+) -> Tensor<f32, [M, N], HBM> {
+    let ar = load_reg(load_sram(a));
+    let br = load_reg(load_sram(b));
+    let y = relu(matmul(ar, br));
+    return store_hbm(store_sram(y));
+}

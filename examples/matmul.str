@@ -1,0 +1,68 @@
+// Strata Phase 0 Vertical Slice:
+// Real f32 and bf16 matrix multiplication + activation with explicit
+// HBM -> SRAM -> REG memory-hierarchy staging and symbolic shape algebra.
+
+fn matmul_relu_f32<M, K, N>(
+    a_hbm: Tensor<f32, [M, K], HBM>,
+    b_hbm: Tensor<f32, [K, N], HBM>,
+    bias_hbm: Tensor<f32, [M, N], HBM>,
+) -> Tensor<f32, [M, N], HBM> {
+    let a_sram: Tensor<f32, [M, K], SRAM> = load_sram(a_hbm);
+    let b_sram: Tensor<f32, [K, N], SRAM> = load_sram(b_hbm);
+    let bias_sram: Tensor<f32, [M, N], SRAM> = load_sram(bias_hbm);
+
+    let a_reg: Tensor<f32, [M, K], REG> = load_reg(a_sram);
+    let b_reg: Tensor<f32, [K, N], REG> = load_reg(b_sram);
+    let bias_reg: Tensor<f32, [M, N], REG> = load_reg(bias_sram);
+
+    let prod: Tensor<f32, [M, N], REG> = matmul(a_reg, b_reg);
+    let sum: Tensor<f32, [M, N], REG> = add(prod, bias_reg);
+    let act: Tensor<f32, [M, N], REG> = relu(sum);
+
+    let out_sram: Tensor<f32, [M, N], SRAM> = store_sram(act);
+    return store_hbm(out_sram);
+}
+
+fn matmul_silu_bf16<M, K, N>(
+    a_hbm: Tensor<bf16, [M, K], HBM>,
+    b_hbm: Tensor<bf16, [K, N], HBM>,
+) -> Tensor<bf16, [M, N], HBM> {
+    let a_reg: Tensor<bf16, [M, K], REG> = load_reg(load_sram(a_hbm));
+    let b_reg: Tensor<bf16, [K, N], REG> = load_reg(load_sram(b_hbm));
+
+    let prod: Tensor<bf16, [M, N], REG> = matmul(a_reg, b_reg);
+    let act: Tensor<bf16, [M, N], REG> = silu(prod);
+
+    return store_hbm(store_sram(act));
+}
+
+fn main() -> Tensor<f32, [2, 2], HBM> {
+    // 1. f32 matmul + bias + ReLU
+    let a: Tensor<f32, [2, 3], HBM> = tensor<f32, [2, 3], HBM>([
+        1.0, -2.0, 3.0,
+        -1.0, 4.0, 0.5,
+    ]);
+    let b: Tensor<f32, [3, 2], HBM> = tensor<f32, [3, 2], HBM>([
+        0.5, 1.0,
+        2.0, -1.0,
+        -1.5, 0.5,
+    ]);
+    let bias: Tensor<f32, [2, 2], HBM> = tensor<f32, [2, 2], HBM>([
+        0.25, -0.5,
+        1.0, 0.0,
+    ]);
+    let f32_out: Tensor<f32, [2, 2], HBM> = matmul_relu_f32(a, b, bias);
+
+    // 2. bf16 matmul + SiLU (cast inputs to bf16, run bf16 kernel, widen back to f32)
+    let a16: Tensor<bf16, [2, 3], HBM> =
+        store_hbm(store_sram(cast<bf16>(load_reg(load_sram(a)))));
+    let b16: Tensor<bf16, [3, 2], HBM> =
+        store_hbm(store_sram(cast<bf16>(load_reg(load_sram(b)))));
+    let bf16_out: Tensor<bf16, [2, 2], HBM> = matmul_silu_bf16(a16, b16);
+
+    // 3. Combine f32 and bf16 kernel outputs in REG and store back to HBM
+    let f32_reg: Tensor<f32, [2, 2], REG> = load_reg(load_sram(f32_out));
+    let bf16_as_f32_reg: Tensor<f32, [2, 2], REG> = cast<f32>(load_reg(load_sram(bf16_out)));
+    let combined: Tensor<f32, [2, 2], REG> = add(f32_reg, bf16_as_f32_reg);
+    return store_hbm(store_sram(combined));
+}

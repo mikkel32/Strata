@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/strata-syntax",
+    "crates/strata-types",
+    "crates/strata-ir",
+    "crates/strata-codegen-cpu",
+    "crates/strata-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+ariadne = "0.5"
+strata-syntax = { path = "crates/strata-syntax" }
+strata-types = { path = "crates/strata-types" }
+strata-ir = { path = "crates/strata-ir" }
+strata-codegen-cpu = { path = "crates/strata-codegen-cpu" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "warn"

@@ -1,0 +1,12 @@
+module {
+  fn @roundtrip_t158<M, N>(%v0: Tensor<f32, [M, N], HBM>) -> Tensor<f32, [M, N], HBM> {
+  bb0:
+    %v1 = move_tier HBM->SRAM %v0 : Tensor<f32, [M, N], SRAM>
+    %v2 = move_tier SRAM->REG %v1 : Tensor<f32, [M, N], REG>
+    %v3 = pack_t158 %v2 : Tensor<t1.58, [M, N], REG>
+    %v4 = unpack_t158<f32> %v3 : Tensor<f32, [M, N], REG>
+    %v5 = move_tier REG->SRAM %v4 : Tensor<f32, [M, N], SRAM>
+    %v6 = move_tier SRAM->HBM %v5 : Tensor<f32, [M, N], HBM>
+    ret %v6 : Tensor<f32, [M, N], HBM>
+  }
+}

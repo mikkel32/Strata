@@ -1,0 +1,6 @@
+fn bad_t158_compute(
+    x: Tensor<t1.58, [2, 2], REG>,
+    w: Tensor<t1.58, [2, 2], REG>,
+) -> Tensor<t1.58, [2, 2], REG> {
+    return matmul(x, w);
+}
