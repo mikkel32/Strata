@@ -131,8 +131,12 @@ fn lower_signature(func: &FunctionDecl, diagnostics: &mut Vec<Diagnostic>) -> Op
     }
 
     let ret_type = lower_value_type_expr(&func.ret_type, &dim_map, diagnostics)?;
+    let is_step_megakernel = !func.attrs.is_empty();
+    let vram_cap_bytes = func.attrs.iter().find_map(|a| a.vram_cap_bytes);
     Some(FnSignature {
         name: func.name.node.clone(),
+        is_step_megakernel,
+        vram_cap_bytes,
         dim_params,
         params,
         ret_type,

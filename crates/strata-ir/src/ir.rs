@@ -36,6 +36,8 @@ impl Module {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
     pub name: String,
+    pub is_step_megakernel: bool,
+    pub vram_cap_bytes: Option<u64>,
     pub span: Span,
     pub dim_params: Vec<DimParam>,
     pub params: Vec<FuncParam>,

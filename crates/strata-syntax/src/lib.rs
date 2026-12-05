@@ -1,12 +1,14 @@
 pub mod ast;
 pub mod diagnostic;
 pub mod lexer;
+pub mod loader;
 pub mod parser;
 pub mod span;
 pub mod token;
 
 pub use diagnostic::{Diagnostic, DiagnosticLabel, Severity};
 pub use lexer::lex;
+pub use loader::parse_with_imports;
 pub use parser::parse;
 pub use span::{Span, Spanned};
 
@@ -74,11 +76,23 @@ mod tests {
         assert!(rendered.contains("E0100"));
         assert!(rendered.contains("Phase 1"));
 
-        let src_step =
-            "@step fn f(x: Tensor<f32, [2, 2], HBM>) -> Tensor<f32, [2, 2], HBM> { return x; }";
-        let errs = parse(src_step).expect_err("@step must be rejected in M3");
-        let rendered = errs[0].render("test.str", src_step, false);
-        assert!(rendered.contains("Phase 4"));
+        let src_grad =
+            "@grad fn f(x: Tensor<f32, [2, 2], HBM>) -> Tensor<f32, [2, 2], HBM> { return x; }";
+        let errs = parse(src_grad).expect_err("@grad decorator must be rejected explicitly");
+        let rendered = errs[0].render("test.str", src_grad, false);
+        assert!(rendered.contains("E0100"));
+
+        let src_step = r#"
+            use std::nn;
+            @step(vram_cap: 1048576)
+            fn train_step(x: Tensor<f32, [2, 2], HBM>) -> Tensor<f32, [2, 2], HBM> {
+                return nn::rmsnorm(x, x);
+            }
+        "#;
+        let prog = parse(src_step).expect("@step and use std::nn must parse cleanly");
+        assert_eq!(prog.uses.len(), 1);
+        assert_eq!(prog.functions[0].attrs.len(), 1);
+        assert_eq!(prog.functions[0].attrs[0].vram_cap_bytes, Some(1_048_576));
     }
 
     #[test]

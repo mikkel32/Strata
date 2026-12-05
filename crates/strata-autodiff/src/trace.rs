@@ -57,6 +57,7 @@ pub(crate) fn flatten_forward(
         .get(BlockId(0))
         .ok_or_else(|| AutodiffError::Internal("missing entry block bb0".to_owned()))?;
     let loop_env: HashMap<String, u64> = HashMap::new();
+    let mut tuple_elems: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
 
     inline_inst_list(
         module,
@@ -65,6 +66,7 @@ pub(crate) fn flatten_forward(
         &dim_env,
         &loop_env,
         &mut val_map,
+        &mut tuple_elems,
         &mut mb,
         &mut fb,
     )?;
@@ -87,6 +89,7 @@ fn inline_inst_list(
     dim_env: &BTreeMap<DimVarId, DimExpr>,
     loop_env: &HashMap<String, u64>,
     val_map: &mut HashMap<ValueId, ValueId>,
+    tuple_elems: &mut HashMap<ValueId, Vec<ValueId>>,
     mb: &mut ModuleBuilder,
     fb: &mut FunctionBuilder,
 ) -> Result<(), AutodiffError> {
@@ -206,6 +209,16 @@ fn inline_inst_list(
             } => {
                 let resolved_start = match start {
                     SliceStart::Const(v) => SliceStart::Const(*v),
+                    SliceStart::Dim(d) => {
+                        let sub = d.substitute(dim_env).ok_or_else(|| {
+                            AutodiffError::Internal("slice dim substitution failed".to_owned())
+                        })?;
+                        if let Some(c) = sub.as_const() {
+                            SliceStart::Const(c)
+                        } else {
+                            SliceStart::Dim(sub)
+                        }
+                    }
                     SliceStart::LoopVar { var, scale, bias } => {
                         let iv = *loop_env.get(var).ok_or_else(|| {
                             AutodiffError::Internal(format!("unbound loop var `{var}`"))
@@ -383,16 +396,33 @@ fn inline_inst_list(
                 for &e in elements {
                     mapped.push(map_val(e, val_map)?);
                 }
-                fb.emit(Op::MakeTuple { elements: mapped }, res_ty_id, inst.span)?
+                let vid = fb.emit(
+                    Op::MakeTuple {
+                        elements: mapped.clone(),
+                    },
+                    res_ty_id,
+                    inst.span,
+                )?;
+                tuple_elems.insert(vid, mapped);
+                vid
             }
-            Op::TupleGet { tuple, index } => fb.emit(
-                Op::TupleGet {
-                    tuple: map_val(*tuple, val_map)?,
-                    index: *index,
-                },
-                res_ty_id,
-                inst.span,
-            )?,
+            Op::TupleGet { tuple, index } => {
+                let mapped_tuple = map_val(*tuple, val_map)?;
+                if let Some(elems) = tuple_elems.get(&mapped_tuple)
+                    && let Some(&elem_vid) = elems.get(*index)
+                {
+                    elem_vid
+                } else {
+                    fb.emit(
+                        Op::TupleGet {
+                            tuple: mapped_tuple,
+                            index: *index,
+                        },
+                        res_ty_id,
+                        inst.span,
+                    )?
+                }
+            }
             Op::Call {
                 callee,
                 dim_args,
@@ -423,6 +453,7 @@ fn inline_inst_list(
                     &callee_dims,
                     &HashMap::new(),
                     &mut callee_map,
+                    tuple_elems,
                     mb,
                     fb,
                 )?;
@@ -483,6 +514,7 @@ fn inline_inst_list(
                         dim_env,
                         &inner_loop_env,
                         &mut iter_map,
+                        tuple_elems,
                         mb,
                         fb,
                     )?;
@@ -499,7 +531,15 @@ fn inline_inst_list(
                 } else {
                     match &sub_vty {
                         ValueType::Tuple(_) => {
-                            fb.emit(Op::MakeTuple { elements: carried }, res_ty_id, inst.span)?
+                            let vid = fb.emit(
+                                Op::MakeTuple {
+                                    elements: carried.clone(),
+                                },
+                                res_ty_id,
+                                inst.span,
+                            )?;
+                            tuple_elems.insert(vid, carried);
+                            vid
                         }
                         ValueType::Tensor(_) | ValueType::Jagged(_) => {
                             return Err(AutodiffError::Internal(

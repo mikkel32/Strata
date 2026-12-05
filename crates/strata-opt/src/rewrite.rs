@@ -259,6 +259,7 @@ pub(crate) fn rebuild_function(
         ret_tid,
         src_fn.span,
     );
+    fb.set_step_megakernel(src_fn.is_step_megakernel, src_fn.vram_cap_bytes);
 
     let mut val_map: HashMap<ValueId, ValueId> = HashMap::new();
     for p in &src_fn.params {

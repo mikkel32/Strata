@@ -289,6 +289,7 @@ impl<'a> ExecFrame<'a> {
                 } => {
                     let start_u64 = match start {
                         SliceStart::Const(v) => *v,
+                        SliceStart::Dim(d) => resolve_concrete_dim_u64(d, self.dim_env, self.func)?,
                         SliceStart::LoopVar { var, scale, bias } => {
                             let iv = *self.loop_env.get(var).ok_or_else(|| {
                                 CpuExecError::Internal(format!("unbound loop variable `{var}`"))

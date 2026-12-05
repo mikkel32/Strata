@@ -349,6 +349,9 @@ impl<'a> FnChecker<'a> {
                 scale: 1,
                 bias: 0,
             }),
+            ExprKind::Ident(name) if self.dim_map.contains_key(name) => {
+                Some(SliceStart::Dim(DimExpr::var(self.dim_map[name])))
+            }
             ExprKind::Binary {
                 op: BinaryAstOp::Mul,
                 lhs,
@@ -364,13 +367,16 @@ impl<'a> FnChecker<'a> {
                         bias: 0,
                     })
                 }
-                _ => self.reject_slice_start(expr.span),
+                _ => self
+                    .try_expr_as_dim(expr)
+                    .map(SliceStart::Dim)
+                    .or_else(|| self.reject_slice_start(expr.span)),
             },
             ExprKind::Binary {
                 op: BinaryAstOp::Add,
                 lhs,
                 rhs,
-            } => match (self.parse_slice_start(lhs), &rhs.kind) {
+            } => match (self.try_parse_loop_start(lhs), &rhs.kind) {
                 (Some(SliceStart::LoopVar { var, scale, bias }), ExprKind::Int(extra)) => {
                     Some(SliceStart::LoopVar {
                         var,
@@ -378,9 +384,66 @@ impl<'a> FnChecker<'a> {
                         bias: bias.saturating_add(*extra),
                     })
                 }
-                _ => self.reject_slice_start(expr.span),
+                _ => self
+                    .try_expr_as_dim(expr)
+                    .map(SliceStart::Dim)
+                    .or_else(|| self.reject_slice_start(expr.span)),
             },
+            ExprKind::Binary {
+                op: BinaryAstOp::Sub | BinaryAstOp::Div,
+                ..
+            } => self
+                .try_expr_as_dim(expr)
+                .map(SliceStart::Dim)
+                .or_else(|| self.reject_slice_start(expr.span)),
             _ => self.reject_slice_start(expr.span),
+        }
+    }
+
+    fn try_parse_loop_start(&self, expr: &Expr) -> Option<SliceStart> {
+        match &expr.kind {
+            ExprKind::Ident(var) if self.loop_vars.contains(var) => Some(SliceStart::LoopVar {
+                var: var.clone(),
+                scale: 1,
+                bias: 0,
+            }),
+            ExprKind::Binary {
+                op: BinaryAstOp::Mul,
+                lhs,
+                rhs,
+            } => match (&lhs.kind, &rhs.kind) {
+                (ExprKind::Ident(var), ExprKind::Int(s))
+                | (ExprKind::Int(s), ExprKind::Ident(var))
+                    if self.loop_vars.contains(var) =>
+                {
+                    Some(SliceStart::LoopVar {
+                        var: var.clone(),
+                        scale: *s,
+                        bias: 0,
+                    })
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn try_expr_as_dim(&self, expr: &Expr) -> Option<DimExpr> {
+        match &expr.kind {
+            ExprKind::Int(v) => Some(DimExpr::constant(*v)),
+            ExprKind::Ident(name) => self.dim_map.get(name).copied().map(DimExpr::var),
+            ExprKind::Binary { op, lhs, rhs } => {
+                let l = self.try_expr_as_dim(lhs)?;
+                let r = self.try_expr_as_dim(rhs)?;
+                match op {
+                    BinaryAstOp::Add => Some(DimExpr::sum(l, r)),
+                    BinaryAstOp::Mul => Some(DimExpr::product(l, r)),
+                    BinaryAstOp::Sub => DimExpr::checked_sub(l, r),
+                    BinaryAstOp::Div => DimExpr::checked_div(l, r),
+                    BinaryAstOp::MatMul => None,
+                }
+            }
+            _ => None,
         }
     }
 
@@ -388,47 +451,32 @@ impl<'a> FnChecker<'a> {
         self.diagnostics.push(
             Diagnostic::error(
                 "E0207",
-                "`slice` start offset must be a constant integer or affine loop variable (`i`, `i * stride`)",
+                "`slice` start offset must be a constant integer, dimension expression, or affine loop variable (`i`, `i * stride`)",
                 span,
             )
             .with_label(span, "invalid slice offset expression")
-            .with_help("use a constant integer like `0` or an enclosing `for` loop index"),
+            .with_help("use a constant integer like `0`, a dim expression like `D / 2`, or an enclosing `for` loop index"),
         );
         None
     }
 
     fn parse_slice_len(&mut self, expr: &Expr) -> Option<DimExpr> {
-        match &expr.kind {
-            ExprKind::Int(v) => Some(DimExpr::constant(*v)),
-            ExprKind::Ident(name) => {
-                if let Some(&id) = self.dim_map.get(name) {
-                    Some(DimExpr::var(id))
-                } else {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            "E0207",
-                            format!("`slice` length `{name}` must be a constant integer or dimension parameter"),
-                            expr.span,
-                        )
-                        .with_label(expr.span, "not a compile-time dimension")
-                        .with_help("pass a positive integer literal or function `<Dim>` parameter"),
-                    );
-                    None
-                }
-            }
-            _ => {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0207",
-                        "`slice` length must be a compile-time integer or dimension parameter",
-                        expr.span,
-                    )
-                    .with_label(expr.span, "expected positive constant or dimension param")
-                    .with_help("pass a static length such as `4` or `TILE`"),
-                );
-                None
-            }
+        if let Some(dim) = self.try_expr_as_dim(expr) {
+            return Some(dim);
         }
+        self.diagnostics.push(
+            Diagnostic::error(
+                "E0207",
+                "`slice` length must be a compile-time integer or dimension expression",
+                expr.span,
+            )
+            .with_label(
+                expr.span,
+                "expected positive constant or dimension expression",
+            )
+            .with_help("pass a static length such as `4`, `TILE`, or `D / 2`"),
+        );
+        None
     }
 
     pub(crate) fn check_concat(

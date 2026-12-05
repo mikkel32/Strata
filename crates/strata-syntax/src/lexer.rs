@@ -87,8 +87,13 @@ impl<'src> Lexer<'src> {
                     TokenKind::Comma
                 }
                 b':' => {
-                    self.pos += 1;
-                    TokenKind::Colon
+                    if self.peek_at(1) == Some(b':') {
+                        self.pos += 2;
+                        TokenKind::ColonColon
+                    } else {
+                        self.pos += 1;
+                        TokenKind::Colon
+                    }
                 }
                 b';' => {
                     self.pos += 1;
@@ -314,6 +319,7 @@ impl<'src> Lexer<'src> {
         }
 
         match word {
+            "use" => TokenKind::Use,
             "fn" => TokenKind::Fn,
             "let" => TokenKind::Let,
             "return" => TokenKind::Return,

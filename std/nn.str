@@ -1,0 +1,129 @@
+// Strata Standard Library — Neural Network Building Blocks (`std/nn.str`)
+// Every component is written in pure Strata, type-checked for shape & memory-tier safety,
+// and symbolically differentiable through `strata-autodiff`.
+
+// Root Mean Square Layer Normalization (LLaMA / Gemma style)
+fn rmsnorm<T, D>(
+    x_hbm: Tensor<f32, [T, D], HBM>,
+    weight_hbm: Tensor<f32, [1, D], HBM>,
+) -> Tensor<f32, [T, D], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let w = load_reg(load_sram(weight_hbm));
+    let sq = mul(x, x);
+    let mean_sq = reduce_mean(sq, 1);
+    let eps = fill<f32, [T, 1], REG>(0.00001);
+    let inv_rms = rsqrt(add(mean_sq, eps));
+    let norm = mul(x, broadcast<[T, D]>(inv_rms));
+    let out = mul(norm, broadcast<[T, D]>(w));
+    return store_hbm(store_sram(out));
+}
+
+// Rotary Positional Embedding (NeoX half-split RoPE for any even hidden dimension D)
+fn rope<T, D>(
+    x_hbm: Tensor<f32, [T, D], HBM>,
+    cos_hbm: Tensor<f32, [T, D / 2], HBM>,
+    sin_hbm: Tensor<f32, [T, D / 2], HBM>,
+) -> Tensor<f32, [T, D], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let c = load_reg(load_sram(cos_hbm));
+    let s = load_reg(load_sram(sin_hbm));
+    let x0 = slice(x, 1, 0, D / 2);
+    let x1 = slice(x, 1, D / 2, D / 2);
+    let r0 = sub(mul(x0, c), mul(x1, s));
+    let r1 = add(mul(x0, s), mul(x1, c));
+    let out = concat(r0, r1, 1);
+    return store_hbm(store_sram(out));
+}
+
+// Gated SwiGLU Feed-Forward Network: (SiLU(x @ W_gate) * (x @ W_up)) @ W_down
+fn swiglu<T, D, H>(
+    x_hbm: Tensor<f32, [T, D], HBM>,
+    w_gate_hbm: Tensor<f32, [D, H], HBM>,
+    w_up_hbm: Tensor<f32, [D, H], HBM>,
+    w_down_hbm: Tensor<f32, [H, D], HBM>,
+) -> Tensor<f32, [T, D], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let wg = load_reg(load_sram(w_gate_hbm));
+    let wu = load_reg(load_sram(w_up_hbm));
+    let wd = load_reg(load_sram(w_down_hbm));
+    let gate = silu(matmul(x, wg));
+    let up = matmul(x, wu);
+    let out = matmul(mul(gate, up), wd);
+    return store_hbm(store_sram(out));
+}
+
+// Tiled Online-Softmax FlashAttention-2 (never materializes the full [T, T] attention matrix).
+// Iterates over K/V blocks of size B using exact online-softmax rescaling (`alpha = exp(m_old - m_new)`).
+fn flash_attention<T, D, B>(
+    q_hbm: Tensor<f32, [T, D], HBM>,
+    k_hbm: Tensor<f32, [T, D], HBM>,
+    v_hbm: Tensor<f32, [T, D], HBM>,
+    scale_hbm: Tensor<f32, [1, 1], HBM>,
+) -> Tensor<f32, [T, D], HBM> {
+    let q = load_reg(load_sram(q_hbm));
+    let k = load_reg(load_sram(k_hbm));
+    let v = load_reg(load_sram(v_hbm));
+    let scale = load_reg(load_sram(scale_hbm));
+
+    let o_init = fill<f32, [T, D], REG>(0.0);
+    let l_init = fill<f32, [T, 1], REG>(0.0);
+    let m_init = fill<f32, [T, 1], REG>(-1000000000.0);
+
+    let (o_final, l_final, m_final) = for j in 0..T step B init(o_acc = o_init, l_acc = l_init, m_acc = m_init) {
+        let kj = slice(k, 0, j, B);
+        let vj = slice(v, 0, j, B);
+        let scores = mul(matmul(q, transpose(kj)), broadcast<[T, B]>(scale));
+        let block_max = reduce_max(scores, 1);
+        let m_new = reduce_max(concat(m_acc, block_max, 1), 1);
+        let alpha = exp(sub(m_acc, m_new));
+        let p = exp(sub(scores, broadcast<[T, B]>(m_new)));
+        let l_new = add(mul(l_acc, alpha), reduce_sum(p, 1));
+        let o_new = add(mul(o_acc, broadcast<[T, D]>(alpha)), matmul(p, vj));
+        yield (o_new, l_new, m_new);
+    };
+
+    let out = div(o_final, broadcast<[T, D]>(l_final));
+    return store_hbm(store_sram(out));
+}
+
+// Zero-Padding Jagged Sparse Ternary (t1.58 STE) Top-2 MoE SwiGLU Layer
+fn sparse_ternary_moe<T, D, H, E>(
+    x_hbm: Tensor<f32, [T, D], HBM>,
+    router_logits_hbm: Tensor<f32, [T, E], HBM>,
+    w_gate_master_hbm: Tensor<f32, [E, D, H], HBM>,
+    w_up_master_hbm: Tensor<f32, [E, D, H], HBM>,
+    w_down_hbm: Tensor<f32, [E, H, D], HBM>,
+) -> Tensor<f32, [T, D], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let logits = load_reg(load_sram(router_logits_hbm));
+
+    let wg_q = store_hbm(store_sram(pack_t158_sparse(load_reg(load_sram(w_gate_master_hbm)))));
+    let wu_q = store_hbm(store_sram(pack_t158_sparse(load_reg(load_sram(w_up_master_hbm)))));
+    let wg = unpack<f32>(load_reg(load_sram(wg_q)));
+    let wu = unpack<f32>(load_reg(load_sram(wu_q)));
+    let wd = load_reg(load_sram(w_down_hbm));
+
+    let route = route_topk(logits, 2);
+    let routed = jagged_gather(x, route);
+    let gate = silu(grouped_matmul(routed, wg));
+    let up = grouped_matmul(routed, wu);
+    let expert_out = grouped_matmul(mul(gate, up), wd);
+    let y = jagged_scatter_add(expert_out, route);
+    return store_hbm(store_sram(y));
+}
+
+// Numerically Stable Log-Softmax Cross-Entropy Loss against probability/one-hot targets [T, V]
+fn cross_entropy<T, V>(
+    logits_hbm: Tensor<f32, [T, V], HBM>,
+    targets_hbm: Tensor<f32, [T, V], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    let logits = load_reg(load_sram(logits_hbm));
+    let targets = load_reg(load_sram(targets_hbm));
+    let row_max = reduce_max(logits, 1);
+    let shifted = sub(logits, broadcast<[T, V]>(row_max));
+    let lse = log(reduce_sum(exp(shifted), 1));
+    let log_probs = sub(shifted, broadcast<[T, V]>(lse));
+    let tok_nll = neg(reduce_sum(mul(targets, log_probs), 1));
+    let loss = reduce_mean(tok_nll, 0);
+    return store_hbm(store_sram(loss));
+}

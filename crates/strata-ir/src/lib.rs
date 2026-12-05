@@ -3,6 +3,7 @@ pub mod id;
 pub mod ir;
 pub mod lower;
 pub mod printer;
+pub mod sched;
 pub mod tile;
 pub mod tile_verify;
 pub mod verify;
@@ -15,6 +16,10 @@ pub use ir::{
 };
 pub use lower::lower_program;
 pub use printer::print_module;
+pub use sched::{
+    SchedKernel, SchedModule, SchedOp, SchedVerifyError, StageKind, SyncKind, WorkQueueTile,
+    print_sched_module, verify_sched_module,
+};
 pub use tile::{
     EpilogueOp, JaggedDispatchPlan, JaggedWorkTile, RegTile, SramRingBuffer, TileBufId, TileKernel,
     TileModule, TileOp, TileParam, TileRegId, TileSchedule, print_tile_module,
@@ -172,6 +177,8 @@ mod tests {
         functions
             .push(Function {
                 name: "bad_ssa".to_owned(),
+                is_step_megakernel: false,
+                vram_cap_bytes: None,
                 span: Span::default(),
                 dim_params: vec![],
                 params: vec![],

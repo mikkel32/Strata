@@ -1,8 +1,8 @@
 mod expr;
 
 use crate::ast::{
-    DTypeSyntax, DimAst, DimAstKind, DimBinOp, FunctionDecl, JaggedTypeExpr, MemoryTierSyntax,
-    ParamDecl, Program, ShapeExpr, TensorTypeExpr, TypeExpr,
+    DTypeSyntax, DimAst, DimAstKind, DimBinOp, FnAttr, FnAttrKind, FunctionDecl, JaggedTypeExpr,
+    MemoryTierSyntax, ParamDecl, Program, ShapeExpr, TensorTypeExpr, TypeExpr, UseDecl,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::lex;
@@ -96,7 +96,10 @@ impl Parser {
 
     fn synchronize_to_item(&mut self) {
         while !self.is_eof() {
-            if matches!(self.current().kind, TokenKind::Fn | TokenKind::At) {
+            if matches!(
+                self.current().kind,
+                TokenKind::Fn | TokenKind::At | TokenKind::Use
+            ) {
                 break;
             }
             self.bump();
@@ -104,14 +107,33 @@ impl Parser {
     }
 
     fn parse_program(&mut self) -> Result<Program, Vec<Diagnostic>> {
+        let mut uses = Vec::new();
         let mut functions = Vec::new();
         while !self.is_eof() {
-            if self.current().kind == TokenKind::At {
-                self.reject_future_attribute();
+            if self.current().kind == TokenKind::Use {
+                if let Some(u) = self.parse_use_decl() {
+                    uses.push(u);
+                } else {
+                    self.synchronize_to_item();
+                }
+                continue;
+            }
+            let mut attrs = Vec::new();
+            let mut attr_error = false;
+            while self.current().kind == TokenKind::At {
+                match self.parse_item_attribute() {
+                    Some(attr) => attrs.push(attr),
+                    None => {
+                        attr_error = true;
+                        break;
+                    }
+                }
+            }
+            if attr_error {
                 self.synchronize_to_item();
                 continue;
             }
-            if let Some(func) = self.parse_function() {
+            if let Some(func) = self.parse_function(attrs) {
                 functions.push(func);
             } else {
                 self.synchronize_to_item();
@@ -119,13 +141,31 @@ impl Parser {
         }
 
         if self.diagnostics.is_empty() {
-            Ok(Program { functions })
+            Ok(Program { uses, functions })
         } else {
             Err(std::mem::take(&mut self.diagnostics))
         }
     }
 
-    fn reject_future_attribute(&mut self) {
+    fn parse_use_decl(&mut self) -> Option<UseDecl> {
+        let start = self
+            .expect(&TokenKind::Use, "start import with `use`")?
+            .span;
+        let mut path = vec![self.expect_ident("module name")?];
+        while self.current().kind == TokenKind::ColonColon {
+            self.bump();
+            path.push(self.expect_ident("module or symbol name")?);
+        }
+        let end = self
+            .expect(&TokenKind::Semicolon, "terminate `use` import with `;`")?
+            .span;
+        Some(UseDecl {
+            path,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_item_attribute(&mut self) -> Option<FnAttr> {
         let at_tok = self.bump();
         let next = self.current().clone();
         let attr_name = match &next.kind {
@@ -133,15 +173,21 @@ impl Parser {
             TokenKind::Step => Some("step".to_owned()),
             _ => None,
         };
-        if let Some(attr_name) = attr_name {
-            let span = at_tok.span.merge(next.span);
-            let phase_info = match attr_name.as_str() {
-                "grad" | "remat" => Some("Phase 3 (Symbolic Reverse-Mode Autodiff)"),
-                "step" | "megakernel" => Some("Phase 4 (Persistent Megakernel Compilation)"),
-                _ => None,
-            };
-            self.bump();
-            if let Some(phase) = phase_info {
+        let Some(attr_name) = attr_name else {
+            self.diagnostics.push(
+                Diagnostic::error("E0101", "unexpected `@` at top level", at_tok.span)
+                    .with_label(at_tok.span, "expected `@step` or `@megakernel`")
+                    .with_help("define a function with `fn name(...)` or `@step fn name(...)`"),
+            );
+            return None;
+        };
+        let mut span = at_tok.span.merge(next.span);
+        self.bump();
+
+        let kind = match attr_name.as_str() {
+            "step" => FnAttrKind::Step,
+            "megakernel" => FnAttrKind::Megakernel,
+            "grad" | "remat" => {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0100",
@@ -150,26 +196,76 @@ impl Parser {
                         ),
                         span,
                     )
-                    .with_label(span, format!("reserved for {phase}"))
-                    .with_help("use `strata grad <file.str>` for IR differentiation"),
+                    .with_label(
+                        span,
+                        "reserved for surface autodiff decorators (use `strata grad` CLI)",
+                    )
+                    .with_help("use `strata grad <file.str>` or `@step`"),
                 );
-                return;
+                return None;
             }
-            self.diagnostics.push(
-                Diagnostic::error("E0101", format!("unknown attribute `@{attr_name}`"), span)
-                    .with_label(span, "unrecognized item attribute")
-                    .with_help("top-level items must begin with `fn`"),
-            );
-        } else {
-            self.diagnostics.push(
-                Diagnostic::error("E0101", "unexpected `@` at top level", at_tok.span)
-                    .with_label(at_tok.span, "expected `fn` declaration")
-                    .with_help("define a function with `fn name(...) -> Tensor<...> { ... }`"),
-            );
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error("E0101", format!("unknown attribute `@{attr_name}`"), span)
+                        .with_label(span, "unrecognized item attribute")
+                        .with_help("valid function attributes are `@step` and `@megakernel`"),
+                );
+                return None;
+            }
+        };
+
+        let mut vram_cap_bytes = None;
+        if self.current().kind == TokenKind::LParen {
+            self.bump();
+            if self.current().kind != TokenKind::RParen {
+                let key = self.expect_ident("attribute key (`vram_cap`)")?;
+                if key.node != "vram_cap" {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0101",
+                            format!(
+                                "unknown attribute option `{}` (expected `vram_cap`)",
+                                key.node
+                            ),
+                            key.span,
+                        )
+                        .with_label(key.span, "expected `vram_cap: <bytes>`")
+                        .with_help("write `@step(vram_cap: 1048576)`"),
+                    );
+                    return None;
+                }
+                self.expect(
+                    &TokenKind::Colon,
+                    "separate `vram_cap` and byte limit with `:`",
+                )?;
+                let val_tok = self.bump();
+                if let TokenKind::Int(bytes) = val_tok.kind {
+                    vram_cap_bytes = Some(bytes);
+                } else {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0101",
+                            "expected positive integer byte budget for `vram_cap`",
+                            val_tok.span,
+                        )
+                        .with_label(val_tok.span, "expected integer literal")
+                        .with_help("write `@step(vram_cap: 1048576)`"),
+                    );
+                    return None;
+                }
+            }
+            let close = self.expect(&TokenKind::RParen, "close attribute options with `)`")?;
+            span = span.merge(close.span);
         }
+
+        Some(FnAttr {
+            kind,
+            vram_cap_bytes,
+            span,
+        })
     }
 
-    fn parse_function(&mut self) -> Option<FunctionDecl> {
+    fn parse_function(&mut self, attrs: Vec<FnAttr>) -> Option<FunctionDecl> {
         let fn_tok = self.expect(&TokenKind::Fn, "start top-level declarations with `fn`")?;
         let name = self.expect_ident("function name")?;
 
@@ -236,6 +332,7 @@ impl Parser {
         let span = fn_tok.span.merge(body.span);
 
         Some(FunctionDecl {
+            attrs,
             name,
             dim_params,
             params,

@@ -65,12 +65,30 @@ impl DimExpr {
             terms.push(Self::Const(const_acc));
         }
 
-        match terms.len() {
+        // Merge identical symbolic terms (`E + E -> 2 * E`, enabling `(D / 2) + (D / 2) -> D`).
+        terms.sort();
+        let mut merged: Vec<Self> = Vec::with_capacity(terms.len());
+        let mut idx = 0;
+        while idx < terms.len() {
+            let mut end = idx + 1;
+            while end < terms.len() && terms[end] == terms[idx] {
+                end += 1;
+            }
+            let count = (end - idx) as u64;
+            if count > 1 {
+                merged.push(Self::product(Self::Const(count), terms[idx].clone()));
+            } else {
+                merged.push(terms[idx].clone());
+            }
+            idx = end;
+        }
+
+        match merged.len() {
             0 => Self::Const(0),
-            1 => terms.into_iter().next().unwrap_or(Self::Const(0)),
+            1 => merged.into_iter().next().unwrap_or(Self::Const(0)),
             _ => {
-                terms.sort();
-                Self::Add(terms)
+                merged.sort();
+                Self::Add(merged)
             }
         }
     }
@@ -96,6 +114,25 @@ impl DimExpr {
                 other => factors.push(other),
             }
         }
+
+        // Cancel `c * (X / d) -> (c / d) * X` when `d` divides `c` evenly (e.g. `2 * (D / 2) -> D`).
+        let mut simplified = Vec::with_capacity(factors.len());
+        for f in factors {
+            if let Self::Div(num, denom) = &f
+                && let Self::Const(d) = denom.as_ref()
+                && *d > 0
+                && const_acc.is_multiple_of(*d)
+            {
+                const_acc /= *d;
+                match num.as_ref() {
+                    Self::Const(nc) => const_acc = const_acc.saturating_mul(*nc),
+                    other => simplified.push(other.clone()),
+                }
+            } else {
+                simplified.push(f);
+            }
+        }
+        let mut factors = simplified;
 
         if const_acc != 1 {
             factors.push(Self::Const(const_acc));

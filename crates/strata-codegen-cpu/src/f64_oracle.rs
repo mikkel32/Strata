@@ -758,6 +758,12 @@ fn eval_list_f64(
                 let a = get_t(*input, env)?;
                 let st = match start {
                     SliceStart::Const(v) => *v,
+                    SliceStart::Dim(d) => d
+                        .substitute(dim_env)
+                        .and_then(|x| x.as_const())
+                        .ok_or_else(|| {
+                            CpuExecError::Internal("non-concrete slice dim".to_owned())
+                        })?,
                     SliceStart::LoopVar { var, scale, bias } => {
                         let iv = *loop_env
                             .get(var)

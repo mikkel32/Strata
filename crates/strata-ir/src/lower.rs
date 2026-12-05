@@ -32,6 +32,10 @@ fn lower_function(
         ret_ty,
         func.signature.span,
     );
+    fb.set_step_megakernel(
+        func.signature.is_step_megakernel,
+        func.signature.vram_cap_bytes,
+    );
     let mut env: HashMap<String, ValueId> = HashMap::new();
 
     for param in &func.signature.params {

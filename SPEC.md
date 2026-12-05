@@ -283,6 +283,26 @@ let state = for i in 0..N step S init(acc = init_val) {
 - Supports device discovery (`detect_cuda_devices`), RAII VRAM allocations with peak/live VRAM tracking, `cuModuleLoadDataEx` PTX JIT compilation with error-log capture, and CUDA hardware event microsecond timing (`cuEventElapsedTime`).
 - Includes `bench/run_on_gpu.py` turnkey Linux/Colab A100/H100 runner.
 
+---
+
+## 10. Milestone 5 Extensions — `SchedIR` Persistent `@step` Megakernels & Standard Library (`std/`)
+
+### 10.1 Module Imports & `@step` / `@megakernel` Surface Syntax
+- `use std::nn;`, `use std::quant;`, `use std::optim;` import real `.str` modules with cycle detection and deduplication; calls may be qualified (`nn::rmsnorm(...)`) or unqualified (`rmsnorm(...)`).
+- `@step` / `@megakernel` (with optional `(vram_cap: <bytes>)`) marks a training step function for persistent device megakernel compilation.
+- Generic calls support explicit trailing dimension arguments such as `nn::flash_attention<[2]>(q, k, v, scale)` when a dimension parameter (e.g. tile block size `B`) is not directly constrained by argument shapes.
+
+### 10.2 `SchedIR` Dialect & Persistent PTX Megakernel
+- `SchedIR` (`crates/strata-ir/src/sched.rs`) lowers `@step` functions via `strata_opt::lower_to_sched_ir` (`strata opt --sched`), fusing `Forward -> Loss -> GridAtomicBarrier -> Backward -> GridAtomicBarrier -> OptimizerUpdate` into one persistent device work-queue schedule with `ZeroHostSyncMarker`.
+- `verify_sched_module` enforces deadlock-free monotonic grid barrier ordering, SRAM bounds, `vram_cap` compliance, and zero mid-step host-CPU synchronization.
+- `strata_codegen_ptx::emit_sched_module_ptx` emits a single verified persistent PTX 8.0+ megakernel using `atom.global.add.u32` work-queue claiming, cooperative device-wide `membar.gl` grid barriers, and register-fused AdamW updates.
+
+### 10.3 Real Standard Library (`std/`)
+- `std/nn.str`: `rmsnorm`, `rope`, `swiglu`, tiled online-softmax `flash_attention`, `sparse_ternary_moe`, `cross_entropy`.
+- `std/quant.str`: `quantize_t158_ste`, `quantize_t158_sparse_ste`, `quantize_t158_fast_ste`, `ternary_linear`, `quantize_fp4_ste`, `quantize_u2_ste`.
+- `std/optim.str`: decoupled `adamw_step` and Newton-Schulz orthogonalized `muon_step`.
+
+
 
 
 

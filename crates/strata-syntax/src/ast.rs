@@ -1,12 +1,33 @@
 use crate::span::{Span, Spanned};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseDecl {
+    pub path: Vec<Spanned<String>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FnAttrKind {
+    Step,
+    Megakernel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnAttr {
+    pub kind: FnAttrKind,
+    pub vram_cap_bytes: Option<u64>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
+    pub uses: Vec<UseDecl>,
     pub functions: Vec<FunctionDecl>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionDecl {
+    pub attrs: Vec<FnAttr>,
     pub name: Spanned<String>,
     pub dim_params: Vec<Spanned<String>>,
     pub params: Vec<ParamDecl>,

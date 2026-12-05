@@ -1,10 +1,12 @@
 pub mod passes;
 mod rewrite;
+pub mod sched_lower;
 pub mod tiling;
 
 use strata_ir::{IrBuildError, Module, verify};
 
 pub use passes::{cse, dce, eliminate_redundant_moves_and_fuse, sink_bit_unpack};
+pub use sched_lower::{SchedLowerError, lower_to_sched_ir};
 pub use tiling::{TileLowerError, lower_to_tile_ir, search_best_schedule};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

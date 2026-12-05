@@ -40,6 +40,7 @@ impl FutureKeyword {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     // Active keywords
+    Use,
     Fn,
     Let,
     Return,
@@ -86,6 +87,7 @@ pub enum TokenKind {
     RAngle,
     Comma,
     Colon,
+    ColonColon,
     Semicolon,
     Arrow,
     DotDot,
@@ -104,6 +106,7 @@ pub enum TokenKind {
 impl fmt::Display for TokenKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Use => f.write_str("`use`"),
             Self::Fn => f.write_str("`fn`"),
             Self::Let => f.write_str("`let`"),
             Self::Return => f.write_str("`return`"),
@@ -140,6 +143,7 @@ impl fmt::Display for TokenKind {
             Self::RAngle => f.write_str("`>`"),
             Self::Comma => f.write_str("`,`"),
             Self::Colon => f.write_str("`:`"),
+            Self::ColonColon => f.write_str("`::`"),
             Self::Semicolon => f.write_str("`;`"),
             Self::Arrow => f.write_str("`->`"),
             Self::DotDot => f.write_str("`..`"),

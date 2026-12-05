@@ -263,7 +263,16 @@ impl Parser {
             TokenKind::For => self.parse_for_expr(),
             TokenKind::Ident(name) => {
                 self.bump();
-                let callee = Spanned::new(name, tok.span);
+                let mut full_name = name;
+                let mut span = tok.span;
+                while self.current().kind == TokenKind::ColonColon {
+                    self.bump();
+                    let seg = self.expect_ident("qualified symbol name")?;
+                    full_name.push_str("::");
+                    full_name.push_str(&seg.node);
+                    span = span.merge(seg.span);
+                }
+                let callee = Spanned::new(full_name, span);
                 if matches!(self.current().kind, TokenKind::LParen | TokenKind::LAngle) {
                     self.parse_call_suffix(callee)
                 } else {

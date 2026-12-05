@@ -1,0 +1,24 @@
+// Strata Milestone 5 Example — Persistent `@step` Megakernel using `std/nn.str` + `std/quant.str`
+use std::nn;
+use std::quant;
+use std::optim;
+
+@step(vram_cap: 16384)
+fn transformer_block_step(
+    x_hbm: Tensor<f32, [4, 8], HBM>,
+    norm_w_hbm: Tensor<f32, [1, 8], HBM>,
+    w_proj_hbm: Tensor<f32, [8, 8], HBM>,
+    targets_hbm: Tensor<f32, [4, 8], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    let normed = nn::rmsnorm(x_hbm, norm_w_hbm);
+    let logits = quant::ternary_linear(normed, w_proj_hbm);
+    return nn::cross_entropy(logits, targets_hbm);
+}
+
+fn main() -> Tensor<f32, [1, 1], HBM> {
+    let x = fill<f32, [4, 8], HBM>(0.5);
+    let nw = fill<f32, [1, 8], HBM>(1.0);
+    let wp = fill<f32, [8, 8], HBM>(1.0);
+    let targets = fill<f32, [4, 8], HBM>(0.125);
+    return transformer_block_step(x, nw, wp, targets);
+}

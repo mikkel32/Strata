@@ -118,6 +118,8 @@ struct ActiveLoop {
 #[derive(Debug)]
 pub struct FunctionBuilder {
     name: String,
+    is_step_megakernel: bool,
+    vram_cap_bytes: Option<u64>,
     span: Span,
     dim_params: Vec<DimParam>,
     params: Vec<FuncParam>,
@@ -138,6 +140,8 @@ impl FunctionBuilder {
     ) -> Self {
         Self {
             name: name.into(),
+            is_step_megakernel: false,
+            vram_cap_bytes: None,
             span,
             dim_params,
             params: Vec::new(),
@@ -147,6 +151,11 @@ impl FunctionBuilder {
             entry_insts: Vec::new(),
             loop_stack: Vec::new(),
         }
+    }
+
+    pub fn set_step_megakernel(&mut self, enabled: bool, vram_cap_bytes: Option<u64>) {
+        self.is_step_megakernel = enabled;
+        self.vram_cap_bytes = vram_cap_bytes;
     }
 
     pub fn add_param(
@@ -259,6 +268,8 @@ impl FunctionBuilder {
         })?;
         Ok(Function {
             name: self.name,
+            is_step_megakernel: self.is_step_megakernel,
+            vram_cap_bytes: self.vram_cap_bytes,
             span: self.span,
             dim_params: self.dim_params,
             params: self.params,

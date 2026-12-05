@@ -237,6 +237,8 @@ pub struct FnParam {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnSignature {
     pub name: String,
+    pub is_step_megakernel: bool,
+    pub vram_cap_bytes: Option<u64>,
     pub dim_params: Vec<DimParam>,
     pub params: Vec<FnParam>,
     pub ret_type: ValueType,
@@ -294,6 +296,7 @@ impl fmt::Display for ReduceKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SliceStart {
     Const(u64),
+    Dim(DimExpr),
     LoopVar { var: String, scale: u64, bias: u64 },
 }
 
@@ -301,6 +304,7 @@ impl fmt::Display for SliceStart {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Const(v) => write!(f, "{v}"),
+            Self::Dim(d) => write!(f, "{d}"),
             Self::LoopVar { var, scale, bias } => match (*scale, *bias) {
                 (1, 0) => f.write_str(var),
                 (s, 0) => write!(f, "{s} * {var}"),

@@ -3,8 +3,8 @@ use std::process::ExitCode;
 
 use strata_cli::{compile_source, render_all};
 use strata_codegen_ptx::{PtxTarget, emit_module_ptx};
-use strata_ir::{print_module, print_tile_module};
-use strata_opt::{lower_to_tile_ir, optimize_module};
+use strata_ir::{print_module, print_sched_module, print_tile_module};
+use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_roofline::{GpuTarget, analyze_function};
 
 pub fn parse_dims_arg(raw: &str) -> Result<BTreeMap<String, u64>, String> {
@@ -129,6 +129,7 @@ pub fn cmd_roofline(rest: &[String], color: bool) -> ExitCode {
 pub fn cmd_opt(rest: &[String], color: bool) -> ExitCode {
     let mut file_path: Option<String> = None;
     let mut emit_tile = false;
+    let mut emit_sched = false;
     let mut target = GpuTarget::A100;
     let mut dims = BTreeMap::new();
     let mut idx = 0;
@@ -137,6 +138,10 @@ pub fn cmd_opt(rest: &[String], color: bool) -> ExitCode {
         match rest[idx].as_str() {
             "--tile" => {
                 emit_tile = true;
+                idx += 1;
+            }
+            "--sched" => {
+                emit_sched = true;
                 idx += 1;
             }
             "--target" => {
@@ -209,7 +214,18 @@ pub fn cmd_opt(rest: &[String], color: bool) -> ExitCode {
         stats.unpacks_sunk, stats.moves_fused, stats.cse_deduped, stats.dce_removed
     );
 
-    if emit_tile {
+    if emit_sched {
+        match lower_to_sched_ir(&opt_mod, target, &dims) {
+            Ok(sched_mod) => {
+                print!("{}", print_sched_module(&sched_mod));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("sched lowering error: {e}");
+                ExitCode::from(1)
+            }
+        }
+    } else if emit_tile {
         match lower_to_tile_ir(&opt_mod, target, &dims) {
             Ok(tile_mod) => {
                 print!("{}", print_tile_module(&tile_mod));

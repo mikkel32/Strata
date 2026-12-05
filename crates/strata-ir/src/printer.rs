@@ -41,9 +41,14 @@ fn print_function(module: &Module, func: &Function, out: &mut String) {
         .join(", ");
 
     let ret_str = fmt_type(module, func.ret_type, &func.dim_params);
+    let prefix = if func.is_step_megakernel {
+        "@step "
+    } else {
+        ""
+    };
     let _ = writeln!(
         out,
-        "  fn @{}{dim_header}({params_str}) -> {ret_str} {{",
+        "  {prefix}fn @{}{dim_header}({params_str}) -> {ret_str} {{",
         func.name
     );
 

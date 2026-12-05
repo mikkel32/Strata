@@ -1,0 +1,59 @@
+// Strata Standard Library — Sub-Byte Quantization & STE Layers (`std/quant.str`)
+// Supports multi-layout `t1.58` (Radix3x5 / TwoBitFast / BitcosSparse), `fp4`, and `u2`
+// with Straight-Through Estimator (STE) backward gradients to master weights.
+
+fn quantize_t158_ste<M, N>(
+    w_master_hbm: Tensor<f32, [M, N], HBM>,
+) -> Tensor<f32, [M, N], HBM> {
+    let w = load_reg(load_sram(w_master_hbm));
+    let packed_hbm = store_hbm(store_sram(pack_t158(w)));
+    let eff = unpack<f32>(load_reg(load_sram(packed_hbm)));
+    return store_hbm(store_sram(eff));
+}
+
+fn quantize_t158_sparse_ste<M, N>(
+    w_master_hbm: Tensor<f32, [M, N], HBM>,
+) -> Tensor<f32, [M, N], HBM> {
+    let w = load_reg(load_sram(w_master_hbm));
+    let packed_hbm = store_hbm(store_sram(pack_t158_sparse(w)));
+    let eff = unpack<f32>(load_reg(load_sram(packed_hbm)));
+    return store_hbm(store_sram(eff));
+}
+
+fn quantize_t158_fast_ste<M, N>(
+    w_master_hbm: Tensor<f32, [M, N], HBM>,
+) -> Tensor<f32, [M, N], HBM> {
+    let w = load_reg(load_sram(w_master_hbm));
+    let packed_hbm = store_hbm(store_sram(pack_t158_fast(w)));
+    let eff = unpack<f32>(load_reg(load_sram(packed_hbm)));
+    return store_hbm(store_sram(eff));
+}
+
+fn ternary_linear<M, K, N>(
+    x_hbm: Tensor<f32, [M, K], HBM>,
+    w_master_hbm: Tensor<f32, [K, N], HBM>,
+) -> Tensor<f32, [M, N], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let w_q_hbm = store_hbm(store_sram(pack_t158(load_reg(load_sram(w_master_hbm)))));
+    let w_eff = unpack<f32>(load_reg(load_sram(w_q_hbm)));
+    let y = matmul(x, w_eff);
+    return store_hbm(store_sram(y));
+}
+
+fn quantize_fp4_ste<M, N>(
+    x_hbm: Tensor<f32, [M, N], HBM>,
+) -> Tensor<f32, [M, N], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let q_hbm = store_hbm(store_sram(pack_fp4(x)));
+    let eff = unpack<f32>(load_reg(load_sram(q_hbm)));
+    return store_hbm(store_sram(eff));
+}
+
+fn quantize_u2_ste<M, N>(
+    x_hbm: Tensor<f32, [M, N], HBM>,
+) -> Tensor<f32, [M, N], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let q_hbm = store_hbm(store_sram(pack_u2(x)));
+    let eff = unpack<f32>(load_reg(load_sram(q_hbm)));
+    return store_hbm(store_sram(eff));
+}

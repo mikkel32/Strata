@@ -70,6 +70,7 @@ fn sink_bit_unpack_fn(
         ret_tid,
         func.span,
     );
+    fb.set_step_megakernel(func.is_step_megakernel, func.vram_cap_bytes);
     let mut val_map: HashMap<ValueId, ValueId> = HashMap::new();
 
     for p in &func.params {

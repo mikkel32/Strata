@@ -203,12 +203,15 @@ impl<'a> FnChecker<'a> {
         args: &[Expr],
         call_span: Span,
     ) -> Option<TypedExpr> {
-        self.reject_generic_args(&callee.node, generic_args);
+        let lookup_name = callee
+            .node
+            .rsplit_once("::")
+            .map_or(callee.node.as_str(), |(_, sym)| sym);
         let Some((callee_index, sig)) = self
             .signatures
             .iter()
             .enumerate()
-            .find(|(_, s)| s.name == callee.node)
+            .find(|(_, s)| s.name == lookup_name)
         else {
             self.diagnostics.push(
                 Diagnostic::error(
@@ -217,11 +220,37 @@ impl<'a> FnChecker<'a> {
                     callee.span,
                 )
                 .with_label(callee.span, "not found in scope")
-                .with_help("check spelling or declare this function with `fn ...`"),
+                .with_help("check spelling, add a `use std::...;` import, or declare this function with `fn ...`"),
             );
             return None;
         };
         let sig: FnSignature = sig.clone();
+
+        // Allow optional explicit dimension arguments on generic calls (e.g. `flash_attention<4>(q, k, v, s)`),
+        // or infer all dimensions automatically from argument shapes when `<...>` is omitted.
+        let mut explicit_dim_args: Vec<DimExpr> = Vec::new();
+        if !generic_args.is_empty() {
+            if generic_args.len() > sig.dim_params.len() {
+                self.reject_generic_args(&callee.node, generic_args);
+                return None;
+            }
+            for ga in generic_args {
+                match ga {
+                    GenericArg::Shape(s) if s.dims.len() == 1 => {
+                        let d = crate::check::lower_dim_ast(
+                            &s.dims[0],
+                            &self.dim_map,
+                            self.diagnostics,
+                        )?;
+                        explicit_dim_args.push(d);
+                    }
+                    _ => {
+                        self.reject_generic_args(&callee.node, generic_args);
+                        return None;
+                    }
+                }
+            }
+        }
 
         self.check_arity(&sig.name, sig.params.len(), args, call_span)?;
 
@@ -234,6 +263,13 @@ impl<'a> FnChecker<'a> {
         }
 
         let mut bindings: BTreeMap<DimVarId, DimExpr> = BTreeMap::new();
+        if !explicit_dim_args.is_empty() {
+            // Bind explicit `<[B]>` to trailing unconstrained dim params (or left-to-right if all specified).
+            let start_idx = sig.dim_params.len().saturating_sub(explicit_dim_args.len());
+            for (dp, val) in sig.dim_params[start_idx..].iter().zip(explicit_dim_args) {
+                bindings.insert(dp.id, val);
+            }
+        }
         let mut ok = true;
         for ((param, actual), actual_ty) in sig.params.iter().zip(&typed_args).zip(&arg_tys) {
             if actual_ty.dtype != param.ty.dtype {

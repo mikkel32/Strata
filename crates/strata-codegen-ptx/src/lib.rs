@@ -1,4 +1,5 @@
 mod emit_gemm;
+mod emit_megakernel;
 mod emit_special;
 pub mod target;
 pub mod verify;
@@ -7,13 +8,37 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use strata_ir::{
-    BlockId, Module, Op, TileModule, UnaryOp, verify as verify_ir, verify_tile_module,
+    BlockId, Module, Op, SchedModule, TileModule, UnaryOp, verify as verify_ir,
+    verify_sched_module, verify_tile_module,
 };
-use strata_opt::{lower_to_tile_ir, optimize_module};
+use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_types::ReduceKind;
 
 pub use target::{PtxError, PtxTarget, PtxVerifyError};
 pub use verify::verify_ptx;
+
+/// Emit verified persistent NVIDIA PTX 8.0+ megakernel(s) from a `SchedModule`.
+pub fn emit_sched_module_ptx(
+    sched_mod: &SchedModule,
+    target: PtxTarget,
+) -> Result<String, PtxError> {
+    verify_sched_module(sched_mod, Some(target.max_sram_per_sm_bytes())).map_err(|errs| {
+        PtxError::InputIrInvalid(
+            errs.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    })?;
+
+    let mut out = emit_header(target);
+    for kernel in &sched_mod.kernels {
+        emit_megakernel::emit_persistent_megakernel_entry(kernel, target, &mut out);
+        out.push('\n');
+    }
+    verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
+    Ok(out)
+}
 
 /// Emit verified NVIDIA PTX 8.0+ from a `TileModule` (one `.entry` per `TileKernel`).
 pub fn emit_tile_module_ptx(tile_mod: &TileModule, target: PtxTarget) -> Result<String, PtxError> {
@@ -66,6 +91,15 @@ pub fn emit_module_ptx(
     if let Ok(tile_mod) = lower_to_tile_ir(&opt_mod, target.roofline_target(), concrete_dims) {
         for kernel in &tile_mod.kernels {
             emit_gemm::emit_tiled_gemm_entry(kernel, target, &mut out);
+            out.push('\n');
+            emitted_any = true;
+        }
+    }
+
+    // 1b. Lower any `@step` / `@megakernel` functions through SchedIR into a persistent megakernel.
+    if let Ok(sched_mod) = lower_to_sched_ir(&opt_mod, target.roofline_target(), concrete_dims) {
+        for sk in &sched_mod.kernels {
+            emit_megakernel::emit_persistent_megakernel_entry(sk, target, &mut out);
             out.push('\n');
             emitted_any = true;
         }
