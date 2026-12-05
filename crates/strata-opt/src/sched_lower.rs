@@ -122,15 +122,27 @@ fn lower_single_step_fn(
     let tile_sram_bytes: u64 = (u64::from(tile_m) * 32 * 4 + 32 * u64::from(tile_n) * 4) * 2;
     let mut work_queue = Vec::new();
     let mut task_id = 0_u32;
+    let mut collectives: Vec<(strata_types::CollectiveOp, usize, u32, u64)> = Vec::new();
 
     if let Some(entry) = func.blocks.get(BlockId(0)) {
         for &iid in &entry.insts {
             let Some(inst) = func.insts.get(iid) else {
                 continue;
             };
+            if let Op::Collective {
+                kind,
+                axis,
+                world_size,
+                ..
+            } = &inst.op
+            {
+                let bytes = u64::from(tile_m) * u64::from(tile_n) * 4;
+                collectives.push((*kind, *axis, *world_size, bytes));
+            }
             let label = match &inst.op {
                 Op::MatMul { .. } => Some("matmul_tile"),
                 Op::GroupedMatMul { .. } => Some("jagged_moe_tile"),
+                Op::Collective { kind, .. } => Some(kind.mnemonic()),
                 Op::Reduce { .. } => Some("warp_reduce_tile"),
                 Op::ForLoop { .. } => Some("fused_loop_stage"),
                 Op::Call { .. } => Some("fused_subkernel"),
@@ -191,7 +203,7 @@ fn lower_single_step_fn(
     let est_bwd_flops = est_fwd_flops.saturating_mul(2);
     let est_opt_flops = u64::from(tile_m) * u64::from(tile_n) * 8;
 
-    let ops = vec![
+    let mut ops = vec![
         SchedOp::ZeroHostSyncMarker,
         SchedOp::ClaimWorkTile {
             queue_id: 0,
@@ -203,6 +215,23 @@ fn lower_single_step_fn(
             sram_bytes: peak_sram,
             flops: est_fwd_flops,
         },
+    ];
+    let mut next_barrier = 1_u32;
+    for &(ckind, axis, world_size, comm_bytes) in &collectives {
+        ops.push(SchedOp::CollectiveAsync {
+            kind: ckind,
+            axis,
+            world_size,
+            comm_bytes,
+            stream_id: 1,
+        });
+        ops.push(SchedOp::GridBarrier {
+            barrier_id: next_barrier,
+            sync: SyncKind::CommStreamWait,
+        });
+        next_barrier += 1;
+    }
+    ops.extend([
         SchedOp::ExecuteStage {
             stage: StageKind::Loss,
             op_count: 1,
@@ -210,7 +239,7 @@ fn lower_single_step_fn(
             flops: u64::from(tile_m) * 4,
         },
         SchedOp::GridBarrier {
-            barrier_id: 1,
+            barrier_id: next_barrier,
             sync: SyncKind::GridAtomicBarrier,
         },
         SchedOp::ClaimWorkTile {
@@ -224,7 +253,7 @@ fn lower_single_step_fn(
             flops: est_bwd_flops,
         },
         SchedOp::GridBarrier {
-            barrier_id: 2,
+            barrier_id: next_barrier + 1,
             sync: SyncKind::GridAtomicBarrier,
         },
         SchedOp::ClaimWorkTile {
@@ -238,10 +267,10 @@ fn lower_single_step_fn(
             flops: est_opt_flops,
         },
         SchedOp::GridBarrier {
-            barrier_id: 3,
+            barrier_id: next_barrier + 2,
             sync: SyncKind::GridAtomicBarrier,
         },
-    ];
+    ]);
 
     Ok(SchedKernel {
         name: func.name.clone(),

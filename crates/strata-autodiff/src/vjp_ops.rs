@@ -91,6 +91,7 @@ pub(crate) fn collect_backward_dependencies(
             | Op::GroupedMatMulGradW { .. }
             | Op::RouteTopKGrad { .. }
             | Op::JaggedFill { .. }
+            | Op::Collective { .. }
             | Op::MakeTuple { .. }
             | Op::TupleGet { .. }
             | Op::ForLoop { .. }
@@ -677,6 +678,37 @@ impl<'a> VjpContext<'a> {
                         self.accumulate_grad(logits, dlogits, span)?;
                     }
                 }
+                Ok(())
+            }
+            Op::Collective {
+                kind,
+                input,
+                axis,
+                world_size,
+            } => {
+                let adj_kind = match kind {
+                    strata_types::CollectiveOp::AllReduce => strata_types::CollectiveOp::AllReduce,
+                    strata_types::CollectiveOp::AllGather => {
+                        strata_types::CollectiveOp::ReduceScatter
+                    }
+                    strata_types::CollectiveOp::ReduceScatter => {
+                        strata_types::CollectiveOp::AllGather
+                    }
+                    strata_types::CollectiveOp::AllToAll => strata_types::CollectiveOp::AllToAll,
+                };
+                let in_ty = self.flat_tensor_ty(*input)?;
+                let in_tid = self.mb.intern_type(in_ty)?;
+                let dx = self.fb.emit(
+                    Op::Collective {
+                        kind: adj_kind,
+                        input: dy,
+                        axis: *axis,
+                        world_size: *world_size,
+                    },
+                    in_tid,
+                    span,
+                )?;
+                self.accumulate_grad(*input, dx, span)?;
                 Ok(())
             }
             Op::GroupedMatMulGradW { .. }

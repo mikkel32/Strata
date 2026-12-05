@@ -22,6 +22,7 @@ pub use sched::{
     SchedKernel, SchedModule, SchedOp, SchedVerifyError, StageKind, SyncKind, WorkQueueTile,
     print_sched_module, verify_sched_module,
 };
+pub use strata_types::CollectiveOp;
 pub use tile::{
     EpilogueOp, JaggedDispatchPlan, JaggedWorkTile, RegTile, SramRingBuffer, TileBufId, TileKernel,
     TileModule, TileOp, TileParam, TileRegId, TileSchedule, print_tile_module,

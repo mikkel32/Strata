@@ -296,7 +296,8 @@ fn op_operands(op: &Op) -> Vec<ValueId> {
         | Op::PackT158 { input }
         | Op::PackT158Layout { input, .. }
         | Op::UnpackSubByte { input, .. }
-        | Op::PackSubByte { input, .. } => vec![*input],
+        | Op::PackSubByte { input, .. }
+        | Op::Collective { input, .. } => vec![*input],
         Op::Gather { src, indices, .. } => vec![*src, *indices],
         Op::ScatterAdd {
             dst, indices, src, ..
@@ -461,6 +462,7 @@ fn fusible_elem_shape(module: &Module, func: &Function, iid: InstId) -> Option<S
         | Op::JaggedScatterAdd { .. }
         | Op::RouteTopKGrad { .. }
         | Op::JaggedFill { .. }
+        | Op::Collective { .. }
         | Op::MakeTuple { .. }
         | Op::TupleGet { .. }
         | Op::ForLoop { .. }

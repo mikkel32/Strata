@@ -920,6 +920,17 @@ pub(crate) fn clone_inst_with_map(
             like: get(*like)?,
             scalar: *scalar,
         },
+        Op::Collective {
+            kind,
+            input,
+            axis,
+            world_size,
+        } => Op::Collective {
+            kind: *kind,
+            input: get(*input)?,
+            axis: *axis,
+            world_size: *world_size,
+        },
         Op::MakeTuple { elements } => {
             let mut out = Vec::with_capacity(elements.len());
             for &e in elements {

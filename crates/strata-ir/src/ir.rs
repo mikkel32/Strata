@@ -2,8 +2,8 @@ use std::fmt;
 
 use strata_syntax::Span;
 use strata_types::{
-    Bf16, DType, DimExpr, DimParam, MemoryTier, PackedFp4, PackedT158, PackedU2, ReduceKind, Shape,
-    SliceStart, TensorType, TernaryLayout, ValueType,
+    Bf16, CollectiveOp, DType, DimExpr, DimParam, MemoryTier, PackedFp4, PackedT158, PackedU2,
+    ReduceKind, Shape, SliceStart, TensorType, TernaryLayout, ValueType,
 };
 
 use crate::id::{Arena, BlockId, FuncId, InstId, TypeId, ValueId};
@@ -325,6 +325,12 @@ pub enum Op {
     JaggedFill {
         like: ValueId,
         scalar: f64,
+    },
+    Collective {
+        kind: CollectiveOp,
+        input: ValueId,
+        axis: usize,
+        world_size: u32,
     },
     MakeTuple {
         elements: Vec<ValueId>,

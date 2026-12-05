@@ -1,8 +1,8 @@
-use strata_syntax::ast::{Expr, GenericArg};
+use strata_syntax::ast::{Expr, ExprKind, GenericArg};
 use strata_syntax::{Diagnostic, Span, Spanned};
 
 use crate::check::FnChecker;
-use crate::shape::Shape;
+use crate::shape::{DimExpr, Shape};
 use crate::tier::MemoryTier;
 use crate::ty::{
     ReduceKind, TensorType, TypedBinaryOp, TypedExpr, TypedExprKind, TypedUnaryOp, ValueType,
@@ -183,6 +183,30 @@ impl<'a> FnChecker<'a> {
             "jagged_gather" => self.check_jagged_gather(generic_args, args, call_span),
             "grouped_matmul" => self.check_grouped_matmul(generic_args, args, call_span),
             "jagged_scatter_add" => self.check_jagged_scatter_add(generic_args, args, call_span),
+            "all_reduce" => self.check_collective(
+                crate::ty::CollectiveOp::AllReduce,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "reduce_scatter" => self.check_collective(
+                crate::ty::CollectiveOp::ReduceScatter,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "all_gather" => self.check_collective(
+                crate::ty::CollectiveOp::AllGather,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "all_to_all" => self.check_collective(
+                crate::ty::CollectiveOp::AllToAll,
+                generic_args,
+                args,
+                call_span,
+            ),
             _ => self.check_user_call(callee, generic_args, args, call_span),
         }
     }
@@ -790,5 +814,150 @@ impl<'a> FnChecker<'a> {
         self.check_arity(op_name, 1, args, call_span)?;
         let input = self.check_expr(&args[0])?;
         self.check_unary_value(op_name, op, input, call_span)
+    }
+
+    fn check_collective(
+        &mut self,
+        kind: crate::ty::CollectiveOp,
+        generic_args: &[GenericArg],
+        args: &[Expr],
+        call_span: Span,
+    ) -> Option<TypedExpr> {
+        let name = kind.mnemonic();
+        self.reject_generic_args(name, generic_args);
+        let expected_arity = match kind {
+            crate::ty::CollectiveOp::AllReduce => 2,
+            crate::ty::CollectiveOp::ReduceScatter
+            | crate::ty::CollectiveOp::AllGather
+            | crate::ty::CollectiveOp::AllToAll => 3,
+        };
+        self.check_arity(name, expected_arity, args, call_span)?;
+
+        let (input, ity) = self.require_tensor_expr(&args[0], name)?;
+        let mut ok = true;
+        if ity.tier != MemoryTier::Hbm {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0203",
+                    format!(
+                        "`{name}` requires an `HBM` tensor (NCCL operates on global HBM memory), found `{}`",
+                        ity.tier
+                    ),
+                    input.span,
+                )
+                .with_label(input.span, format!("tensor is in `{}`", ity.tier))
+                .with_help("stage to HBM via `store_hbm(store_sram(x))` before invoking a collective"),
+            );
+            ok = false;
+        }
+        ok &= self.require_compute_dtype(name, &ity, input.span);
+
+        let (axis, ws_arg) = match kind {
+            crate::ty::CollectiveOp::AllReduce => (0_usize, &args[1]),
+            crate::ty::CollectiveOp::ReduceScatter
+            | crate::ty::CollectiveOp::AllGather
+            | crate::ty::CollectiveOp::AllToAll => {
+                let ax = self.expect_const_axis(&args[1], ity.shape.rank(), name)?;
+                (ax, &args[2])
+            }
+        };
+
+        let ExprKind::Int(raw_ws) = ws_arg.kind else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0207",
+                    format!(
+                        "`{name}` `world_size` argument must be a compile-time positive integer"
+                    ),
+                    ws_arg.span,
+                )
+                .with_label(ws_arg.span, "expected positive integer literal (e.g. `4`)")
+                .with_help(format!("pass a positive integer world_size to `{name}`")),
+            );
+            return None;
+        };
+        let Ok(world_size) = u32::try_from(raw_ws) else {
+            self.diagnostics.push(Diagnostic::error(
+                "E0207",
+                format!("`{name}` `world_size` must fit in u32 >= 1"),
+                ws_arg.span,
+            ));
+            return None;
+        };
+        if world_size == 0 {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0207",
+                    format!("`{name}` requires `world_size >= 1`"),
+                    ws_arg.span,
+                )
+                .with_label(ws_arg.span, "must be >= 1"),
+            );
+            return None;
+        }
+
+        let mut out_dims = ity.shape.dims().to_vec();
+        let w_expr = DimExpr::constant(u64::from(world_size));
+        match kind {
+            crate::ty::CollectiveOp::AllReduce => {}
+            crate::ty::CollectiveOp::ReduceScatter => {
+                if let Some(dim) = out_dims.get_mut(axis) {
+                    if let Some(divided) = DimExpr::checked_div(dim.clone(), w_expr) {
+                        *dim = divided;
+                    } else {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0201",
+                                format!(
+                                    "`reduce_scatter` axis {axis} dimension `{}` is not evenly divisible by world_size {world_size}",
+                                    dim.format_with(&self.sig.dim_params)
+                                ),
+                                call_span,
+                            )
+                            .with_help("ensure the scattered axis length is a multiple of `world_size`"),
+                        );
+                        ok = false;
+                    }
+                }
+            }
+            crate::ty::CollectiveOp::AllGather => {
+                if let Some(dim) = out_dims.get_mut(axis) {
+                    *dim = DimExpr::product(dim.clone(), w_expr);
+                }
+            }
+            crate::ty::CollectiveOp::AllToAll => {
+                if let Some(dim) = out_dims.get(axis)
+                    && DimExpr::checked_div(dim.clone(), w_expr).is_none()
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0201",
+                            format!(
+                                "`all_to_all` axis {axis} dimension `{}` is not evenly divisible by world_size {world_size}",
+                                dim.format_with(&self.sig.dim_params)
+                            ),
+                            call_span,
+                        )
+                        .with_help("ensure the all_to_all axis length is a multiple of `world_size`"),
+                    );
+                    ok = false;
+                }
+            }
+        }
+
+        if !ok {
+            return None;
+        }
+        let out_ty = TensorType::new(ity.dtype, Shape::new(out_dims), MemoryTier::Hbm);
+        Some(TypedExpr {
+            kind: TypedExprKind::Collective {
+                kind,
+                input: Box::new(input),
+                axis,
+                world_size,
+            },
+            ty: ValueType::Tensor(out_ty),
+            span: call_span,
+        })
     }
 }

@@ -516,6 +516,19 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `strata_rt_l2_sum_sq_f32` (warp-shuffle + CTA reduction + `atom.global.add.f32`) and `strata_rt_scale_inplace_f32` compute and clip global gradient L2 norm entirely in VRAM (zero host grad copies; `0.00e0` rel error vs CPU `f64`).
   - `save_full_checkpoint` / `load_full_checkpoint` persist model weights, AdamW `optim.<name>.m` / `optim.<name>.v` states, step counter, and `shard_cursor` inside a single `.safetensors` file (100% compatible with `strata sample` and `strata chat`), enabling bit-exact `--resume` continuation with cosine LR warmup and `strata chat` streaming BPE KV-cache generation.
 
+---
+
+## 28. Strata 5.0 Extensions — Milestone 25 (Multi-GPU Distributed Collectives & Dynamic NCCL Runtime)
+
+- **Type-Enforced HBM Collectives (`strata-types`, `strata-ir`, `strata-autodiff`):**
+  - First-class builtins `all_reduce(x, W)`, `reduce_scatter(x, axis, W)`, `all_gather(x, axis, W)`, and `all_to_all(x, axis, W)` strictly enforce `MemoryTier::Hbm` (`[E0203]`), compile-time positive `world_size`, axis divisibility (`[E0201]`), and exact symbolic `DimExpr` shape cancellation (`D / W * W == D`).
+  - Exact reverse-mode symbolic VJPs (`all_reduce <-> all_reduce`, `all_gather <-> reduce_scatter`, `all_to_all <-> all_to_all`) verified via central finite differences (`1.54e-6` max relative error).
+- **NVLink Roofline & `SchedIR` Compute/Comm Overlap (`strata-roofline`, `strata-opt`, `strata-codegen-ptx`):**
+  - Models bidirectional NVLink bandwidth (`A100: 600 GB/s`, `H100: 900 GB/s`, `B200: 1800 GB/s`), ring/mesh bus traffic (`2*(W-1)/W * N` for `all_reduce`, `(W-1)/W * N` for `reduce_scatter`/`all_gather`/`all_to_all`), and emits `[W0306]` `Bottleneck::CommunicationBound` warnings.
+  - `lower_to_sched_ir` schedules collectives as `SchedOp::CollectiveAsync` on dedicated `comm_stream = 1` paired with `SyncKind::CommStreamWait` (`membar.sys` cross-GPU visibility in `emit_megakernel.rs`).
+- **Dynamic NCCL FFI & Overlapped Multi-Rank GPU Runtime (`crates/strata-runtime/src/nccl.rs`):**
+  - Dynamically binds `libnccl.so.2` / `nccl.dll` (`ncclGetVersion`, `ncclGetUniqueId`, `ncclCommInitRank`, `ncclAllReduce`, `ncclReduceScatter`, `ncclAllGather`, `ncclGroupStart`/`End`, `ncclSend`/`Recv`) with zero compile-time C++ dependency, paired with `OverlappedCommContext` (`CudaStream` + `CudaEvent` + `cuStreamWaitEvent`) and live GPU `MultiRankGpuGroup` verified across 4 ranks on RTX 2070 SUPER (`examples/moe_ep_distributed.str` bwd parity `6.98e-10`, 4-rank AR/RS+AG `0.00e0`, EP `all_to_all` bit-exact).
+
 
 
 

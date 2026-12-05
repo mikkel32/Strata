@@ -52,6 +52,7 @@ pub enum Bottleneck {
     ComputeBound,
     SramCapacityBound,
     RegisterPressureBound,
+    CommunicationBound,
 }
 
 impl fmt::Display for Bottleneck {
@@ -61,6 +62,7 @@ impl fmt::Display for Bottleneck {
             Self::ComputeBound => f.write_str("Compute-Bound"),
             Self::SramCapacityBound => f.write_str("SRAM Capacity-Bound"),
             Self::RegisterPressureBound => f.write_str("Register Pressure-Bound"),
+            Self::CommunicationBound => f.write_str("NVLink Communication-Bound"),
         }
     }
 }
@@ -74,6 +76,8 @@ pub struct RooflineReport {
     pub hbm_bytes_read: u64,
     pub hbm_bytes_written: u64,
     pub hbm_bytes_total: u64,
+    pub comm_bytes_total: u64,
+    pub comm_time_us: f64,
     pub sram_working_set_bytes: u64,
     pub tmem_working_set_bytes: u64,
     pub estimated_regs_per_thread: u32,
@@ -106,6 +110,13 @@ impl fmt::Display for RooflineReport {
             "  HBM Traffic         : {} B (read: {} B, write: {} B)",
             self.hbm_bytes_total, self.hbm_bytes_read, self.hbm_bytes_written
         )?;
+        if self.comm_bytes_total > 0 {
+            writeln!(
+                f,
+                "  NVLink Comm Traffic : {} B (est. {:.2} us)",
+                self.comm_bytes_total, self.comm_time_us
+            )?;
+        }
         writeln!(
             f,
             "  SRAM Working Set    : {} B",
@@ -214,6 +225,29 @@ pub fn analyze_function(
     let ridge = profile.ridge_point(compute_dtype);
     let mem_ceiling_tflops = (ai * profile.hbm_bw_gb_s) / 1_000.0;
     let attainable = peak_tflops.min(mem_ceiling_tflops);
+    let comm_time_us = (acc.comm_bytes as f64) / (profile.nvlink_bw_gb_s * 1_000.0);
+    let compute_time_us = if peak_tflops > 0.0 {
+        (acc.flops as f64) / (peak_tflops * 1_000_000.0)
+    } else {
+        0.0
+    };
+    let is_comm_bound = acc.comm_bytes > 0 && comm_time_us > compute_time_us;
+    if is_comm_bound {
+        warnings.push(
+            Diagnostic::warning(
+                "W0306",
+                format!(
+                    "kernel `@{}` is NVLink communication-bound on {} (comm {:.2} us > compute {:.2} us; {} B over {:.0} GB/s NVLink)",
+                    func.name, target, comm_time_us, compute_time_us, acc.comm_bytes, profile.nvlink_bw_gb_s
+                ),
+                func.span,
+            )
+            .with_label(func.span, "collective interconnect time exceeds local compute time")
+            .with_help(
+                "overlap collectives on a dedicated comm stream (`strata opt --sched`) or fuse/quantize communicated activations",
+            ),
+        );
+    }
 
     // Estimate registers per thread for 128-thread CTA (4 warps) holding peak live REG working set.
     let est_regs_per_thread = (acc.peak_reg_bytes.div_ceil(4) / 128).clamp(16, 512) as u32;
@@ -249,7 +283,9 @@ pub fn analyze_function(
         );
     }
 
-    let bottleneck = if ai < ridge {
+    let bottleneck = if is_comm_bound {
+        Bottleneck::CommunicationBound
+    } else if ai < ridge {
         warnings.push(
             Diagnostic::warning(
                 "W0301",
@@ -284,6 +320,8 @@ pub fn analyze_function(
         hbm_bytes_read: acc.hbm_read,
         hbm_bytes_written: acc.hbm_written,
         hbm_bytes_total: hbm_total,
+        comm_bytes_total: acc.comm_bytes,
+        comm_time_us,
         sram_working_set_bytes: acc.sram_bytes,
         tmem_working_set_bytes: acc.tmem_bytes,
         estimated_regs_per_thread: est_regs_per_thread,
@@ -403,6 +441,7 @@ struct MetricsAcc {
     sram_bytes: u64,
     tmem_bytes: u64,
     uses_tmem: bool,
+    comm_bytes: u64,
     peak_reg_bytes: u64,
     primary_compute_dtype: Option<DType>,
 }
@@ -618,6 +657,35 @@ fn walk_insts(
                         .saturating_mul(d_out)
                         .saturating_mul(trip_mult);
                     acc.flops = acc.flops.saturating_add(flops);
+                }
+            }
+            Op::Collective {
+                kind,
+                input,
+                world_size,
+                ..
+            } => {
+                let w = u64::from((*world_size).max(1));
+                if w > 1 {
+                    let in_bytes = val_tensor_ty(module, func, *input)
+                        .map(|t| tensor_bytes(t, dim_env, func))
+                        .transpose()?
+                        .unwrap_or(0);
+                    let out_bytes = res_ty
+                        .map(|t| tensor_bytes(t, dim_env, func))
+                        .transpose()?
+                        .unwrap_or(in_bytes);
+                    // Ring/mesh collective bus bytes per rank:
+                    // AllReduce = 2 * (W-1)/W * N; ReduceScatter/AllGather/AllToAll = (W-1)/W * max(in, out).
+                    let bus_bytes = match kind {
+                        strata_types::CollectiveOp::AllReduce => (2 * (w - 1) * in_bytes) / w,
+                        strata_types::CollectiveOp::ReduceScatter => ((w - 1) * in_bytes) / w,
+                        strata_types::CollectiveOp::AllGather => ((w - 1) * out_bytes) / w,
+                        strata_types::CollectiveOp::AllToAll => ((w - 1) * in_bytes) / w,
+                    };
+                    acc.comm_bytes = acc
+                        .comm_bytes
+                        .saturating_add(bus_bytes.saturating_mul(trip_mult));
                 }
             }
             Op::ConstTensor { .. }

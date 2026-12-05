@@ -12,6 +12,7 @@ mod executor_ops;
 mod ffi;
 pub mod gpu_ops;
 mod gpu_ops_nd;
+pub mod nccl;
 pub mod pretrain;
 pub mod safetensors;
 pub mod sampler;
@@ -19,7 +20,7 @@ pub mod shard;
 pub mod trainer;
 mod trainer_cpu;
 
-pub use cuda_graph::{CudaGraphExec, CudaStream};
+pub use cuda_graph::{CudaEvent, CudaGraphExec, CudaStream};
 pub use executor_fused::{CompiledFusedModule, GpuExecMode};
 pub use ffi::{CuDevicePtr, CuFunction, CuStream};
 

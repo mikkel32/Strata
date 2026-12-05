@@ -378,6 +378,24 @@ fn lower_expr(
                 expr.span,
             )
         }
+        TypedExprKind::Collective {
+            kind,
+            input,
+            axis,
+            world_size,
+        } => {
+            let inp = lower_expr(mod_builder, fb, env, input)?;
+            fb.emit(
+                Op::Collective {
+                    kind: *kind,
+                    input: inp,
+                    axis: *axis,
+                    world_size: *world_size,
+                },
+                ty_id,
+                expr.span,
+            )
+        }
         TypedExprKind::Call {
             callee_index,
             callee_name: _,

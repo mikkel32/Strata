@@ -1133,6 +1133,34 @@ impl GpuFnCtx<'_, '_, '_> {
                     ..j
                 }))
             }
+            Op::Collective {
+                kind,
+                input,
+                axis,
+                world_size,
+            } => {
+                let iv = self.get(*input)?.clone();
+                let GpuVal::F32 {
+                    shape,
+                    logical_dtype,
+                    buf,
+                    ..
+                } = iv
+                else {
+                    return Err(RuntimeError::InvalidArgument(
+                        "Collective requires float HBM tensor operand".to_owned(),
+                    ));
+                };
+                let (out_shape, out_buf) =
+                    crate::nccl::eval_collective_gpu(k, *kind, &buf, &shape, *axis, *world_size)?;
+                *self.launches += 1;
+                Ok(GpuVal::F32 {
+                    shape: out_shape,
+                    tier: MemoryTier::Hbm,
+                    logical_dtype,
+                    buf: Rc::new(out_buf),
+                })
+            }
             Op::MakeTuple { elements } => {
                 let mut out = Vec::with_capacity(elements.len());
                 for &id in elements {

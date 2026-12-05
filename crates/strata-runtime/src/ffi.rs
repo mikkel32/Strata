@@ -66,6 +66,7 @@ pub type FnCuMemcpyDtoDAsync =
 pub type FnCuStreamCreate = unsafe extern "system" fn(*mut CuStream, c_uint) -> CuResult;
 pub type FnCuStreamDestroy = unsafe extern "system" fn(CuStream) -> CuResult;
 pub type FnCuStreamSynchronize = unsafe extern "system" fn(CuStream) -> CuResult;
+pub type FnCuStreamWaitEvent = unsafe extern "system" fn(CuStream, CuEvent, c_uint) -> CuResult;
 pub type FnCuStreamBeginCapture = unsafe extern "system" fn(CuStream, c_int) -> CuResult;
 pub type FnCuStreamEndCapture = unsafe extern "system" fn(CuStream, *mut CuGraph) -> CuResult;
 pub type FnCuGraphGetNodes =
@@ -135,6 +136,16 @@ mod os_dl {
         if h.is_null() { None } else { Some(h) }
     }
 
+    pub unsafe fn open_named_lib(names: &[&std::ffi::CStr]) -> Option<*mut c_void> {
+        for name in names {
+            let h = unsafe { LoadLibraryA(name.as_ptr()) };
+            if !h.is_null() {
+                return Some(h);
+            }
+        }
+        None
+    }
+
     pub unsafe fn get_sym(lib: *mut c_void, name: &std::ffi::CStr) -> Option<*mut c_void> {
         let p = unsafe { GetProcAddress(lib, name.as_ptr()) };
         if p.is_null() { None } else { Some(p) }
@@ -159,6 +170,16 @@ mod os_dl {
 
     pub unsafe fn open_cuda_lib() -> Option<*mut c_void> {
         for cand in [c"libcuda.so.1", c"libcuda.so"] {
+            let h = unsafe { dlopen(cand.as_ptr(), RTLD_NOW) };
+            if !h.is_null() {
+                return Some(h);
+            }
+        }
+        None
+    }
+
+    pub unsafe fn open_named_lib(names: &[&std::ffi::CStr]) -> Option<*mut c_void> {
+        for cand in names {
             let h = unsafe { dlopen(cand.as_ptr(), RTLD_NOW) };
             if !h.is_null() {
                 return Some(h);
@@ -204,6 +225,7 @@ pub struct CudaApi {
     pub cu_stream_create: FnCuStreamCreate,
     pub cu_stream_destroy: FnCuStreamDestroy,
     pub cu_stream_synchronize: FnCuStreamSynchronize,
+    pub cu_stream_wait_event: FnCuStreamWaitEvent,
     pub cu_stream_begin_capture: FnCuStreamBeginCapture,
     pub cu_stream_end_capture: FnCuStreamEndCapture,
     pub cu_graph_get_nodes: FnCuGraphGetNodes,
@@ -304,6 +326,7 @@ impl CudaApi {
                         Some(c"cuStreamDestroy"),
                     )?,
                     cu_stream_synchronize: load_fn(lib, c"cuStreamSynchronize", None)?,
+                    cu_stream_wait_event: load_fn(lib, c"cuStreamWaitEvent", None)?,
                     cu_stream_begin_capture: load_fn(
                         lib,
                         c"cuStreamBeginCapture_v2",
@@ -353,4 +376,16 @@ impl Drop for CudaApi {
 
 pub fn to_c_string(s: &str) -> Result<CString, String> {
     CString::new(s).map_err(|_| "string contains interior NUL byte".to_owned())
+}
+
+pub(crate) unsafe fn dl_open_named(names: &[&CStr]) -> Option<*mut c_void> {
+    unsafe { os_dl::open_named_lib(names) }
+}
+
+pub(crate) unsafe fn dl_get_sym(lib: *mut c_void, name: &CStr) -> Option<*mut c_void> {
+    unsafe { os_dl::get_sym(lib, name) }
+}
+
+pub(crate) unsafe fn dl_close(lib: *mut c_void) {
+    unsafe { os_dl::close_lib(lib) }
 }

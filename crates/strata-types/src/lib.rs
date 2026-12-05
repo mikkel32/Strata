@@ -11,9 +11,9 @@ pub use shape::{DimExpr, DimParam, DimVarId, Shape};
 pub use subbyte::{FP4_BLOCK_SIZE, PackedFp4, PackedT158, PackedU2, TernaryLayout, TernaryStorage};
 pub use tier::MemoryTier;
 pub use ty::{
-    FnParam, FnSignature, JaggedType, ReduceKind, SliceStart, TensorType, TypedBinaryOp,
-    TypedConstData, TypedExpr, TypedExprKind, TypedFunction, TypedPattern, TypedProgram, TypedStmt,
-    TypedUnaryOp, ValueType,
+    CollectiveOp, FnParam, FnSignature, JaggedType, ReduceKind, SliceStart, TensorType,
+    TypedBinaryOp, TypedConstData, TypedExpr, TypedExprKind, TypedFunction, TypedPattern,
+    TypedProgram, TypedStmt, TypedUnaryOp, ValueType,
 };
 
 #[cfg(test)]

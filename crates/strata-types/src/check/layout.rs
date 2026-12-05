@@ -8,7 +8,12 @@ use crate::tier::MemoryTier;
 use crate::ty::{ReduceKind, SliceStart, TensorType, TypedExpr, TypedExprKind, ValueType};
 
 impl<'a> FnChecker<'a> {
-    fn expect_const_axis(&mut self, expr: &Expr, rank: usize, op_name: &str) -> Option<usize> {
+    pub(crate) fn expect_const_axis(
+        &mut self,
+        expr: &Expr,
+        rank: usize,
+        op_name: &str,
+    ) -> Option<usize> {
         let ExprKind::Int(raw) = expr.kind else {
             self.diagnostics.push(
                 Diagnostic::error(

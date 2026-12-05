@@ -524,6 +524,21 @@ fn eval_list_f64(
                     ..l
                 })
             }
+            Op::Collective {
+                kind,
+                input,
+                axis,
+                world_size,
+            } => {
+                let t = get_t(*input, env)?;
+                let vals = t.as_floats()?;
+                let (out_shape, out_vals) =
+                    eval_collective_f64(*kind, &t.shape, vals, *axis, *world_size)?;
+                F64Val::Tensor(F64Tensor {
+                    shape: out_shape,
+                    data: F64Data::Float(out_vals),
+                })
+            }
             Op::MatMul { lhs, rhs } => {
                 let a = get_t(*lhs, env)?;
                 let b = get_t(*rhs, env)?;
@@ -1000,4 +1015,94 @@ fn unflat(mut idx: usize, shape: &[usize], st: &[usize]) -> Vec<usize> {
 
 fn flat(coords: &[usize], st: &[usize]) -> usize {
     coords.iter().zip(st).map(|(&c, &s)| c * s).sum()
+}
+
+fn eval_collective_f64(
+    kind: strata_types::CollectiveOp,
+    shape: &[usize],
+    vals: &[f64],
+    axis: usize,
+    world_size: u32,
+) -> Result<(Vec<usize>, Vec<f64>), CpuExecError> {
+    let w = (world_size as usize).max(1);
+    let mut out_shape = shape.to_vec();
+    let out = match kind {
+        strata_types::CollectiveOp::AllReduce => {
+            let wf = w as f64;
+            vals.iter().map(|&v| v * wf).collect()
+        }
+        strata_types::CollectiveOp::AllGather => {
+            if axis >= out_shape.len() {
+                return Err(CpuExecError::Internal(
+                    "all_gather axis out of range".to_owned(),
+                ));
+            }
+            let outer: usize = out_shape[..axis].iter().product();
+            let dim = out_shape[axis];
+            let inner: usize = out_shape[axis + 1..].iter().product();
+            out_shape[axis] = dim * w;
+            let mut out = vec![0.0_f64; outer * (dim * w) * inner];
+            for o in 0..outer {
+                for r in 0..w {
+                    for d in 0..dim {
+                        for k in 0..inner {
+                            out[((o * w + r) * dim + d) * inner + k] =
+                                vals[(o * dim + d) * inner + k];
+                        }
+                    }
+                }
+            }
+            out
+        }
+        strata_types::CollectiveOp::ReduceScatter => {
+            if axis >= out_shape.len() || !out_shape[axis].is_multiple_of(w) {
+                return Err(CpuExecError::Internal(
+                    "reduce_scatter axis invalid or not divisible by world_size".to_owned(),
+                ));
+            }
+            let outer: usize = out_shape[..axis].iter().product();
+            let dim = out_shape[axis];
+            let chunk = dim / w;
+            let inner: usize = out_shape[axis + 1..].iter().product();
+            out_shape[axis] = chunk;
+            let mut out = vec![0.0_f64; outer * chunk * inner];
+            for o in 0..outer {
+                for d in 0..chunk {
+                    for k in 0..inner {
+                        let mut acc = 0.0_f64;
+                        for r in 0..w {
+                            acc += vals[((o * w + r) * chunk + d) * inner + k];
+                        }
+                        out[(o * chunk + d) * inner + k] = acc;
+                    }
+                }
+            }
+            out
+        }
+        strata_types::CollectiveOp::AllToAll => {
+            if axis >= out_shape.len() || !out_shape[axis].is_multiple_of(w) {
+                return Err(CpuExecError::Internal(
+                    "all_to_all axis invalid or not divisible by world_size".to_owned(),
+                ));
+            }
+            let outer: usize = out_shape[..axis].iter().product();
+            let dim = out_shape[axis];
+            let chunk = dim / w;
+            let inner: usize = out_shape[axis + 1..].iter().product();
+            let mut out = vec![0.0_f64; vals.len()];
+            for o in 0..outer {
+                for r in 0..w {
+                    let dst_r = w - 1 - r;
+                    for d in 0..chunk {
+                        for k in 0..inner {
+                            out[((o * w + dst_r) * chunk + d) * inner + k] =
+                                vals[((o * w + r) * chunk + d) * inner + k];
+                        }
+                    }
+                }
+            }
+            out
+        }
+    };
+    Ok((out_shape, out))
 }

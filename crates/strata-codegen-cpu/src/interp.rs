@@ -389,6 +389,17 @@ impl<'a> ExecFrame<'a> {
                 Op::JaggedFill { like, scalar } => {
                     RuntimeValue::Jagged(eval_jagged_fill(self.lookup_jagged(*like)?, *scalar)?)
                 }
+                Op::Collective {
+                    kind,
+                    input,
+                    axis,
+                    world_size,
+                } => RuntimeValue::Tensor(eval_collective_cpu(
+                    *kind,
+                    self.lookup_tensor(*input)?,
+                    *axis,
+                    *world_size,
+                )?),
                 Op::MakeTuple { elements } => {
                     let mut out = Vec::with_capacity(elements.len());
                     for &eid in elements {
@@ -541,5 +552,111 @@ fn resolve_concrete_shape(
             substituted.format_with(&func.dim_params),
             func.name
         ))
+    })
+}
+
+fn eval_collective_cpu(
+    kind: strata_types::CollectiveOp,
+    input: &TensorValue,
+    axis: usize,
+    world_size: u32,
+) -> Result<TensorValue, CpuExecError> {
+    let w = (world_size as usize).max(1);
+    let vals_f32 = input
+        .data
+        .to_f32_vec()
+        .map_err(|e| CpuExecError::Internal(format!("collective unpack error: {e}")))?;
+    let mut out_shape = input.shape.clone();
+    let out_f32 = match kind {
+        strata_types::CollectiveOp::AllReduce => {
+            let wf = w as f32;
+            vals_f32.iter().map(|&v| v * wf).collect::<Vec<f32>>()
+        }
+        strata_types::CollectiveOp::AllGather => {
+            if axis >= out_shape.len() {
+                return Err(CpuExecError::Internal(
+                    "all_gather axis out of range".to_owned(),
+                ));
+            }
+            let outer: usize = out_shape[..axis].iter().product();
+            let dim = out_shape[axis];
+            let inner: usize = out_shape[axis + 1..].iter().product();
+            out_shape[axis] = dim * w;
+            let mut out = vec![0.0_f32; outer * (dim * w) * inner];
+            for o in 0..outer {
+                for r in 0..w {
+                    for d in 0..dim {
+                        for k in 0..inner {
+                            out[((o * w + r) * dim + d) * inner + k] =
+                                vals_f32[(o * dim + d) * inner + k];
+                        }
+                    }
+                }
+            }
+            out
+        }
+        strata_types::CollectiveOp::ReduceScatter => {
+            if axis >= out_shape.len() || !out_shape[axis].is_multiple_of(w) {
+                return Err(CpuExecError::Internal(
+                    "reduce_scatter axis invalid or not divisible by world_size".to_owned(),
+                ));
+            }
+            let outer: usize = out_shape[..axis].iter().product();
+            let dim = out_shape[axis];
+            let chunk = dim / w;
+            let inner: usize = out_shape[axis + 1..].iter().product();
+            out_shape[axis] = chunk;
+            let mut out = vec![0.0_f32; outer * chunk * inner];
+            for o in 0..outer {
+                for d in 0..chunk {
+                    for k in 0..inner {
+                        let mut acc = 0.0_f32;
+                        for r in 0..w {
+                            acc += vals_f32[((o * w + r) * chunk + d) * inner + k];
+                        }
+                        out[(o * chunk + d) * inner + k] = acc;
+                    }
+                }
+            }
+            out
+        }
+        strata_types::CollectiveOp::AllToAll => {
+            if axis >= out_shape.len() || !out_shape[axis].is_multiple_of(w) {
+                return Err(CpuExecError::Internal(
+                    "all_to_all axis invalid or not divisible by world_size".to_owned(),
+                ));
+            }
+            let outer: usize = out_shape[..axis].iter().product();
+            let dim = out_shape[axis];
+            let chunk = dim / w;
+            let inner: usize = out_shape[axis + 1..].iter().product();
+            let mut out = vec![0.0_f32; vals_f32.len()];
+            for o in 0..outer {
+                for r in 0..w {
+                    let dst_r = w - 1 - r;
+                    for d in 0..chunk {
+                        for k in 0..inner {
+                            out[((o * w + dst_r) * chunk + d) * inner + k] =
+                                vals_f32[((o * w + r) * chunk + d) * inner + k];
+                        }
+                    }
+                }
+            }
+            out
+        }
+    };
+    let data = match input.dtype() {
+        strata_types::DType::Bf16 => TensorData::Bf16(
+            out_f32
+                .into_iter()
+                .map(strata_types::Bf16::from_f32)
+                .collect(),
+        ),
+        _ => TensorData::F32(out_f32),
+    };
+    Ok(TensorValue {
+        shape: out_shape,
+        tier: strata_types::MemoryTier::Hbm,
+        data,
     })
 }

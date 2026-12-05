@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 40
+TOTAL_STEPS = 41
 
 
 def check_no_stubs() -> bool:
@@ -48,7 +48,7 @@ def check_no_stubs() -> bool:
 
 def check_zero_div_t158_ptx(strata_bin: str) -> bool:
     """Enforce M9 invariant: emitted t1.58 PTX contains ZERO div/rem instructions."""
-    label = f"[36/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
+    label = f"[37/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
     print(f"\n==> {label}", flush=True)
     for target in ("sm_75", "sm_80", "sm_90"):
         proc = subprocess.run(
@@ -82,7 +82,7 @@ def check_zero_div_t158_ptx(strata_bin: str) -> bool:
 
 def check_python_baselines() -> bool:
     """Syntax-validate all Python benchmark & GPU runner scripts without creating __pycache__."""
-    label = f"[37/{TOTAL_STEPS}] Python benchmark, strata_torch & runner scripts AST syntax check"
+    label = f"[38/{TOTAL_STEPS}] Python benchmark, strata_torch & runner scripts AST syntax check"
     print(f"\n==> {label}", flush=True)
     scripts = [
         "bench/baselines/dense_bf16_gemm.py",
@@ -242,6 +242,7 @@ def main() -> int:
                 "examples/train_shakespeare_gpu.str",
                 "examples/custom_ssm_gpu.str",
                 "examples/stress_100m_moe.str",
+                "examples/moe_ep_distributed.str",
             ],
         ),
         (
@@ -394,6 +395,19 @@ def main() -> int:
                 "--test-threads=1",
             ],
         ),
+        (
+            f"[36/{TOTAL_STEPS}] M25 Multi-GPU Distributed Collectives (NCCL FFI, VJP, NVLink Roofline, SchedIR Overlap)",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m25_distributed_nccl",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
     ]
 
     for label, cmd in steps:
@@ -421,7 +435,7 @@ def main() -> int:
 
 def check_vscode_extension_and_docs() -> bool:
     """Validate M12 VS Code extension JSON manifests, TextMate grammar, TS client, and release docs."""
-    label = f"[38/{TOTAL_STEPS}] M12/M21 VS Code extension manifests/grammar & release docs audit"
+    label = f"[39/{TOTAL_STEPS}] M12/M21 VS Code extension manifests/grammar & release docs audit"
     print(f"\n==> {label}", flush=True)
     json_files = [
         "editors/vscode-strata/package.json",
@@ -467,7 +481,7 @@ def check_vscode_extension_and_docs() -> bool:
 
 def check_v2_release_binaries() -> bool:
     """Verify strata CLI and strata-lsp release artifacts and zero-unsafe compiler crate policy."""
-    label = f"[39/{TOTAL_STEPS}] M12/M19 strata-lsp, strata-py cdylib & compiler crate #![forbid(unsafe_code)] audit"
+    label = f"[40/{TOTAL_STEPS}] M12/M19 strata-lsp, strata-py cdylib & compiler crate #![forbid(unsafe_code)] audit"
     print(f"\n==> {label}", flush=True)
     lsp_bin = ROOT / "target" / "debug" / ("strata-lsp.exe" if sys.platform == "win32" else "strata-lsp")
     if not lsp_bin.is_file():
@@ -498,7 +512,7 @@ def check_v2_release_binaries() -> bool:
 
 def check_ptxas_if_installed(strata_bin: str) -> bool:
     print(
-        f"\n==> [40/{TOTAL_STEPS}] Real NVIDIA ptxas ELF64 CUBIN check (sm_75/sm_80/sm_90/sm_90a/sm_100a)",
+        f"\n==> [41/{TOTAL_STEPS}] Real NVIDIA ptxas ELF64 CUBIN check (sm_75/sm_80/sm_90/sm_90a/sm_100a)",
         flush=True,
     )
     ptxas = shutil.which("ptxas")

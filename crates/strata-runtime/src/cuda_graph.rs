@@ -56,6 +56,64 @@ impl CudaStream {
             (self.session.api.cu_stream_synchronize)(self.stream)
         })
     }
+
+    /// Make all future work on this stream wait on `event` purely on GPU hardware (zero host sync!).
+    pub fn wait_event(&self, event: &CudaEvent) -> Result<(), RuntimeError> {
+        check_cu("cuStreamWaitEvent", unsafe {
+            (self.session.api.cu_stream_wait_event)(self.stream, event.event, 0)
+        })
+    }
+}
+
+/// RAII CUDA hardware event (`CUevent`) for zero-host-sync compute/communication stream overlap.
+pub struct CudaEvent {
+    session: Rc<SessionInner>,
+    pub(crate) event: CuEvent,
+}
+
+impl fmt::Debug for CudaEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CudaEvent")
+            .field("event", &(self.event as usize))
+            .finish()
+    }
+}
+
+impl CudaEvent {
+    /// Allocate a lightweight hardware CUDA event (`CU_EVENT_DISABLE_TIMING = 0x2`).
+    pub fn new(session: &CudaSession) -> Result<Self, RuntimeError> {
+        let mut event: CuEvent = ptr::null_mut();
+        check_cu("cuEventCreate", unsafe {
+            (session.inner.api.cu_event_create)(&mut event, 0x2)
+        })?;
+        Ok(Self {
+            session: Rc::clone(&session.inner),
+            event,
+        })
+    }
+
+    /// Record this event onto `stream` (completes when all prior work on `stream` finishes).
+    pub fn record(&self, stream: &CudaStream) -> Result<(), RuntimeError> {
+        check_cu("cuEventRecord", unsafe {
+            (self.session.api.cu_event_record)(self.event, stream.stream)
+        })
+    }
+
+    /// Block host until this event completes.
+    pub fn synchronize(&self) -> Result<(), RuntimeError> {
+        check_cu("cuEventSynchronize", unsafe {
+            (self.session.api.cu_event_synchronize)(self.event)
+        })
+    }
+}
+
+impl Drop for CudaEvent {
+    fn drop(&mut self) {
+        if !self.event.is_null() {
+            let _ = unsafe { (self.session.api.cu_event_destroy)(self.event) };
+            self.event = ptr::null_mut();
+        }
+    }
 }
 
 impl Drop for CudaStream {

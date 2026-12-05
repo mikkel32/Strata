@@ -1,0 +1,40 @@
+// Milestone 25 — Distributed Expert-Parallel MoE & Tensor-Parallel Collectives in Strata.
+// Demonstrates type-enforced HBM collectives (`all_reduce`, `reduce_scatter`, `all_gather`,
+// `all_to_all`), exact symbolic autodiff VJPs, NVLink roofline modeling, and overlapped
+// SchedIR async communication streams.
+fn tp_allgather_linear<B, D_SHARD>(
+    x_shard: Tensor<f32, [B, D_SHARD], HBM>,
+    w_hbm: Tensor<f32, [D_SHARD * 4, D_SHARD * 4], HBM>,
+) -> Tensor<f32, [B, D_SHARD], HBM> {
+    let x_full = all_gather(x_shard, 1, 4);
+    let xr = load_reg(load_sram(x_full));
+    let wr = load_reg(load_sram(w_hbm));
+    let y_hbm = store_hbm(store_sram(silu(matmul(xr, wr))));
+    return reduce_scatter(y_hbm, 1, 4);
+}
+
+@step(vram_cap: 67108864)
+fn ep_moe_distributed_loss(
+    x_hbm: Tensor<f32, [8, 16], HBM>,
+    w_exp_hbm: Tensor<f32, [16, 16], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    // 1. Expert-Parallel dispatch: All-to-All token exchange across 4 EP ranks along token axis
+    let dispatched = all_to_all(x_hbm, 0, 4);
+    // 2. Local expert FFN in REG
+    let xr = load_reg(load_sram(dispatched));
+    let wr = load_reg(load_sram(w_exp_hbm));
+    let expert_out = store_hbm(store_sram(silu(matmul(xr, wr))));
+    // 3. Expert-Parallel combine: inverse All-to-All back to owning ranks
+    let combined = all_to_all(expert_out, 0, 4);
+    // 4. Data-Parallel All-Reduce loss scalar across 4 ranks
+    let cr = load_reg(load_sram(combined));
+    let sq = mul(cr, cr);
+    let loss_local = store_hbm(store_sram(reduce_mean(reduce_mean(sq, 1), 0)));
+    return all_reduce(loss_local, 4);
+}
+
+fn main() -> Tensor<f32, [1, 1], HBM> {
+    let x = tensor<f32, [8, 16], HBM>([0.1, -0.2, 0.3, -0.1, 0.2, 0.1, -0.3, 0.4, -0.1, 0.2, -0.2, 0.3, 0.1, -0.4, 0.2, -0.1, 0.2, 0.1, -0.1, 0.3, -0.2, 0.2, 0.1, -0.2, 0.3, -0.1, 0.1, -0.2, 0.2, 0.3, -0.1, 0.2, -0.1, 0.3, 0.2, -0.2, 0.1, -0.3, 0.2, 0.1, -0.2, 0.4, -0.1, 0.2, -0.3, 0.1, 0.2, 0.1, 0.3, -0.1, 0.1, 0.2, -0.3, 0.1, -0.1, 0.2, 0.2, -0.2, 0.3, -0.1, 0.1, 0.2, -0.2, 0.3, -0.2, 0.2, -0.3, 0.1, 0.4, -0.1, 0.2, -0.3, 0.1, 0.2, -0.1, 0.3, -0.2, 0.1, 0.3, -0.2, 0.1, -0.3, 0.4, -0.2, 0.2, 0.3, -0.1, 0.1, -0.3, 0.2, 0.1, -0.2, 0.4, -0.1, 0.1, 0.2, 0.2, 0.2, -0.1, 0.1, -0.2, 0.1, 0.3, -0.1, 0.2, -0.3, 0.2, 0.1, -0.1, 0.2, -0.3, 0.1, -0.3, 0.1, 0.2, 0.3, -0.1, -0.2, 0.1, 0.2, 0.1, -0.1, 0.3, -0.2, 0.2, -0.1, 0.1, 0.3]);
+    let w = tensor<f32, [16, 16], HBM>([0.1, 0.05, -0.05, 0.1, -0.1, 0.05, 0.1, -0.05, 0.05, 0.1, -0.05, 0.1, -0.05, 0.1, 0.05, -0.1, -0.05, 0.1, 0.05, -0.1, 0.1, -0.05, 0.05, 0.1, -0.1, 0.05, 0.1, -0.05, 0.1, -0.05, 0.1, 0.05, 0.05, -0.05, 0.1, 0.05, -0.05, 0.1, -0.1, 0.05, 0.1, -0.05, 0.05, 0.1, -0.1, 0.05, -0.05, 0.1, 0.1, -0.1, 0.05, 0.1, 0.05, -0.05, 0.1, -0.1, 0.05, 0.1, -0.05, 0.05, 0.1, -0.1, 0.05, 0.05, -0.1, 0.05, -0.05, 0.1, 0.1, -0.1, 0.05, 0.05, -0.05, 0.1, 0.1, -0.1, 0.05, 0.05, -0.05, 0.1, 0.05, 0.1, -0.1, 0.05, -0.05, 0.1, 0.1, -0.05, 0.05, -0.1, 0.1, 0.05, -0.05, 0.1, 0.1, -0.05, 0.1, -0.05, 0.1, -0.05, 0.1, 0.05, -0.1, 0.1, 0.05, -0.05, 0.1, -0.05, 0.1, 0.05, -0.1, 0.1, -0.05, 0.05, 0.1, -0.1, 0.05, 0.1, -0.05, 0.1, -0.1, 0.05, 0.05, 0.1, -0.05, 0.1, 0.05, -0.1, 0.1, 0.05, -0.1, 0.05, 0.1, -0.05, 0.05, 0.1, 0.1, -0.05, 0.05, -0.1, 0.1, 0.05, -0.05, 0.1, -0.05, 0.1, 0.05, -0.05, 0.1, 0.05, -0.1, 0.05, -0.05, 0.1, 0.05, 0.1, -0.1, 0.05, 0.1, -0.05, 0.05, -0.1, 0.1, 0.05, -0.05, 0.1, 0.05, -0.05, 0.1, 0.05, -0.1, 0.05, 0.1, -0.05, 0.05, 0.1, 0.1, -0.05, 0.05, 0.1, -0.1, 0.05, 0.1, -0.05, 0.05, 0.1, -0.05, 0.1, 0.05, -0.1, 0.1, -0.05, -0.1, 0.1, -0.05, 0.05, 0.1, -0.05, 0.05, 0.1, -0.1, 0.05, 0.1, -0.05, 0.05, 0.1, -0.1, 0.05, 0.05, 0.1, -0.05, 0.1, 0.05, -0.1, 0.1, 0.05, -0.05, 0.1, -0.05, 0.1, 0.1, -0.05, 0.05, 0.1, 0.1, -0.05, 0.1, -0.05, 0.05, 0.1, -0.05, 0.1, 0.05, -0.1, 0.1, 0.05, -0.05, 0.1, -0.05, 0.1, -0.05, 0.1, 0.05, -0.1, 0.1, -0.05, 0.1, 0.05, -0.05, 0.1, 0.05, -0.1, 0.1, -0.05, 0.1, 0.05]);
+    return ep_moe_distributed_loss(x, w);
+}

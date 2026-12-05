@@ -276,6 +276,7 @@ fn remat_cost(fwd_fn: &Function, vid: ValueId) -> Option<u64> {
         | Op::GroupedMatMulGradW { .. }
         | Op::JaggedScatterAdd { .. }
         | Op::RouteTopKGrad { .. }
+        | Op::Collective { .. }
         | Op::MakeTuple { .. }
         | Op::TupleGet { .. }
         | Op::ForLoop { .. }
@@ -320,6 +321,7 @@ fn op_label(fwd_fn: &Function, vid: ValueId) -> &'static str {
         Op::JaggedScatterAdd { .. } => "jagged_scatter_add",
         Op::RouteTopKGrad { .. } => "route_topk_grad",
         Op::JaggedFill { .. } => "jagged_fill",
+        Op::Collective { kind, .. } => kind.mnemonic(),
         Op::MakeTuple { .. } => "make_tuple",
         Op::TupleGet { .. } => "tuple_get",
         Op::ForLoop { .. } => "for_loop",
@@ -361,7 +363,8 @@ pub(crate) fn op_operands(op: &Op) -> Vec<ValueId> {
         | Op::PackT158 { input }
         | Op::PackT158Layout { input, .. }
         | Op::UnpackSubByte { input, .. }
-        | Op::PackSubByte { input, .. } => vec![*input],
+        | Op::PackSubByte { input, .. }
+        | Op::Collective { input, .. } => vec![*input],
         Op::RouteTopK { logits, .. } => vec![*logits],
         Op::JaggedGather { src, route, .. } | Op::JaggedScatterAdd { src, route, .. } => {
             vec![*src, *route]

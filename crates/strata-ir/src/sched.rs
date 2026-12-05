@@ -34,6 +34,8 @@ pub enum SyncKind {
     CtaBarrier,
     /// Cooperative device-wide atomic arrive/sense barrier (`atom.global.add` + `membar.gl`).
     GridAtomicBarrier,
+    /// Hardware CUDA event dependency between compute stream and async collective comm stream.
+    CommStreamWait,
 }
 
 impl fmt::Display for SyncKind {
@@ -41,6 +43,7 @@ impl fmt::Display for SyncKind {
         match self {
             Self::CtaBarrier => f.write_str("cta.bar.sync"),
             Self::GridAtomicBarrier => f.write_str("grid.atomic_barrier"),
+            Self::CommStreamWait => f.write_str("stream.event_wait"),
         }
     }
 }
@@ -71,6 +74,14 @@ pub enum SchedOp {
     },
     /// Monotonic device-wide synchronization point between dependent stages.
     GridBarrier { barrier_id: u32, sync: SyncKind },
+    /// Overlapped asynchronous multi-GPU collective launched on dedicated NCCL `comm_stream`.
+    CollectiveAsync {
+        kind: strata_types::CollectiveOp,
+        axis: usize,
+        world_size: u32,
+        comm_bytes: u64,
+        stream_id: u32,
+    },
     /// Explicit invariant marker certifying zero mid-step host-CPU synchronization.
     ZeroHostSyncMarker,
 }
@@ -221,6 +232,21 @@ pub fn verify_sched_module(
                         }
                     }
                 }
+                SchedOp::CollectiveAsync {
+                    world_size,
+                    stream_id,
+                    ..
+                } => {
+                    if *world_size == 0 {
+                        err("CollectiveAsync requires world_size >= 1".to_owned());
+                    }
+                    if *stream_id == 0 {
+                        err(
+                            "CollectiveAsync must run on dedicated non-zero comm stream for compute/comm overlap"
+                                .to_owned(),
+                        );
+                    }
+                }
                 SchedOp::ZeroHostSyncMarker => {
                     seen_marker = true;
                 }
@@ -286,6 +312,18 @@ pub fn print_sched_module(module: &SchedModule) -> String {
                 }
                 SchedOp::GridBarrier { barrier_id, sync } => {
                     let _ = writeln!(out, "      {sync} #{barrier_id}");
+                }
+                SchedOp::CollectiveAsync {
+                    kind,
+                    axis,
+                    world_size,
+                    comm_bytes,
+                    stream_id,
+                } => {
+                    let _ = writeln!(
+                        out,
+                        "      async_collective {kind} (axis={axis}, world_size={world_size}, bytes={comm_bytes}B, comm_stream={stream_id})"
+                    );
                 }
                 SchedOp::ZeroHostSyncMarker => {
                     let _ = writeln!(out, "      assert.zero_host_sync");

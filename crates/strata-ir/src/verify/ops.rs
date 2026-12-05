@@ -294,6 +294,16 @@ impl<'a> InstVerifier<'a> {
                     self.verify_jagged_fill(*like, *scalar, res_j);
                 }
             }
+            Op::Collective {
+                kind,
+                input,
+                axis,
+                world_size,
+            } => {
+                if let Some(res_ty) = self.expect_tensor_result(res_vty, kind.mnemonic()) {
+                    self.verify_collective(*kind, *input, *axis, *world_size, res_ty);
+                }
+            }
             Op::MakeTuple { elements } => self.verify_make_tuple(elements, res_vty),
             Op::TupleGet { tuple, index } => self.verify_tuple_get(*tuple, *index, res_vty),
             Op::ForLoop {
@@ -1289,6 +1299,79 @@ impl<'a> InstVerifier<'a> {
         }
         if !lj.matches_annotation(res_j) || lj.hidden_dim.is_none() {
             self.err("jagged_fill result must match `like` jagged tensor with hidden_dim");
+        }
+    }
+
+    fn verify_collective(
+        &mut self,
+        kind: strata_types::CollectiveOp,
+        input: ValueId,
+        axis: usize,
+        world_size: u32,
+        res_ty: &TensorType,
+    ) {
+        let Some(ity) = self.tensor_operand(input) else {
+            return;
+        };
+        let name = kind.mnemonic();
+        if ity.tier != MemoryTier::Hbm || res_ty.tier != MemoryTier::Hbm {
+            self.err(format!(
+                "{name} operates strictly in HBM tier (got input={}, result={})",
+                ity.tier, res_ty.tier
+            ));
+        }
+        if !ity.dtype.is_compute_capable() {
+            self.err(format!(
+                "{name} requires compute-capable dtype, found `{}`",
+                ity.dtype
+            ));
+        }
+        if world_size == 0 {
+            self.err(format!("{name} requires world_size >= 1"));
+            return;
+        }
+        if !matches!(kind, strata_types::CollectiveOp::AllReduce) && axis >= ity.shape.rank() {
+            self.err(format!(
+                "{name} axis {axis} out of range for rank {}",
+                ity.shape.rank()
+            ));
+            return;
+        }
+        let mut expected_dims = ity.shape.dims().to_vec();
+        let w_expr = DimExpr::constant(u64::from(world_size));
+        match kind {
+            strata_types::CollectiveOp::AllReduce => {}
+            strata_types::CollectiveOp::ReduceScatter => {
+                if let Some(dim) = expected_dims.get_mut(axis) {
+                    if let Some(div) = DimExpr::checked_div(dim.clone(), w_expr) {
+                        *dim = div;
+                    } else {
+                        self.err(format!(
+                            "reduce_scatter axis {axis} dim `{dim}` not divisible by world_size {world_size}"
+                        ));
+                        return;
+                    }
+                }
+            }
+            strata_types::CollectiveOp::AllGather => {
+                if let Some(dim) = expected_dims.get_mut(axis) {
+                    *dim = DimExpr::product(dim.clone(), w_expr);
+                }
+            }
+            strata_types::CollectiveOp::AllToAll => {
+                if let Some(dim) = expected_dims.get(axis)
+                    && DimExpr::checked_div(dim.clone(), w_expr).is_none()
+                {
+                    self.err(format!(
+                        "all_to_all axis {axis} dim `{dim}` not divisible by world_size {world_size}"
+                    ));
+                    return;
+                }
+            }
+        }
+        let expected = TensorType::new(ity.dtype, Shape::new(expected_dims), MemoryTier::Hbm);
+        if res_ty != &expected {
+            self.err(format!("{name} expected `{expected}`, found `{res_ty}`"));
         }
     }
 }

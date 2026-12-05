@@ -245,6 +245,37 @@ pub struct FnSignature {
     pub span: Span,
 }
 
+/// Distributed multi-GPU collective operation (operates strictly on `HBM` tensors).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CollectiveOp {
+    /// Sum across all `world_size` ranks (`[..] -> [..]`).
+    AllReduce,
+    /// Sum across ranks and scatter along `axis` (`[.., D, ..] -> [.., D / W, ..]`).
+    ReduceScatter,
+    /// Gather slices across ranks along `axis` (`[.., D, ..] -> [.., D * W, ..]`).
+    AllGather,
+    /// Expert-parallel all-to-all slice exchange along `axis` (`[.., D, ..] -> [.., D, ..]`).
+    AllToAll,
+}
+
+impl CollectiveOp {
+    #[must_use]
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::AllReduce => "all_reduce",
+            Self::ReduceScatter => "reduce_scatter",
+            Self::AllGather => "all_gather",
+            Self::AllToAll => "all_to_all",
+        }
+    }
+}
+
+impl fmt::Display for CollectiveOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.mnemonic())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypedBinaryOp {
     Add,
@@ -457,6 +488,12 @@ pub enum TypedExprKind {
     JaggedScatterAdd {
         src: Box<TypedExpr>,
         route: Box<TypedExpr>,
+    },
+    Collective {
+        kind: CollectiveOp,
+        input: Box<TypedExpr>,
+        axis: usize,
+        world_size: u32,
     },
     Call {
         callee_index: usize,

@@ -611,7 +611,8 @@ fn extract_typed_children(kind: &TypedExprKind) -> Vec<&TypedExpr> {
         | TypedExprKind::PackT158 { input: src, .. }
         | TypedExprKind::UnpackSubByte { input: src, .. }
         | TypedExprKind::PackSubByte { input: src, .. }
-        | TypedExprKind::RouteTopK { logits: src, .. } => vec![src.as_ref()],
+        | TypedExprKind::RouteTopK { logits: src, .. }
+        | TypedExprKind::Collective { input: src, .. } => vec![src.as_ref()],
         TypedExprKind::MatMul { lhs, rhs }
         | TypedExprKind::Binary { lhs, rhs, .. }
         | TypedExprKind::Concat { lhs, rhs, .. }

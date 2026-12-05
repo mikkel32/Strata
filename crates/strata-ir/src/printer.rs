@@ -267,6 +267,21 @@ fn fmt_op(module: &Module, func: &Function, op: &Op) -> String {
             route,
         } => format!("route_topk_grad {routed_out}, {grad_y}, {route}"),
         Op::JaggedFill { like, scalar } => format!("jagged_fill {like}, {scalar}"),
+        Op::Collective {
+            kind,
+            input,
+            axis,
+            world_size,
+        } => match kind {
+            strata_types::CollectiveOp::AllReduce => {
+                format!("all_reduce {input}, world_size={world_size}")
+            }
+            strata_types::CollectiveOp::ReduceScatter
+            | strata_types::CollectiveOp::AllGather
+            | strata_types::CollectiveOp::AllToAll => {
+                format!("{kind} {input}, axis={axis}, world_size={world_size}")
+            }
+        },
         Op::MakeTuple { elements } => {
             let list = elements
                 .iter()

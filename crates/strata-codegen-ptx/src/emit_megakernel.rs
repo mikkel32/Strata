@@ -497,7 +497,28 @@ pub(crate) fn emit_persistent_megakernel_entry(
                     let _ = writeln!(out, "L_GBAR_{barrier_id}_JOIN:");
                     let _ = writeln!(out, "    bar.sync 0;");
                 }
+                SyncKind::CommStreamWait => {
+                    let _ = writeln!(
+                        out,
+                        "    // Hardware stream/NVLink fence for overlapped collective #{barrier_id}"
+                    );
+                    let _ = writeln!(out, "    bar.sync 0;");
+                    let _ = writeln!(out, "    membar.sys;");
+                }
             },
+            SchedOp::CollectiveAsync {
+                kind,
+                axis,
+                world_size,
+                comm_bytes,
+                stream_id,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "    // Async overlapped collective: {kind} (axis={axis}, W={world_size}, bytes={comm_bytes}, comm_stream={stream_id})"
+                );
+                let _ = writeln!(out, "    membar.sys;");
+            }
         }
         let _ = writeln!(out);
     }
