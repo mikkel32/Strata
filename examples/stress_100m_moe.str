@@ -1,0 +1,43 @@
+use std::nn;
+
+// Strata 4.0 — 167.8M-Parameter Sparse Ternary MoE + Chunked Linear CE Architecture
+//   - MoE Block: E=16 experts, Top-2 zero-padding CSR Jagged routing, D=2048, H=1024
+//     W_gate [16, 2048, 1024] + W_up [16, 2048, 1024] + W_down [16, 1024, 2048]
+//     = 100,663,296 `t1.58` ternary parameters (24.00 MiB packed TwoBitFast vs 384 MiB FP32!)
+//   - LM Head: V=32768, D=2048 = 67,108,864 params streamed in C=512 chunks (`0 [T, V]` HBM)
+//   - Total Model Size: 167,772,160 parameters executing under 1 GiB VRAM on an 8 GiB GPU.
+fn sparse_ternary_moe_block<T, E, D, H>(
+    x_hbm: Tensor<f32, [T, D], HBM>,
+    router_w_hbm: Tensor<f32, [D, E], HBM>,
+    w_gate_hbm: Tensor<t1.58, [E, D, H], HBM>,
+    w_up_hbm: Tensor<t1.58, [E, D, H], HBM>,
+    w_down_hbm: Tensor<t1.58, [E, H, D], HBM>,
+) -> Tensor<f32, [T, D], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let rw = load_reg(load_sram(router_w_hbm));
+    let wg = unpack<f32>(load_reg(load_sram(w_gate_hbm)));
+    let wu = unpack<f32>(load_reg(load_sram(w_up_hbm)));
+    let wd = unpack<f32>(load_reg(load_sram(w_down_hbm)));
+    let logits = matmul(x, rw);
+    let route = route_topk(logits, 2);
+    let routed = jagged_gather(x, route);
+    let gate = silu(grouped_matmul(routed, wg));
+    let up = grouped_matmul(routed, wu);
+    let hidden = mul(gate, up);
+    let down = grouped_matmul(hidden, wd);
+    let out = add(x, jagged_scatter_add(down, route));
+    return store_hbm(store_sram(out));
+}
+
+fn stress_168m_moe_loss(
+    x_hbm: Tensor<f32, [512, 2048], HBM>,
+    router_w_hbm: Tensor<f32, [2048, 16], HBM>,
+    w_gate_hbm: Tensor<t1.58, [16, 2048, 1024], HBM>,
+    w_up_hbm: Tensor<t1.58, [16, 2048, 1024], HBM>,
+    w_down_hbm: Tensor<t1.58, [16, 1024, 2048], HBM>,
+    lm_head_hbm: Tensor<f32, [32768, 2048], HBM>,
+    targets_hbm: Tensor<f32, [512, 32768], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    let h = sparse_ternary_moe_block(x_hbm, router_w_hbm, w_gate_hbm, w_up_hbm, w_down_hbm);
+    return nn::chunked_cross_entropy<[512]>(h, lm_head_hbm, targets_hbm);
+}

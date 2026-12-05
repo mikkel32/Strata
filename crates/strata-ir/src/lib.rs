@@ -1,4 +1,5 @@
 pub mod builder;
+pub mod fuzz;
 pub mod id;
 pub mod ir;
 pub mod lower;
@@ -9,6 +10,7 @@ pub mod tile_verify;
 pub mod verify;
 
 pub use builder::{FunctionBuilder, IrBuildError, LoopBounds, ModuleBuilder};
+pub use fuzz::{FuzzProgram, generate_fuzz_program};
 pub use id::{Arena, ArenaId, ArenaOverflowError, BlockId, FuncId, InstId, TypeId, ValueId};
 pub use ir::{
     BasicBlock, BinaryOp, ConstTensorData, FuncParam, Function, Inst, LoopBody, Module, Op,

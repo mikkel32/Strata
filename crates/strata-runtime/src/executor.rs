@@ -61,6 +61,19 @@ pub fn run_function_gpu_with_mode(
     args: &[TensorValue],
     mode: GpuExecMode,
 ) -> Result<GpuExecReport, RuntimeError> {
+    let kernels = GpuKernelLib::load(session)?;
+    run_function_gpu_with_lib(&kernels, module, fn_name, args, mode)
+}
+
+/// Execute any verified Strata `TensorIR` function on GPU reusing an already-loaded `GpuKernelLib`.
+pub fn run_function_gpu_with_lib(
+    kernels: &GpuKernelLib<'_>,
+    module: &Module,
+    fn_name: &str,
+    args: &[TensorValue],
+    mode: GpuExecMode,
+) -> Result<GpuExecReport, RuntimeError> {
+    let session = kernels.session;
     verify_ir(module).map_err(|errs| {
         RuntimeError::InvalidArgument(format!(
             "invalid TensorIR passed to GPU executor: {}",
@@ -70,7 +83,6 @@ pub fn run_function_gpu_with_mode(
                 .join("; ")
         ))
     })?;
-    let kernels = GpuKernelLib::load(session)?;
     let fused = match mode {
         GpuExecMode::Unfused => None,
         GpuExecMode::Fused | GpuExecMode::FusedCudaGraph => Some(CompiledFusedModule::compile(
@@ -88,7 +100,7 @@ pub fn run_function_gpu_with_mode(
         gpu_args.push(upload_tensor(session, tv)?);
     }
     let out_gpu = eval_function_gpu_vals_ex(
-        &kernels,
+        kernels,
         fused.as_ref(),
         None,
         module,

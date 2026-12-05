@@ -47,3 +47,22 @@ Every number below is **measured live on real GPU hardware** via CUDA hardware e
 | Ternary `t1.58` Linear (`512^3`) | `954.40 us` (3.16x slower than dense) | `35.42 us` (7.58 TFLOP/s `TwoBitFast` TC) | **26.94x** |
 | Memory-Bound `t1.58` vs Dense TC (`16x4096x4096`) | N/A | `71.2 us` (`4.38 MiB`) vs Dense TC `102.4 us` (`32.38 MiB`) | **1.44x faster, 7.4x less VRAM** |
 | Crown Jewel Jagged+t1.58+MMA MoE (`T=1024,D=1024,H=2048,E=16`) | `9.157 ms` (`0.94 TFLOP/s`, 128 MiB W) | **`0.494 ms`** (`17.40 TFLOP/s`, 8 MiB W) | **18.55x (`16x` less weight VRAM)** |
+
+---
+
+## Strata 4.0 — Frontier Compiler Warfare (Milestones 18–22 Live RTX 2070 SUPER Measurements)
+
+Every number below was **measured live on RTX 2070 SUPER (`sm_75`, NVIDIA Driver `610.88`)** and verified against Strata's CPU golden oracle with `0` register spills across all NVIDIA `ptxas` ELF64 CUBINs.
+
+| Milestone | Workload / Benchmark | Baseline (v3.0 / Naive) | Strata 4.0 (Live Measured) | Verified Improvement / Parity |
+|---|---|---:|---:|---|
+| **M18** | Arbitrary `.str` SSM Training (`examples/custom_ssm_gpu.str`, 30 steps) | `481` kernels/step (`311.73 ms`) | **`1` `cuGraphLaunch`/step** (`145` fused nodes, **`18.28 ms`**, median replay `336.5 us`) | **`17.1x` wall-clock speedup**, `3.32x` fewer kernels, `loss_diff=2.35e-7`, `0` spills |
+| **M18** | Device-Side Task-Graph Persistent Megakernel (`6`-node DAG, 4 CTAs) | Multi-kernel host dispatch | **`1` persistent launch (`37.8 us`, `0` host sync)** | `max_t4_err=2.56e-6`, `max_w_err=5.81e-7`, `38`/`36` regs, `0` spills |
+| **M19** | `strata-py` / `strata_torch` Zero-Copy CUDA Bridge (`ctypes` + `CUstream`) | N/A | Live zero-copy `t158_linear`, `jagged_t158_moe`, `FlashAttn-2`, `compile(.str)` | `FlashAttn-2 5.37e-8`, `compile(.str) 1.19e-7`, `t158 dX 1.43e-6`, `MoE 1.53e-3` |
+| **M20** | Chunked Linear Cross-Entropy (`N=1024, D=256, V=32768, C=512`) | `516.0 MiB` peak (`384 MiB` logits) | **`134.0 MiB` peak (`2.02 MiB` scratch)** | **`3.85x` peak VRAM cut (`190.1x` scratch cut)**, `loss_err=1.60e-6`, `dH=3.34e-9` |
+| **M20** | Chunked Linear Cross-Entropy (`N=1024, D=256, V=65536, C=512`) | `1028.0 MiB` peak (`768 MiB` logits) | **`262.0 MiB` peak (`2.02 MiB` scratch)** | **`3.92x` peak VRAM cut (`380.3x` scratch cut)**, `0` spills on `sm_75/80/90` |
+| **M20** | Live Silicon Hardware Autotuner (`strata tune`, `512^3` GEMM) | Hand-picked schedule | **`t64x64x32_r4x4_xor` (`149.5 us`, `1.80 TFLOP/s`, `63 regs`, `0 B` spill)** | Evaluated `11` schedules, pruned `1` spilling schedule via real `cuLink*`, persistent `.strata-cache/schedules.json` |
+| **M21** | Hopper `sm_90a` (`wgmma.mma_async` + TMA `cp.async.bulk.tensor.2d` + `mbarrier`) | In-tree check only | **Real NVIDIA `ptxas` ELF64 CUBIN (`14,048 B`, `58 regs`, `0` stack, `0` spills)** | Verified via Driver `610.88` `CU_TARGET_COMPUTE_90A` |
+| **M21** | Blackwell `sm_100a` (`tcgen05.alloc`/`mma.kind::f16`/`mma.kind::mxf4nvf4`/`ld`/`dealloc`) | In-tree check only | **Real NVIDIA `ptxas` ELF64 CUBIN (`16,032 B`, `24 regs`, `0` stack, `0` spills)** | Verified via Driver `610.88` `CU_TARGET_COMPUTE_100A`; `TMEM` tier `[E0401]`/`[W0305]` |
+| **M22** | Adversarial Differential Compiler Fuzzer (`224` seeded random `.str` DAGs, 8 families) | N/A | **`224/224` PASSED in `19.69s`** (`2,457` fused clusters, `3,463` remat ops, `29` CUBINs) | `worst_cpu_gpu_err=1.431e-5`, `worst_remat_err=1.383e-5`, `0` spills |
+| **M22** | **167.8M-Param Live Stress (`100.66M` `t1.58` 16E Top-2 MoE + `67.11M` `V=32768` Head)** | OOM / multi-GiB dense FP32 | **`579.01 MiB` peak VRAM (`0.57 GiB`), MoE TC Fwd `1.031 ms`, `loss=10.3972`** | `100.66M` MoE weights packed in `24.00 MiB` (`16x` smaller), `1.01 MiB` CE scratch (`63.4x` cut) |

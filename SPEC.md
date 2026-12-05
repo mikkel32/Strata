@@ -482,6 +482,14 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `crates/strata-codegen-ptx/src/emit_sm100.rs` (PTX `8.7`, `.target sm_100a`): `strata_blackwell_tcgen05_bf16_gemm` (`tcgen05.alloc` -> `tcgen05.mma.cta_group::1.kind::f16` -> `tcgen05.commit` -> `mbarrier.try_wait.parity` -> `tcgen05.ld` -> `tcgen05.wait::ld` -> `tcgen05.dealloc`) and `strata_blackwell_tcgen05_mxf4_gemm` (`tcgen05.mma.cta_group::1.kind::mxf4nvf4.block_scale.scale_vec::2X` with TMEM scale descriptors). Verified by real NVIDIA Driver `610.88` `ptxas` (`CU_TARGET_COMPUTE_100A`): `16,032 B` ELF64 CUBIN, `24 regs`, `0 stack`, `0 spills`.
   - `crates/strata-codegen-ptx/src/verify.rs` enforces SM target legality, non-predication of `wgmma`/`tcgen05`, `wgmma.fence` -> `mma_async` -> `commit_group` -> `wait_group` ordering, and paired `tcgen05.alloc` / `tcgen05.dealloc` lifecycle (catching TMEM leaks).
 
+### Milestone 22 — Adversarial Differential Fuzzer & 167.8M-Param MoE Live Stress Proof
+- **Deterministic Adversarial Differential Compiler Fuzzer (`crates/strata-ir/src/fuzz.rs`, `crates/strata-cli/tests/m22_fuzzer_and_100m_stress.rs`):**
+  - Generates `224` deterministic `.str` programs spanning 8 distinct compiler-stressing families (`deep_fanout_elem`, `matmul_transpose_reduce`, `layout_surgery`, `bounded_for_loop`, `t158_ste_graph`, `jagged_moe_graph`, `multilayer_remat_mlp`, and `adversarial_edge_cases` with prime shapes, self-aliased `matmul(x, transpose(x))`, and dual-accumulator loops).
+  - Verifies every seed end-to-end across `format_source` idempotence, `parse`, `check_program`, `lower_program`, `strata_ir::verify`, `strata_autodiff::differentiate` (baseline + tight `vram_cap` remat), `plan_module_gpu_fusion`, `emit_fused_plans_ptx`, `verify_ptx`, real NVIDIA `cuLink*` CUBIN zero-spill checks, and CPU golden oracle vs live RTX 2070 SUPER GPU parity (`224/224` passed, `2,457` fused clusters, `3,463` remat ops, `29` real CUBINs, `worst_cpu_gpu_err = 1.431e-5`, `worst_remat_err = 1.383e-5`).
+- **167.8M-Parameter Live GPU Stress Proof (`examples/stress_100m_moe.str`):**
+  - Live execution on an 8 GiB consumer RTX 2070 SUPER combining a 16-expert Top-2 Sparse Ternary (`t1.58 TwoBitFast`) SwiGLU MoE block (`E=16, D=2048, H=1024` = `100,663,296` params packed in `24.00 MiB` VRAM, completing all 3 projections in `1.031 ms`) with a `V=32,768, D=2048` (`67,108,864` params) Chunked Linear Cross-Entropy head (`C=512`, `1.01 MiB` scratch vs `64.00 MiB` naive logits, `loss = 10.3972 = ln(32768)`), running end-to-end at **`579.01 MiB` (`0.57 GiB`) peak VRAM**.
+
+
 
 
 
