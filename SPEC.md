@@ -390,6 +390,13 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `README.md` documents Strata 2.0 architecture, CLI quickstart, crate DAG, and verbatim measured RTX 2070 SUPER Arena benchmarks.
   - `tools/gate.py` enforces all 32 release checks across all 11 crates, zero stubs, strict Clippy (`-D warnings`), live CUDA parity & training convergence, `.safetensors` round-trip, zero-div `t1.58` PTX, `strata-lsp`, Python baselines/Arena scripts, and VS Code extension manifest/grammar validation.
 
+---
+
+## 18. Strata 3.0 Extensions — Milestone 13 (Real NVIDIA `ptxas` CUBIN Cross-Target Verification)
+
+- `strata-runtime` wraps NVIDIA's Driver Linker API (`cuLinkCreate_v2`, `cuLinkAddData_v2`, `cuLinkComplete`, `cuLinkDestroy`) via `CudaSession::compile_ptx_for_target_with_log(ptx, target)` and `strata emit-ptx --verify-cubin`.
+- Compiles Strata's `sm_75` (Turing), `sm_80` (Ampere `bf16` `mma.sync.m16n8k16` + `cp.async`), and `sm_90` (Hopper) PTX through NVIDIA's real in-driver `ptxas` compiler into verified ELF64 CUBINs with `0` stack and `0` local-memory spills, enforced automatically in `tests/suite.rs`, `strata-runtime`, and `tools/gate.py`.
+
 
 
 

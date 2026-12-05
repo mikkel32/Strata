@@ -254,10 +254,15 @@ pub fn cmd_emit_ptx(rest: &[String], color: bool) -> ExitCode {
     let mut file_path: Option<String> = None;
     let mut target = PtxTarget::Sm80;
     let mut dims = BTreeMap::new();
+    let mut verify_cubin = false;
     let mut idx = 0;
 
     while idx < rest.len() {
         match rest[idx].as_str() {
+            "--verify-cubin" => {
+                verify_cubin = true;
+                idx += 1;
+            }
             "--target" => {
                 let Some(t) = rest.get(idx + 1) else {
                     eprintln!("error: `--target` requires `sm_80`, `sm_90`, or `sm_75`");
@@ -320,8 +325,49 @@ pub fn cmd_emit_ptx(rest: &[String], color: bool) -> ExitCode {
 
     match emit_module_ptx(&module, target, &dims) {
         Ok(ptx) => {
-            print!("{ptx}");
-            ExitCode::SUCCESS
+            if verify_cubin {
+                let devs = match strata_runtime::detect_cuda_devices() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("cubin verification unavailable (no CUDA driver): {e}");
+                        return ExitCode::from(1);
+                    }
+                };
+                let Some(dev) = devs.first() else {
+                    eprintln!("cubin verification unavailable: no CUDA device detected");
+                    return ExitCode::from(1);
+                };
+                let session = match strata_runtime::CudaSession::new(dev.ordinal) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("failed to open CUDA session: {e}");
+                        return ExitCode::from(1);
+                    }
+                };
+                match session.compile_ptx_for_target_with_log(&ptx, target) {
+                    Ok((cubin, log)) => {
+                        println!(
+                            "ok: NVIDIA ptxas compiled `{path}` -> {} ELF CUBIN ({} bytes)",
+                            target.sm_str(),
+                            cubin.len()
+                        );
+                        if !log.trim().is_empty() {
+                            println!("{}", log.trim());
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "NVIDIA ptxas CUBIN compilation failed ({}): {e}",
+                            target.sm_str()
+                        );
+                        ExitCode::from(1)
+                    }
+                }
+            } else {
+                print!("{ptx}");
+                ExitCode::SUCCESS
+            }
         }
         Err(err) => {
             eprintln!("PTX emission error: {err}");

@@ -324,6 +324,11 @@ fn golden_ptx_snapshots_match_and_verify_for_sm80_and_sm90() {
         ("tests/ptx/jagged_moe.str", false),
     ];
 
+    let cuda_session = strata_runtime::detect_cuda_devices()
+        .ok()
+        .and_then(|devs| devs.into_iter().next())
+        .and_then(|d| strata_runtime::CudaSession::new(d.ordinal).ok());
+
     for (src_rel, use_dims) in cases {
         let src = read_fixture(src_rel).expect("read ptx fixture");
         let module = compile_source(src_rel, &src, false).expect("compile ptx fixture");
@@ -343,6 +348,20 @@ fn golden_ptx_snapshots_match_and_verify_for_sm80_and_sm90() {
                 expected.trim(),
                 "golden PTX snapshot drift on {snap_rel}"
             );
+
+            // Real NVIDIA ptxas ELF64 CUBIN compilation via cuLink* for sm_80 & sm_90!
+            if let Some(session) = &cuda_session {
+                let (cubin, log) = session
+                    .compile_ptx_for_target_with_log(&ptx, target)
+                    .unwrap_or_else(|e| {
+                        panic!("NVIDIA ptxas rejected golden snapshot {snap_rel}: {e}")
+                    });
+                assert_eq!(&cubin[0..4], b"\x7fELF");
+                assert!(
+                    !log.to_ascii_lowercase().contains("spill"),
+                    "unexpected register spill in {snap_rel}:\n{log}"
+                );
+            }
         }
     }
 }

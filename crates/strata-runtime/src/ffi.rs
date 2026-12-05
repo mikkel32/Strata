@@ -10,14 +10,23 @@ pub type CuModule = *mut c_void;
 pub type CuFunction = *mut c_void;
 pub type CuStream = *mut c_void;
 pub type CuEvent = *mut c_void;
+pub type CuLinkState = *mut c_void;
 pub type CuDevicePtr = u64;
 
 pub const CUDA_SUCCESS: CuResult = 0;
 pub const CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT: c_int = 16;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: c_int = 76;
+pub const CU_JIT_INFO_LOG_BUFFER: c_int = 3;
+pub const CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES: c_int = 4;
 pub const CU_JIT_ERROR_LOG_BUFFER: c_int = 5;
 pub const CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES: c_int = 6;
+pub const CU_JIT_TARGET: c_int = 9;
+pub const CU_JIT_LOG_VERBOSE: c_int = 12;
+pub const CU_JIT_INPUT_PTX: c_int = 1;
+pub const CU_TARGET_COMPUTE_75: usize = 75;
+pub const CU_TARGET_COMPUTE_80: usize = 80;
+pub const CU_TARGET_COMPUTE_90: usize = 90;
 
 pub type FnCuInit = unsafe extern "system" fn(c_uint) -> CuResult;
 pub type FnCuDeviceGetCount = unsafe extern "system" fn(*mut c_int) -> CuResult;
@@ -33,6 +42,7 @@ pub type FnCuMemAlloc = unsafe extern "system" fn(*mut CuDevicePtr, usize) -> Cu
 pub type FnCuMemFree = unsafe extern "system" fn(CuDevicePtr) -> CuResult;
 pub type FnCuMemcpyHtoD = unsafe extern "system" fn(CuDevicePtr, *const c_void, usize) -> CuResult;
 pub type FnCuMemcpyDtoH = unsafe extern "system" fn(*mut c_void, CuDevicePtr, usize) -> CuResult;
+pub type FnCuMemcpyDtoD = unsafe extern "system" fn(CuDevicePtr, CuDevicePtr, usize) -> CuResult;
 pub type FnCuModuleLoadDataEx = unsafe extern "system" fn(
     *mut CuModule,
     *const c_void,
@@ -40,6 +50,21 @@ pub type FnCuModuleLoadDataEx = unsafe extern "system" fn(
     *mut c_int,
     *mut *mut c_void,
 ) -> CuResult;
+pub type FnCuLinkCreate =
+    unsafe extern "system" fn(c_uint, *mut c_int, *mut *mut c_void, *mut CuLinkState) -> CuResult;
+pub type FnCuLinkAddData = unsafe extern "system" fn(
+    CuLinkState,
+    c_int,
+    *mut c_void,
+    usize,
+    *const c_char,
+    c_uint,
+    *mut c_int,
+    *mut *mut c_void,
+) -> CuResult;
+pub type FnCuLinkComplete =
+    unsafe extern "system" fn(CuLinkState, *mut *mut c_void, *mut usize) -> CuResult;
+pub type FnCuLinkDestroy = unsafe extern "system" fn(CuLinkState) -> CuResult;
 pub type FnCuModuleUnload = unsafe extern "system" fn(CuModule) -> CuResult;
 pub type FnCuModuleGetFunction =
     unsafe extern "system" fn(*mut CuFunction, CuModule, *const c_char) -> CuResult;
@@ -136,7 +161,12 @@ pub struct CudaApi {
     pub cu_mem_free: FnCuMemFree,
     pub cu_memcpy_htod: FnCuMemcpyHtoD,
     pub cu_memcpy_dtoh: FnCuMemcpyDtoH,
+    pub cu_memcpy_dtod: FnCuMemcpyDtoD,
     pub cu_module_load_data_ex: FnCuModuleLoadDataEx,
+    pub cu_link_create: FnCuLinkCreate,
+    pub cu_link_add_data: FnCuLinkAddData,
+    pub cu_link_complete: FnCuLinkComplete,
+    pub cu_link_destroy: FnCuLinkDestroy,
     pub cu_module_unload: FnCuModuleUnload,
     pub cu_module_get_function: FnCuModuleGetFunction,
     pub cu_launch_kernel: FnCuLaunchKernel,
@@ -194,7 +224,12 @@ impl CudaApi {
                     cu_mem_free: load_fn(lib, c"cuMemFree_v2", Some(c"cuMemFree"))?,
                     cu_memcpy_htod: load_fn(lib, c"cuMemcpyHtoD_v2", Some(c"cuMemcpyHtoD"))?,
                     cu_memcpy_dtoh: load_fn(lib, c"cuMemcpyDtoH_v2", Some(c"cuMemcpyDtoH"))?,
+                    cu_memcpy_dtod: load_fn(lib, c"cuMemcpyDtoD_v2", Some(c"cuMemcpyDtoD"))?,
                     cu_module_load_data_ex: load_fn(lib, c"cuModuleLoadDataEx", None)?,
+                    cu_link_create: load_fn(lib, c"cuLinkCreate_v2", Some(c"cuLinkCreate"))?,
+                    cu_link_add_data: load_fn(lib, c"cuLinkAddData_v2", Some(c"cuLinkAddData"))?,
+                    cu_link_complete: load_fn(lib, c"cuLinkComplete", None)?,
+                    cu_link_destroy: load_fn(lib, c"cuLinkDestroy", None)?,
                     cu_module_unload: load_fn(lib, c"cuModuleUnload", None)?,
                     cu_module_get_function: load_fn(lib, c"cuModuleGetFunction", None)?,
                     cu_launch_kernel: load_fn(lib, c"cuLaunchKernel", None)?,

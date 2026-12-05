@@ -19,8 +19,10 @@ use strata_codegen_ptx::PtxTarget;
 use crate::ffi::{
     CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
     CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, CU_JIT_ERROR_LOG_BUFFER,
-    CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CUDA_SUCCESS, CuContext, CuDevice, CuDevicePtr, CuEvent,
-    CuFunction, CuModule, CuResult, CudaApi, to_c_string,
+    CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_INFO_LOG_BUFFER, CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
+    CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_TARGET, CU_TARGET_COMPUTE_75,
+    CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90, CUDA_SUCCESS, CuContext, CuDevice, CuDevicePtr,
+    CuEvent, CuFunction, CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,6 +334,120 @@ impl CudaSession {
         })
     }
 
+    /// Output returned by NVIDIA's real in-driver `ptxas` compiler (`cuLinkComplete`).
+    pub fn compile_ptx_for_target_with_log(
+        &self,
+        ptx_source: &str,
+        target: PtxTarget,
+    ) -> Result<(Vec<u8>, String), RuntimeError> {
+        let cu_target = match target {
+            PtxTarget::Sm75 => CU_TARGET_COMPUTE_75,
+            PtxTarget::Sm80 => CU_TARGET_COMPUTE_80,
+            PtxTarget::Sm90 => CU_TARGET_COMPUTE_90,
+        };
+        let mut info_log = vec![0_u8; 32768];
+        let mut error_log = vec![0_u8; 16384];
+        let mut options = [
+            CU_JIT_TARGET,
+            CU_JIT_INFO_LOG_BUFFER,
+            CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
+            CU_JIT_ERROR_LOG_BUFFER,
+            CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
+            CU_JIT_LOG_VERBOSE,
+        ];
+        let mut option_values: [*mut c_void; 6] = [
+            ptr::without_provenance_mut(cu_target),
+            info_log.as_mut_ptr().cast::<c_void>(),
+            ptr::without_provenance_mut(info_log.len()),
+            error_log.as_mut_ptr().cast::<c_void>(),
+            ptr::without_provenance_mut(error_log.len()),
+            ptr::without_provenance_mut(1),
+        ];
+        let mut link_state: CuLinkState = ptr::null_mut();
+        let create_code = unsafe {
+            (self.inner.api.cu_link_create)(
+                options.len() as u32,
+                options.as_mut_ptr(),
+                option_values.as_mut_ptr(),
+                &mut link_state,
+            )
+        };
+        if create_code != CUDA_SUCCESS {
+            let log = CStr::from_bytes_until_nul(&error_log).map_or_else(
+                |_| "<non-utf8 JIT log>".to_owned(),
+                |c| c.to_string_lossy().into_owned(),
+            );
+            return Err(RuntimeError::PtxJitFailed {
+                code: create_code,
+                log,
+            });
+        }
+
+        let c_name = to_c_string("strata_module.ptx").map_err(RuntimeError::InvalidArgument)?;
+        let mut ptx_bytes = ptx_source.as_bytes().to_vec();
+        ptx_bytes.push(0);
+
+        let result = (|| -> Result<(Vec<u8>, String), RuntimeError> {
+            let add_code = unsafe {
+                (self.inner.api.cu_link_add_data)(
+                    link_state,
+                    CU_JIT_INPUT_PTX,
+                    ptx_bytes.as_mut_ptr().cast::<c_void>(),
+                    ptx_bytes.len(),
+                    c_name.as_ptr(),
+                    0,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if add_code != CUDA_SUCCESS {
+                let log = CStr::from_bytes_until_nul(&error_log).map_or_else(
+                    |_| "<non-utf8 JIT log>".to_owned(),
+                    |c| c.to_string_lossy().into_owned(),
+                );
+                return Err(RuntimeError::PtxJitFailed {
+                    code: add_code,
+                    log,
+                });
+            }
+
+            let mut cubin_ptr: *mut c_void = ptr::null_mut();
+            let mut cubin_size: usize = 0;
+            let comp_code = unsafe {
+                (self.inner.api.cu_link_complete)(link_state, &mut cubin_ptr, &mut cubin_size)
+            };
+            if comp_code != CUDA_SUCCESS || cubin_ptr.is_null() || cubin_size == 0 {
+                let log = CStr::from_bytes_until_nul(&error_log).map_or_else(
+                    |_| "<non-utf8 JIT log>".to_owned(),
+                    |c| c.to_string_lossy().into_owned(),
+                );
+                return Err(RuntimeError::PtxJitFailed {
+                    code: comp_code,
+                    log,
+                });
+            }
+            // SAFETY: `cuLinkComplete` guarantees `cubin_ptr` is valid for `cubin_size` bytes until `cuLinkDestroy`.
+            let slice = unsafe { std::slice::from_raw_parts(cubin_ptr.cast::<u8>(), cubin_size) };
+            let info = CStr::from_bytes_until_nul(&info_log)
+                .map_or_else(|_| String::new(), |c| c.to_string_lossy().into_owned());
+            Ok((slice.to_vec(), info))
+        })();
+
+        // SAFETY: `link_state` was created by `cuLinkCreate_v2` and is destroyed once here.
+        let _ = unsafe { (self.inner.api.cu_link_destroy)(link_state) };
+        result
+    }
+
+    /// Compile PTX source to a real NVIDIA SASS CUBIN for an arbitrary target (`sm_75`/`sm_80`/`sm_90`).
+    pub fn compile_ptx_for_target(
+        &self,
+        ptx_source: &str,
+        target: PtxTarget,
+    ) -> Result<Vec<u8>, RuntimeError> {
+        self.compile_ptx_for_target_with_log(ptx_source, target)
+            .map(|(cubin, _)| cubin)
+    }
+
     /// Launch a compiled PTX kernel and return measured GPU execution time in microseconds
     /// using hardware CUDA events (`cuEventElapsedTime`).
     pub fn launch_kernel_timed(
@@ -503,6 +619,20 @@ impl DeviceBuffer {
             (self.session.api.cu_memcpy_dtoh)(out.as_mut_ptr().cast::<c_void>(), self.ptr, nbytes)
         })?;
         Ok(out)
+    }
+
+    pub fn copy_from_device(&self, src: &Self, bytes: usize) -> Result<(), RuntimeError> {
+        if bytes > self.bytes || bytes > src.bytes {
+            return Err(RuntimeError::InvalidArgument(
+                "DtoD device buffer overflow".to_owned(),
+            ));
+        }
+        if bytes == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemcpyDtoD", unsafe {
+            (self.session.api.cu_memcpy_dtod)(self.ptr, src.ptr, bytes)
+        })
     }
 
     pub fn copy_to_host_u8(&self, len: usize) -> Result<Vec<u8>, RuntimeError> {
@@ -1627,5 +1757,148 @@ mod tests {
             beat_dense_mem_bound_count >= 2,
             "M9 requires t1.58 TwoBitFast to beat BOTH dense FP32 AND dense Tensor Core in memory-bound regimes (M<=32), beat {beat_dense_mem_bound_count}/3"
         );
+    }
+
+    #[test]
+    fn real_nvidia_ptxas_compiles_all_sm75_sm80_sm90_ptx_to_cubin() {
+        let Ok(devices) = detect_cuda_devices() else {
+            return;
+        };
+        let Some(dev) = devices.first() else {
+            return;
+        };
+        let session = CudaSession::new(dev.ordinal).expect("open CUDA session");
+
+        let full_src = r#"
+            fn dense_bf16<M, K, N>(
+                a_hbm: Tensor<bf16, [M, K], HBM>,
+                b_hbm: Tensor<bf16, [K, N], HBM>,
+            ) -> Tensor<bf16, [M, N], HBM> {
+                let a = load_reg(load_sram(a_hbm));
+                let b = load_reg(load_sram(b_hbm));
+                let y = silu(matmul(a, b));
+                return store_hbm(store_sram(y));
+            }
+
+            fn ternary_f32<M, K, N>(
+                x_hbm: Tensor<f32, [M, K], HBM>,
+                w_hbm: Tensor<t1.58, [K, N], HBM>,
+            ) -> Tensor<f32, [M, N], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                let w = unpack<f32>(load_reg(load_sram(w_hbm)));
+                let y = relu(matmul(x, w));
+                return store_hbm(store_sram(y));
+            }
+
+            fn ternary_bf16<M, K, N>(
+                x_hbm: Tensor<bf16, [M, K], HBM>,
+                w_hbm: Tensor<t1.58, [K, N], HBM>,
+            ) -> Tensor<bf16, [M, N], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                let w = unpack<bf16>(load_reg(load_sram(w_hbm)));
+                let y = silu(matmul(x, w));
+                return store_hbm(store_sram(y));
+            }
+
+            fn moe_fwd(
+                x_hbm: Tensor<f32, [16, 16], HBM>,
+                logits_hbm: Tensor<f32, [16, 4], HBM>,
+                w_hbm: Tensor<f32, [4, 16, 16], HBM>,
+            ) -> Tensor<f32, [16, 16], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                let logits = load_reg(load_sram(logits_hbm));
+                let w = load_reg(load_sram(w_hbm));
+                let route = route_topk(logits, 2);
+                let routed = jagged_gather(x, route);
+                let out = silu(grouped_matmul(routed, w));
+                return store_hbm(store_sram(jagged_scatter_add(out, route)));
+            }
+
+            fn row_sum(x_hbm: Tensor<f32, [8, 64], HBM>) -> Tensor<f32, [8, 1], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                return store_hbm(store_sram(reduce_sum(x, 1)));
+            }
+
+            @step(vram_cap: 134217728)
+            fn persistent_step(
+                w_hbm: Tensor<f32, [8, 8], HBM>,
+                x_hbm: Tensor<f32, [8, 8], HBM>,
+            ) -> Tensor<f32, [8, 8], HBM> {
+                let w = load_reg(load_sram(w_hbm));
+                let x = load_reg(load_sram(x_hbm));
+                return store_hbm(store_sram(silu(matmul(x, w))));
+            }
+        "#;
+        let module =
+            lower_program(&check_program(&parse(full_src).expect("parse")).expect("check"))
+                .expect("lower");
+        let dims = BTreeMap::from([
+            ("M".to_owned(), 2048),
+            ("K".to_owned(), 2048),
+            ("N".to_owned(), 2048),
+        ]);
+
+        for (target, expected_sm) in [
+            (strata_codegen_ptx::PtxTarget::Sm75, 75_u32),
+            (strata_codegen_ptx::PtxTarget::Sm80, 80_u32),
+            (strata_codegen_ptx::PtxTarget::Sm90, 90_u32),
+        ] {
+            let ptx = emit_module_ptx(&module, target, &dims).expect("emit module PTX");
+            let (cubin, info_log) = session
+                .compile_ptx_for_target_with_log(&ptx, target)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "REAL NVIDIA ptxas (cuLinkAddData) REJECTED module PTX on {}: {e}",
+                        target.sm_str()
+                    )
+                });
+            // Verify genuine ELF64 CUBIN header (\x7fELF) and exact target architecture in e_flags!
+            // Modern CUDA ELF ABI encodes SM architecture in `(e_flags >> 8) & 0xFF` (0x4B=75, 0x50=80, 0x5A=90)
+            // or legacy `e_flags & 0xFF`.
+            assert_eq!(&cubin[0..4], b"\x7fELF", "CUBIN must be valid ELF binary");
+            let e_flags = u32::from_le_bytes([cubin[48], cubin[49], cubin[50], cubin[51]]);
+            let elf_sm = if (e_flags & 0xFF) == expected_sm {
+                e_flags & 0xFF
+            } else {
+                (e_flags >> 8) & 0xFF
+            };
+            assert_eq!(
+                elf_sm, expected_sm,
+                "ELF CUBIN e_flags must encode sm_{expected_sm}, got {e_flags:#x}"
+            );
+
+            let rt_ptx =
+                strata_codegen_ptx::emit_runtime_ops_ptx(target).expect("emit runtime ops PTX");
+            let (rt_cubin, _rt_log) = session
+                .compile_ptx_for_target_with_log(&rt_ptx, target)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "REAL NVIDIA ptxas (cuLinkAddData) REJECTED runtime ops PTX on {}: {e}",
+                        target.sm_str()
+                    )
+                });
+            assert_eq!(&rt_cubin[0..4], b"\x7fELF");
+            let rt_flags =
+                u32::from_le_bytes([rt_cubin[48], rt_cubin[49], rt_cubin[50], rt_cubin[51]]);
+            let rt_sm = if (rt_flags & 0xFF) == expected_sm {
+                rt_flags & 0xFF
+            } else {
+                (rt_flags >> 8) & 0xFF
+            };
+            assert_eq!(rt_sm, expected_sm);
+            eprintln!(
+                "M13 REAL NVIDIA ptxas ELF CUBIN VERIFIED (sm_{expected_sm}, e_flags={e_flags:#x}): module={} B, runtime_ops={} B\n{}",
+                cubin.len(),
+                rt_cubin.len(),
+                info_log.trim()
+            );
+        }
+
+        // Negative proof: real NVIDIA ptxas MUST reject illegal bf16 mma on sm_75 and bad syntax on sm_80!
+        let illegal_bf16_on_sm75 = ".version 7.5\n.target sm_75\n.address_size 64\n.visible .entry bad() {\n  .reg .b32 %r<8>;\n  .reg .f32 %f<4>;\n  mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%f0,%f1,%f2,%f3}, {%r0,%r1,%r2,%r3}, {%r4,%r5}, {%f0,%f1,%f2,%f3};\n  ret;\n}\n";
+        let neg_err = session
+            .compile_ptx_for_target(illegal_bf16_on_sm75, strata_codegen_ptx::PtxTarget::Sm75)
+            .expect_err("real NVIDIA ptxas MUST reject bf16 mma on sm_75");
+        eprintln!("M13 NEGATIVE ptxas PROOF (expected rejection): {neg_err}");
     }
 }

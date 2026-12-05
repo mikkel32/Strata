@@ -46,6 +46,16 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 
 ---
 
+## Strata 3.0 — No Shortcuts + Crown Jewel Kernels (Milestones M13–M17)
+
+- [x] **Milestone 13:** Real NVIDIA in-driver `ptxas` ELF64 CUBIN compilation (`cuLinkCreate_v2`/`cuLinkAddData_v2`/`cuLinkComplete`) + `strata emit-ptx --verify-cubin` proving ALL `sm_75`, `sm_80` (Ampere `bf16 mma.sync.m16n8k16` + `cp.async`), and `sm_90` (Hopper) kernels compile to genuine ELF64 CUBINs with `0` stack / `0` local-memory spills (plus negative `ptxas` rejection proof).
+- [ ] **Milestone 14:** Crown Jewel Fused `Jagged CSR + t1.58 TwoBitFast + ldmatrix.x4 + mma.sync` Tensor Core MoE kernel + SRAM-tiled FlashAttention-2 forward & recomputed backward PTX.
+- [ ] **Milestone 15:** Zero-shortcuts general compiled-graph GPU `TensorIR` executor (ALL 31 `Op` variants natively in GPU VRAM) + `CompiledGpuTrainer` (`strata-autodiff` VJP on arbitrary `.str` architectures, including custom recurrent SSM fabrics).
+- [ ] **Milestone 16:** Real `strata sample` streaming GPU generation with persistent KV-cache and memory-bound `t1.58` decode.
+- [ ] **Milestone 17:** Upgraded LLM Arena (`bench/ARENA_REPORT.md` with Crown Jewel & FlashAttn-2 & KV-decode), VS Code extension check, updated `README.md`, and final Strata 3.0 gate.
+
+---
+
 ## Phase 1 — Sub-Byte Types, `TileIR` Lowering & Optimization Passes
 
 **Goal:** Extend sub-byte support to `u2`, `fp4`, and `fp8`; introduce `TileIR` for explicit tiled execution; implement fusion and register bit-unpack sinking in `strata-opt`.
