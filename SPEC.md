@@ -639,6 +639,21 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Live `torch.autograd.gradcheck` PASSED on CUDA for all 5 vision ops; FP64/PyTorch parity `<= 1.82e-3` (patchify) and `<= 1.39e-4` (varlen 2D-RoPE attn).
   - Live DINOv3 multi-crop race (`B=16`: `32×224px + 128×96px = 11,680` packed tokens, `D=768, H=12`): Patchify **`3.807 ms` (`102.6 MiB`) vs PyTorch `10.246 ms` (`171.7 MiB`) = `2.69×` faster & `1.67×` less VRAM**; Varlen 2D-RoPE Attn **`2.220 ms` (`70.4 MiB`) vs PyTorch `13.423 ms` (`100.8 MiB`) = `6.05×` faster & `1.43×` less VRAM**.
 
+---
+
+## 37. Strata 7.0 Extensions — Milestone 34 (Fused DINOv3 SSL Loss Engine: 65k Proto/Sinkhorn, 64×64 TC Gram Anchoring & KoLeo)
+
+- **Zero-Materialization Chunked 65,536-Prototype DINO/iBOT Loss + Fused 3-Iter Sinkhorn-Knopp (`crates/strata-codegen-ptx/src/emit_dinov3_proto_loss.rs`):**
+  - Exploits unit L2-normalization (`|X_hat . P_hat| <= 1` -> exact tight `shift = 1 / tau_t`, eliminating the max pass) and exact rank-1 Sinkhorn scaling `Q[t, k] = u_t[t] * exp(Z_t[t, k]/tau_t - shift) * v_k[k]` keeping only `u_t [N_t]` + `v_k [K]` (`264 KiB` at `K=65,536`) with ZERO `[N, 65536]` HBM materialization.
+  - `strata_rt_sinkhorn_col_and_row_accum` (1 warp/CTA with `ctaid.x % N_t` staggered row indexing eliminating lockstep atomic contention), `strata_rt_dinov3_proto_fwd_chunk` (online LSE + CSR cross-crop/iBOT dot accum), `strata_rt_dinov3_proto_bwd_chunk` (in-place exact gradient transform with analytical zero-sync FP16 scale-boost), and `strata_rt_l2_norm_rows` / `strata_rt_l2_norm_bwd_rows` (in-place + `x_is_raw` mode avoiding duplicate `[K, D]`/`[N, D]` buffers). `0` spills across `sm_75`/`sm_80`/`sm_90` (`56`/`40`/`40` regs).
+- **Zero-Materialization High-AI `64×64` 8-Warp Tiled Tensor Core Gram Anchoring (`crates/strata-codegen-ptx/src/emit_gram_anchoring.rs`):**
+  - Computes BOTH exact scalar `L_gram = mean ||G_S_tilde - G_G_tilde||_F^2` (raw or positive-clamped `clamp_pos=1`) AND unscaled `dX_S_hat` in ONE `mma.sync` kernel launch (`16.0 KiB` XOR-swizzled SRAM, `Grid=(ceil(N/64), B, 1)`, `Block=(256, 1, 1)`, `80`/`76`/`71` regs, `0` spills across `sm_75`/`sm_80`/`sm_90`) with ZERO `[B, N, N]` HBM materialization at 224px, 512px, or 1024px! Keeps `E_tile` unscaled (`O(1)`) in SRAM so FP16 never underflows at high resolution, then applies `4 / (B*N^2)` + L2 Jacobian in-place in FP32.
+- **Fused Warp-Shuffle KoLeo Uniformity Regularizer (`crates/strata-codegen-ptx/src/emit_koleo.rs`):**
+  - Single-launch exact nearest-neighbor `-mean(log(||X_hat[i] - X_hat[j*]||_2 + eps))` + symmetric `i`/`j*` gradient scatter with `8 KiB` SRAM row cache and zero `[N, N]` HBM (`44`/`32`/`32` regs, `0` spills).
+- **Live RTX 2070 SUPER Verification (`m34_dinov3_losses.rs`, `bench/suites/race_m34_dinov3_losses.py`):**
+  - Live CUDA `torch.autograd.gradcheck` PASSED on ALL THREE losses; FP64/PyTorch parity `0.00e0`–`2.03e-6`.
+  - Live Head-to-Head vs PyTorch 2.6: **65k iBOT+Sinkhorn (`N=1024, D=256`)** `46.620 ms` (`149.0 MiB`) vs `53.911 ms` (`1,345.5 MiB`) = **`1.16×` faster & `9.03×` less VRAM**; **512px Gram Anchoring (`B=16, N=1024, D=768`)** `13.555 ms` (`96.1 MiB`) vs `19.451 ms` (`384.1 MiB`) = **`1.43×` faster & `4.00×` less VRAM**; **224px Gram** `2.033 ms` vs `3.613 ms` = **`1.78×` faster**; **KoLeo (`N=64, D=768`)** `0.515 ms` vs `2.425 ms` = **`4.70×` faster**.
+
 
 
 

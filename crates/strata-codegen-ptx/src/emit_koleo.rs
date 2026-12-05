@@ -1,0 +1,222 @@
+//! Milestone 34 — Fused Warp-Shuffle DINOv3 KoLeo Uniformity Regularizer Kernel.
+//!
+//! Computes exact KoLeo loss & exact nearest-neighbor gradient (pushing BOTH sample `i` AND
+//! its nearest neighbor `j*(i)` apart!) in ONE single kernel launch with **ZERO `[N, N]` HBM**:
+//!   `L_koleo = -(1 / N) * sum_{i=0}^{N-1} log(min_{j != i} ||X_hat[i] - X_hat[j]||_2 + eps)`
+//!
+//! Architecture:
+//! - Grid: `(N, 1, 1)`, Block: `(128, 1, 1)` (4 warps per sample `i`).
+//! - Caches `X_hat[i]` in `smem_xi` (`D <= 2048` -> `8 KiB` SRAM), streams `X_hat[j]` (`j != i`)
+//!   reducing exact Euclidean squared distance via `shfl.sync.bfly.b32`, accumulates `loss` via
+//!   1 atomic add per sample, and scatters exact `+delta` to `dX_hat[i]` and `-delta` to `dX_hat[j*]`.
+//! - Followed by `strata_rt_l2_norm_bwd_rows` for exact L2-normalization Jacobian projection.
+
+use std::fmt::Write;
+
+use crate::emit_gemm::ptx_f32_hex;
+use crate::target::{PtxError, PtxTarget};
+use crate::verify::verify_ptx;
+
+/// Emit standalone verified PTX containing the M34 KoLeo uniformity regularizer kernel.
+pub fn emit_koleo_only_ptx(target: PtxTarget) -> Result<String, PtxError> {
+    let mut out = crate::emit_header(target);
+    emit_koleo_kernels(&mut out);
+    verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
+    Ok(out)
+}
+
+/// Emit all M34 KoLeo uniformity kernels (`strata_rt_koleo_fwd_bwd`).
+pub(crate) fn emit_koleo_kernels(out: &mut String) {
+    let zero_hex = ptx_f32_hex(0.0);
+    let inf_hex = ptx_f32_hex(1e30);
+    let min_sq_hex = ptx_f32_hex(1e-12);
+    let min_d_hex = ptx_f32_hex(1e-8);
+    let neg_one_hex = ptx_f32_hex(-1.0);
+    let ln2_hex = ptx_f32_hex(std::f32::consts::LN_2);
+
+    let _ = writeln!(out, ".visible .entry strata_rt_koleo_fwd_bwd(");
+    let _ = writeln!(out, "    .param .u64 p_x_hat,");
+    let _ = writeln!(out, "    .param .u64 p_dx_hat,");
+    let _ = writeln!(out, "    .param .u64 p_loss_out,");
+    let _ = writeln!(out, "    .param .u32 p_n,");
+    let _ = writeln!(out, "    .param .u32 p_d,");
+    let _ = writeln!(out, "    .param .f32 p_eps,");
+    let _ = writeln!(out, "    .param .u32 p_need_grad");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<5>;");
+    let _ = writeln!(out, "    .reg .u32 %r<16>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<14>;");
+    let _ = writeln!(out, "    .reg .f32 %f<14>;");
+    let _ = writeln!(out, "    .shared .align 4 .b8 smem_xi[8192];"); // up to D=2048
+    let _ = writeln!(out, "    .shared .align 4 .b8 smem_r[16];");
+
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_x_hat];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_dx_hat];");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_loss_out];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_d];");
+    let _ = writeln!(out, "    ld.param.f32 %f0, [p_eps];");
+    let _ = writeln!(out, "    ld.param.u32 %r2, [p_need_grad];");
+
+    let _ = writeln!(out, "    mov.u32 %r3, %ctaid.x;"); // i
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r3, %r0;");
+    let _ = writeln!(out, "    setp.lt.u32 %p1, %r0, 2;");
+    let _ = writeln!(out, "    or.pred %p0, %p0, %p1;");
+    let _ = writeln!(out, "    @%p0 bra L_KL_EXIT;");
+
+    let _ = writeln!(out, "    mov.u32 %r4, %tid.x;");
+    let _ = writeln!(out, "    shr.u32 %r5, %r4, 5;");
+    let _ = writeln!(out, "    and.b32 %r6, %r4, 31;");
+
+    let _ = writeln!(out, "    mov.u64 %rd3, smem_xi;");
+    let _ = writeln!(out, "    mov.u64 %rd4, smem_r;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd5, %r3, %r1;");
+    let _ = writeln!(out, "    shl.b64 %rd5, %rd5, 2;");
+    let _ = writeln!(out, "    add.u64 %rd6, %rd0, %rd5;"); // &x_hat[i, 0]
+
+    // Cache x_hat[i] into smem_xi if d <= 2048
+    let _ = writeln!(out, "    setp.le.u32 %p2, %r1, 2048;");
+    let _ = writeln!(out, "    @!%p2 bra L_KL_SEARCH;");
+    let _ = writeln!(out, "    mov.u32 %r7, %r4;");
+    let _ = writeln!(out, "L_KL_CACHE:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r7, %r1;");
+    let _ = writeln!(out, "    @%p0 bra L_KL_CSYNC;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd7, %r7, 4;");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd6, %rd7;");
+    let _ = writeln!(out, "    ld.global.f32 %f1, [%rd8];");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd3, %rd7;");
+    let _ = writeln!(out, "    st.shared.f32 [%rd8], %f1;");
+    let _ = writeln!(out, "    add.u32 %r7, %r7, 128;");
+    let _ = writeln!(out, "    bra L_KL_CACHE;");
+    let _ = writeln!(out, "L_KL_CSYNC:");
+    let _ = writeln!(out, "    bar.sync 0;");
+
+    // Nearest-neighbor search over j = 0..N (j != i)
+    let _ = writeln!(out, "L_KL_SEARCH:");
+    let _ = writeln!(out, "    mov.f32 %f2, {inf_hex};"); // best_sq
+    let _ = writeln!(out, "    mov.u32 %r8, 0;"); // best_j
+    let _ = writeln!(out, "    mov.u32 %r9, 0;"); // j
+    let _ = writeln!(out, "L_KL_JLOOP:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r9, %r0;");
+    let _ = writeln!(out, "    @%p0 bra L_KL_DONE_SEARCH;");
+    let _ = writeln!(out, "    setp.eq.u32 %p0, %r9, %r3;");
+    let _ = writeln!(out, "    @%p0 bra L_KL_JNEXT;");
+
+    let _ = writeln!(out, "    mul.wide.u32 %rd9, %r9, %r1;");
+    let _ = writeln!(out, "    shl.b64 %rd9, %rd9, 2;");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd0, %rd9;"); // &x_hat[j, 0]
+
+    let _ = writeln!(out, "    mov.f32 %f3, {zero_hex};");
+    let _ = writeln!(out, "    mov.u32 %r7, %r4;");
+    let _ = writeln!(out, "L_KL_DLOOP:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r7, %r1;");
+    let _ = writeln!(out, "    @%p0 bra L_KL_DRED;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd7, %r7, 4;");
+    let _ = writeln!(out, "    @!%p2 bra L_KL_LDG;");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd3, %rd7;");
+    let _ = writeln!(out, "    ld.shared.f32 %f4, [%rd8];");
+    let _ = writeln!(out, "    bra L_KL_LDJ;");
+    let _ = writeln!(out, "L_KL_LDG:");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd6, %rd7;");
+    let _ = writeln!(out, "    ld.global.f32 %f4, [%rd8];");
+    let _ = writeln!(out, "L_KL_LDJ:");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd9, %rd7;");
+    let _ = writeln!(out, "    ld.global.f32 %f5, [%rd8];");
+    let _ = writeln!(out, "    sub.f32 %f4, %f4, %f5;");
+    let _ = writeln!(out, "    fma.rn.f32 %f3, %f4, %f4, %f3;");
+    let _ = writeln!(out, "    add.u32 %r7, %r7, 128;");
+    let _ = writeln!(out, "    bra L_KL_DLOOP;");
+
+    let _ = writeln!(out, "L_KL_DRED:");
+    for off in [16_u32, 8, 4, 2, 1] {
+        let _ = writeln!(
+            out,
+            "    shfl.sync.bfly.b32 %f4, %f3, {off}, 31, 0xffffffff;"
+        );
+        let _ = writeln!(out, "    add.f32 %f3, %f3, %f4;");
+    }
+    let _ = writeln!(out, "    setp.eq.u32 %p0, %r6, 0;");
+    let _ = writeln!(out, "    @!%p0 bra L_KL_RS1;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd7, %r5, 4;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd4, %rd7;");
+    let _ = writeln!(out, "    st.shared.f32 [%rd7], %f3;");
+    let _ = writeln!(out, "L_KL_RS1:");
+    let _ = writeln!(out, "    bar.sync 0;");
+    let _ = writeln!(out, "    ld.shared.f32 %f3, [%rd4];");
+    let _ = writeln!(out, "    ld.shared.f32 %f4, [%rd4+4];");
+    let _ = writeln!(out, "    add.f32 %f3, %f3, %f4;");
+    let _ = writeln!(out, "    ld.shared.f32 %f4, [%rd4+8];");
+    let _ = writeln!(out, "    add.f32 %f3, %f3, %f4;");
+    let _ = writeln!(out, "    ld.shared.f32 %f4, [%rd4+12];");
+    let _ = writeln!(out, "    add.f32 %f3, %f3, %f4;");
+    let _ = writeln!(out, "    bar.sync 0;");
+
+    let _ = writeln!(out, "    setp.lt.f32 %p0, %f3, %f2;");
+    let _ = writeln!(out, "    selp.f32 %f2, %f3, %f2, %p0;");
+    let _ = writeln!(out, "    selp.u32 %r8, %r9, %r8, %p0;");
+
+    let _ = writeln!(out, "L_KL_JNEXT:");
+    let _ = writeln!(out, "    add.u32 %r9, %r9, 1;");
+    let _ = writeln!(out, "    bra L_KL_JLOOP;");
+
+    // Compute d_min = sqrt(max(best_sq, 1e-12)), loss_i = -ln(d_min + eps) / N
+    let _ = writeln!(out, "L_KL_DONE_SEARCH:");
+    let _ = writeln!(out, "    max.f32 %f2, %f2, {min_sq_hex};");
+    let _ = writeln!(out, "    sqrt.rn.f32 %f6, %f2;"); // d_min
+    let _ = writeln!(out, "    add.f32 %f7, %f6, %f0;"); // d_min + eps
+    let _ = writeln!(out, "    cvt.rn.f32.u32 %f8, %r0;"); // N
+
+    let _ = writeln!(out, "    setp.eq.u32 %p0, %r4, 0;");
+    let _ = writeln!(out, "    @!%p0 bra L_KL_GRAD;");
+    let _ = writeln!(out, "    lg2.approx.f32 %f9, %f7;");
+    let _ = writeln!(out, "    mul.f32 %f9, %f9, {ln2_hex};");
+    let _ = writeln!(out, "    neg.f32 %f9, %f9;");
+    let _ = writeln!(out, "    div.rn.f32 %f9, %f9, %f8;");
+    let _ = writeln!(out, "    atom.global.add.f32 %f10, [%rd2], %f9;");
+
+    // Exact gradient push on BOTH i and best_j:
+    // coeff = -1.0 / (N * (d_min + eps) * max(d_min, 1e-8))
+    let _ = writeln!(out, "L_KL_GRAD:");
+    let _ = writeln!(out, "    setp.eq.u32 %p0, %r2, 0;");
+    let _ = writeln!(out, "    @%p0 bra L_KL_EXIT;");
+    let _ = writeln!(out, "    max.f32 %f11, %f6, {min_d_hex};");
+    let _ = writeln!(out, "    mul.f32 %f11, %f11, %f7;");
+    let _ = writeln!(out, "    mul.f32 %f11, %f11, %f8;");
+    let _ = writeln!(out, "    div.rn.f32 %f11, {neg_one_hex}, %f11;"); // coeff
+
+    let _ = writeln!(out, "    mul.wide.u32 %rd9, %r8, %r1;");
+    let _ = writeln!(out, "    shl.b64 %rd9, %rd9, 2;");
+    let _ = writeln!(out, "    add.u64 %rd10, %rd0, %rd9;"); // &x_hat[best_j, 0]
+    let _ = writeln!(out, "    add.u64 %rd11, %rd1, %rd5;"); // &dx_hat[i, 0]
+    let _ = writeln!(out, "    add.u64 %rd12, %rd1, %rd9;"); // &dx_hat[best_j, 0]
+
+    let _ = writeln!(out, "    mov.u32 %r7, %r4;");
+    let _ = writeln!(out, "L_KL_GLOOP:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r7, %r1;");
+    let _ = writeln!(out, "    @%p0 bra L_KL_EXIT;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd7, %r7, 4;");
+    let _ = writeln!(out, "    @!%p2 bra L_KL_GLDG;");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd3, %rd7;");
+    let _ = writeln!(out, "    ld.shared.f32 %f4, [%rd8];");
+    let _ = writeln!(out, "    bra L_KL_GLDJ;");
+    let _ = writeln!(out, "L_KL_GLDG:");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd6, %rd7;");
+    let _ = writeln!(out, "    ld.global.f32 %f4, [%rd8];");
+    let _ = writeln!(out, "L_KL_GLDJ:");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd10, %rd7;");
+    let _ = writeln!(out, "    ld.global.f32 %f5, [%rd8];");
+    let _ = writeln!(out, "    sub.f32 %f4, %f4, %f5;"); // x_hat[i] - x_hat[best_j]
+    let _ = writeln!(out, "    mul.f32 %f4, %f4, %f11;"); // +delta
+    let _ = writeln!(out, "    neg.f32 %f5, %f4;"); // -delta
+    let _ = writeln!(out, "    add.u64 %rd8, %rd11, %rd7;");
+    let _ = writeln!(out, "    atom.global.add.f32 %f12, [%rd8], %f4;");
+    let _ = writeln!(out, "    add.u64 %rd8, %rd12, %rd7;");
+    let _ = writeln!(out, "    atom.global.add.f32 %f12, [%rd8], %f5;");
+    let _ = writeln!(out, "    add.u32 %r7, %r7, 128;");
+    let _ = writeln!(out, "    bra L_KL_GLOOP;");
+
+    let _ = writeln!(out, "L_KL_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}

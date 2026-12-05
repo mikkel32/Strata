@@ -45,6 +45,9 @@ PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` +
 | Suite E | **FlashAttention-2 TC Fwd/Bwd (`D=128`, M27)** | `B=4,T=512,H=8,D=128` | **0.147 / 0.539** | **14.6 / 10.0** | 40.3% (Compute) | **16.1** | `0.176 / 0.772 ms` (FP16 SDPA) | **Strata `1.19×` Fwd / `1.43×` Bwd faster (`32 KiB` SRAM)** |
 | Suite H | **Zero-HBM Multi-Crop Aug+Patchify+iBOT (M33 Fwd+Bwd)** | `B=16: 32G 224px + 128L 96px` | **3.807** | — | — | **102.6** | `10.246 ms` (`171.7 MiB` PyTorch) | **Strata `2.69×` faster, `1.67×` less VRAM, `gradcheck` OK** |
 | Suite H | **Varlen Bidirectional TC FlashAttn-2 + 2D Axial RoPE (M33)** | `11,680 packed tok, D=768, H=12` | **2.220** | — | — | **70.4** | `13.423 ms` (`100.8 MiB` FP16 SDPA) | **Strata `6.05×` faster, `1.43×` less VRAM, `gradcheck` OK** |
+| Suite H | **65,536-Proto iBOT + 3-Iter Sinkhorn-Knopp (M34 Fwd+Bwd)** | `N=1024, D=256, K=65536` | **46.620** | — | — | **149.0** | `53.911 ms` (`1,345.5 MiB` PyTorch) | **Strata `1.16×` faster, `9.03×` less VRAM (`1.20 GiB` saved!)** |
+| Suite H | **512px Zero-Mat `64×64` TC Gram Anchoring (M34 Fwd+Bwd)** | `B=16, N=1024, D=768` | **13.555** | — | — | **96.1** | `19.451 ms` (`384.1 MiB` PyTorch) | **Strata `1.43×` faster, `4.00×` less VRAM (0 $N^2$ HBM!)** |
+| Suite H | **224px TC Gram Anchoring / KoLeo Uniformity (M34)** | `B=32,N=196` / `N=64,D=768` | **2.033 / 0.515** | — | — | **O(N·D)** | `3.613 / 2.425 ms` (PyTorch) | **Strata `1.78×` (Gram) / `4.70×` (KoLeo) faster, `gradcheck` OK** |
 | Suite E | KV-Cache `M=1` `t1.58 TwoBitFast` Decode | `4L D=256 E=8 (439.5 tok/s)` | **2.275** | — | — | 452.07 | N/A | **`2.28×` faster vs v3.0 (`192.7 tok/s`)** |
 
 ---

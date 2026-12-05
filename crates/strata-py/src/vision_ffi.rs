@@ -455,3 +455,373 @@ pub unsafe extern "C" fn strata_py_vit_gelu_bias_bwd(
         res.map_err(|e| e.to_string())
     })
 }
+
+// =============================================================================
+// Milestone 34 — Fused DINOv3 SSL Loss Engine C-ABI Exports
+// =============================================================================
+
+/// M34 Fused Row-Wise L2 Normalization.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_l2_norm_rows(
+    x_f32: u64,
+    x_hat_f32: u64,
+    x_hat_half: u64,
+    inv_norm: u64,
+    n: u32,
+    d: u32,
+    eps: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x_f32, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .l2_norm_rows_async(&bx, x_hat_f32, x_hat_half, inv_norm, n, d, eps);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M34 Exact Row-Wise L2-Normalization Jacobian Backward.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_l2_norm_bwd_rows(
+    dx_hat: u64,
+    x_or_hat: u64,
+    inv_norm: u64,
+    dx_out: u64,
+    n: u32,
+    d: u32,
+    scale: f32,
+    x_is_raw: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(dx_hat, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(x_or_hat, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(inv_norm, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(dx_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .l2_norm_bwd_rows_async(&b0, &b1, &b2, &b3, n, d, scale, x_is_raw != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M34 Fused 1-Pass Sinkhorn-Knopp Column Update + Row Sum Accumulation.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_sinkhorn_col_and_row_accum(
+    zt_chunk: u64,
+    u_t: u64,
+    v_k: u64,
+    row_sum: u64,
+    n_t: u32,
+    c_len: u32,
+    k_off: u32,
+    k_total: u32,
+    inv_tau_t: f32,
+    shift: f32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(zt_chunk, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(u_t, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(v_k, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(row_sum, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.sinkhorn_col_and_row_accum_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            n_t,
+            c_len,
+            k_off,
+            k_total,
+            inv_tau_t,
+            shift,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M34 Finalize Sinkhorn Row Scaling.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_sinkhorn_row_norm(
+    row_sum: u64,
+    u_t: u64,
+    n_t: u32,
+    scale: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(row_sum, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(u_t, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.sinkhorn_row_norm_async(&b0, &b1, n_t, scale);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M34 Chunked Student Online-LSE + Cross-Entropy Dot Accumulation.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_proto_fwd_chunk(
+    zs_chunk: u64,
+    zt_chunk: u64,
+    u_t: u64,
+    v_k: u64,
+    pair_off: u64,
+    pair_t: u64,
+    pair_w: u64,
+    m_s: u64,
+    l_s: u64,
+    dot_sum: u64,
+    n_s: u32,
+    c_len: u32,
+    k_off: u32,
+    inv_tau_s: f32,
+    inv_tau_t: f32,
+    shift: f32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(zs_chunk, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(zt_chunk, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(u_t, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(v_k, 1) };
+        let b4 = unsafe { s.borrow_device_ptr(pair_off, 1) };
+        let b5 = unsafe { s.borrow_device_ptr(pair_t, 1) };
+        let b6 = unsafe { s.borrow_device_ptr(pair_w, 1) };
+        let b7 = unsafe { s.borrow_device_ptr(m_s, 1) };
+        let b8 = unsafe { s.borrow_device_ptr(l_s, 1) };
+        let b9 = unsafe { s.borrow_device_ptr(dot_sum, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dinov3_proto_fwd_chunk_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            &b4,
+            &b5,
+            &b6,
+            &b7,
+            &b8,
+            &b9,
+            n_s,
+            c_len,
+            k_off,
+            inv_tau_s,
+            inv_tau_t,
+            shift,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M34 Finalize Chunked DINOv3 Prototype Loss & `lse_s`.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_proto_finalize_loss(
+    m_s: u64,
+    l_s: u64,
+    row_w: u64,
+    dot_sum: u64,
+    lse_s: u64,
+    loss_out: u64,
+    n_s: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(m_s, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(l_s, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(row_w, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(dot_sum, 1) };
+        let b4 = unsafe { s.borrow_device_ptr(lse_s, 1) };
+        let b5 = unsafe { s.borrow_device_ptr(loss_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .dinov3_proto_finalize_loss_async(&b0, &b1, &b2, &b3, &b4, &b5, n_s);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M34 Chunked In-Place Student Prototype Logit Gradient Transform.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_proto_bwd_chunk(
+    zs_chunk: u64,
+    zt_chunk: u64,
+    u_t: u64,
+    v_k: u64,
+    pair_off: u64,
+    pair_t: u64,
+    pair_w: u64,
+    row_w: u64,
+    lse_s: u64,
+    n_s: u32,
+    c_len: u32,
+    k_off: u32,
+    inv_tau_s: f32,
+    inv_tau_t: f32,
+    shift: f32,
+    grad_scale: f32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(zs_chunk, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(zt_chunk, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(u_t, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(v_k, 1) };
+        let b4 = unsafe { s.borrow_device_ptr(pair_off, 1) };
+        let b5 = unsafe { s.borrow_device_ptr(pair_t, 1) };
+        let b6 = unsafe { s.borrow_device_ptr(pair_w, 1) };
+        let b7 = unsafe { s.borrow_device_ptr(row_w, 1) };
+        let b8 = unsafe { s.borrow_device_ptr(lse_s, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dinov3_proto_bwd_chunk_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            &b4,
+            &b5,
+            &b6,
+            &b7,
+            &b8,
+            n_s,
+            c_len,
+            k_off,
+            inv_tau_s,
+            inv_tau_t,
+            shift,
+            grad_scale,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M34 Zero-Materialization Tiled TC Gram Anchoring Forward + Unscaled `dX_S_hat`.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_gram_anchoring_tc_fwd_bwd(
+    xs_hat_h: u64,
+    xg_hat_h: u64,
+    dx_hat_f32: u64,
+    loss_sq_sum: u64,
+    b: u32,
+    n: u32,
+    d: u32,
+    clamp_pos: u32,
+    need_grad: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(xs_hat_h, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(xg_hat_h, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(dx_hat_f32, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(loss_sq_sum, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.gram_anchoring_tc_fwd_bwd_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            b,
+            n,
+            d,
+            clamp_pos != 0,
+            need_grad != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M34 Fused Warp-Shuffle KoLeo Uniformity Regularizer Forward + `dX_hat`.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_koleo_fwd_bwd(
+    x_hat: u64,
+    dx_hat: u64,
+    loss_out: u64,
+    n: u32,
+    d: u32,
+    eps: f32,
+    need_grad: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(x_hat, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(dx_hat, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(loss_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .koleo_fwd_bwd_async(&b0, &b1, &b2, n, d, eps, need_grad != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

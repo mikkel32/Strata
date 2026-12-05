@@ -464,6 +464,54 @@ class StrataLib:
         ]
         c.strata_py_vit_gelu_bias_bwd.restype = _C_I32
 
+        # Milestone 34: Fused DINOv3 SSL Loss Engine (65k Proto/Sinkhorn, Tiled TC Gram, KoLeo)
+        c.strata_py_l2_norm_rows.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_l2_norm_rows.restype = _C_I32
+
+        c.strata_py_l2_norm_bwd_rows.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_l2_norm_bwd_rows.restype = _C_I32
+
+        c.strata_py_sinkhorn_col_and_row_accum.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_sinkhorn_col_and_row_accum.restype = _C_I32
+
+        c.strata_py_sinkhorn_row_norm.argtypes = [_C_U64, _C_U64, _C_U32, _C_F32, _C_U64]
+        c.strata_py_sinkhorn_row_norm.restype = _C_I32
+
+        c.strata_py_dinov3_proto_fwd_chunk.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dinov3_proto_fwd_chunk.restype = _C_I32
+
+        c.strata_py_dinov3_proto_finalize_loss.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U64,
+        ]
+        c.strata_py_dinov3_proto_finalize_loss.restype = _C_I32
+
+        c.strata_py_dinov3_proto_bwd_chunk.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dinov3_proto_bwd_chunk.restype = _C_I32
+
+        c.strata_py_gram_anchoring_tc_fwd_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_gram_anchoring_tc_fwd_bwd.restype = _C_I32
+
+        c.strata_py_koleo_fwd_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_koleo_fwd_bwd.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

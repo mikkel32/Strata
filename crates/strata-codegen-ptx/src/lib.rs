@@ -1,4 +1,5 @@
 mod emit_chunked_ce;
+mod emit_dinov3_proto_loss;
 mod emit_flash_attn;
 mod emit_flash_attn_tc;
 mod emit_flash_attn_tc_bwd;
@@ -6,9 +7,11 @@ mod emit_fused;
 mod emit_gated_recurrence;
 mod emit_gated_recurrence_bwd;
 mod emit_gemm;
+mod emit_gram_anchoring;
 mod emit_hw_probe;
 mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;
+mod emit_koleo;
 mod emit_megakernel;
 mod emit_mma;
 mod emit_mma_splitk;
@@ -39,11 +42,14 @@ use strata_ir::{
 use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_types::{MemoryTier, ReduceKind, ValueType};
 
+pub use emit_dinov3_proto_loss::emit_dinov3_proto_loss_only_ptx;
 pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
 pub use emit_fused::emit_fused_plans_ptx;
 pub use emit_gated_recurrence::emit_gated_recurrence_only_ptx;
+pub use emit_gram_anchoring::emit_gram_anchoring_only_ptx;
 pub use emit_hw_probe::emit_hw_probe_only_ptx;
 pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
+pub use emit_koleo::emit_koleo_only_ptx;
 pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_megakernel_ptx};
 pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
@@ -69,6 +75,12 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_varlen_vit_attn::emit_varlen_vit_attn_kernels(target, &mut out);
     out.push('\n');
     emit_vit_epilogue::emit_vit_epilogue_kernels(&mut out);
+    out.push('\n');
+    emit_dinov3_proto_loss::emit_dinov3_proto_loss_kernels(target, &mut out);
+    out.push('\n');
+    emit_gram_anchoring::emit_gram_anchoring_kernels(target, &mut out);
+    out.push('\n');
+    emit_koleo::emit_koleo_kernels(&mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

@@ -551,4 +551,411 @@ impl<'a> GpuKernelLib<'a> {
             &mut params,
         )
     }
+
+    // -------------------------------------------------------------------------
+    // Milestone 34 — Fused DINOv3 SSL Loss Engine (65k Proto/Sinkhorn, Gram, KoLeo)
+    // -------------------------------------------------------------------------
+
+    /// M34 Fused Row-Wise L2 Normalization (`f32 -> optional f32 + optional half + optional inv_norm`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn l2_norm_rows_async(
+        &self,
+        x_f32: &DeviceBuffer,
+        x_hat_f32_ptr: u64,
+        x_hat_half_ptr: u64,
+        inv_norm_ptr: u64,
+        n: u32,
+        d: u32,
+        eps: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = x_f32.as_device_ptr();
+        let (mut p1, mut p2, mut p3) = (x_hat_f32_ptr, x_hat_half_ptr, inv_norm_ptr);
+        let (mut pn, mut pd, mut pe) = (n, d, eps);
+        let mut params: [*mut c_void; 7] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pe as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_l2_norm_rows",
+            (n, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M34 Exact Row-Wise L2-Normalization Jacobian Backward (`scale * inv_norm * (dx_hat - <x_hat,dx_hat>*x_hat)`).
+    /// When `x_is_raw` is true, `x_or_hat` holds unnormalized `x` (avoids duplicating `x_hat_f32`!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn l2_norm_bwd_rows_async(
+        &self,
+        dx_hat: &DeviceBuffer,
+        x_or_hat: &DeviceBuffer,
+        inv_norm: &DeviceBuffer,
+        dx_out: &DeviceBuffer,
+        n: u32,
+        d: u32,
+        scale: f32,
+        x_is_raw: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = dx_hat.as_device_ptr();
+        let mut p1 = x_or_hat.as_device_ptr();
+        let mut p2 = inv_norm.as_device_ptr();
+        let mut p3 = dx_out.as_device_ptr();
+        let (mut pn, mut pd, mut ps, mut pr) = (n, d, scale, u32::from(x_is_raw));
+        let mut params: [*mut c_void; 8] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut ps as *mut f32).cast(),
+            (&mut pr as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_l2_norm_bwd_rows",
+            (n, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M34 Fused 1-Pass Sinkhorn-Knopp Column Update + Row Sum Accumulation on chunk `[N_t, c_len]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sinkhorn_col_and_row_accum_async(
+        &self,
+        zt_chunk: &DeviceBuffer,
+        u_t: &DeviceBuffer,
+        v_k: &DeviceBuffer,
+        row_sum: &DeviceBuffer,
+        n_t: u32,
+        c_len: u32,
+        k_off: u32,
+        k_total: u32,
+        inv_tau_t: f32,
+        shift: f32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = zt_chunk.as_device_ptr();
+        let mut p1 = u_t.as_device_ptr();
+        let mut p2 = v_k.as_device_ptr();
+        let mut p3 = row_sum.as_device_ptr();
+        let (mut pnt, mut pcl, mut pko, mut pkt, mut pit, mut psh, mut pih) = (
+            n_t,
+            c_len,
+            k_off,
+            k_total,
+            inv_tau_t,
+            shift,
+            u32::from(is_half),
+        );
+        let mut params: [*mut c_void; 11] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pnt as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pko as *mut u32).cast(),
+            (&mut pkt as *mut u32).cast(),
+            (&mut pit as *mut f32).cast(),
+            (&mut psh as *mut f32).cast(),
+            (&mut pih as *mut u32).cast(),
+        ];
+        // 1 warp per CTA -> saturates all SMs at C=1024..4096 while keeping in-warp shuffle reduction!
+        self.launch_vision(
+            "strata_rt_sinkhorn_col_and_row_accum",
+            (c_len.div_ceil(32), 1, 1),
+            (32, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M34 Finalize Sinkhorn Row Scaling (`u_t[t] = scale / max(row_sum[t], 1e-12)`).
+    pub fn sinkhorn_row_norm_async(
+        &self,
+        row_sum: &DeviceBuffer,
+        u_t: &DeviceBuffer,
+        n_t: u32,
+        scale: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = row_sum.as_device_ptr();
+        let mut p1 = u_t.as_device_ptr();
+        let (mut pnt, mut ps) = (n_t, scale);
+        let mut params: [*mut c_void; 4] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut pnt as *mut u32).cast(),
+            (&mut ps as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_sinkhorn_row_norm",
+            (n_t.div_ceil(128), 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M34 Chunked Student Online-LSE + Sinkhorn Cross-Entropy Dot Accumulation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_proto_fwd_chunk_async(
+        &self,
+        zs_chunk: &DeviceBuffer,
+        zt_chunk: &DeviceBuffer,
+        u_t: &DeviceBuffer,
+        v_k: &DeviceBuffer,
+        pair_off: &DeviceBuffer,
+        pair_t: &DeviceBuffer,
+        pair_w: &DeviceBuffer,
+        m_s: &DeviceBuffer,
+        l_s: &DeviceBuffer,
+        dot_sum: &DeviceBuffer,
+        n_s: u32,
+        c_len: u32,
+        k_off: u32,
+        inv_tau_s: f32,
+        inv_tau_t: f32,
+        shift: f32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = zs_chunk.as_device_ptr();
+        let mut p1 = zt_chunk.as_device_ptr();
+        let mut p2 = u_t.as_device_ptr();
+        let mut p3 = v_k.as_device_ptr();
+        let mut p4 = pair_off.as_device_ptr();
+        let mut p5 = pair_t.as_device_ptr();
+        let mut p6 = pair_w.as_device_ptr();
+        let mut p7 = m_s.as_device_ptr();
+        let mut p8 = l_s.as_device_ptr();
+        let mut p9 = dot_sum.as_device_ptr();
+        let (mut pns, mut pcl, mut pko, mut pits, mut pitt, mut psh, mut pih) = (
+            n_s,
+            c_len,
+            k_off,
+            inv_tau_s,
+            inv_tau_t,
+            shift,
+            u32::from(is_half),
+        );
+        let mut params: [*mut c_void; 17] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut p9 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pko as *mut u32).cast(),
+            (&mut pits as *mut f32).cast(),
+            (&mut pitt as *mut f32).cast(),
+            (&mut psh as *mut f32).cast(),
+            (&mut pih as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_proto_fwd_chunk",
+            (n_s, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M34 Finalize Chunked DINOv3 Prototype Loss & `lse_s` (zeros `loss_out` first).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_proto_finalize_loss_async(
+        &self,
+        m_s: &DeviceBuffer,
+        l_s: &DeviceBuffer,
+        row_w: &DeviceBuffer,
+        dot_sum: &DeviceBuffer,
+        lse_s: &DeviceBuffer,
+        loss_out: &DeviceBuffer,
+        n_s: u32,
+    ) -> Result<(), RuntimeError> {
+        self.fill_f32(loss_out, 0.0, 1)?;
+        let mut p0 = m_s.as_device_ptr();
+        let mut p1 = l_s.as_device_ptr();
+        let mut p2 = row_w.as_device_ptr();
+        let mut p3 = dot_sum.as_device_ptr();
+        let mut p4 = lse_s.as_device_ptr();
+        let mut p5 = loss_out.as_device_ptr();
+        let mut pns = n_s;
+        let mut params: [*mut c_void; 7] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_proto_finalize_loss",
+            (n_s.div_ceil(128).max(1), 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M34 Chunked In-Place Student Prototype Logit Gradient Transform (`zs_chunk <- G_chunk`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_proto_bwd_chunk_async(
+        &self,
+        zs_chunk: &DeviceBuffer,
+        zt_chunk: &DeviceBuffer,
+        u_t: &DeviceBuffer,
+        v_k: &DeviceBuffer,
+        pair_off: &DeviceBuffer,
+        pair_t: &DeviceBuffer,
+        pair_w: &DeviceBuffer,
+        row_w: &DeviceBuffer,
+        lse_s: &DeviceBuffer,
+        n_s: u32,
+        c_len: u32,
+        k_off: u32,
+        inv_tau_s: f32,
+        inv_tau_t: f32,
+        shift: f32,
+        grad_scale: f32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = zs_chunk.as_device_ptr();
+        let mut p1 = zt_chunk.as_device_ptr();
+        let mut p2 = u_t.as_device_ptr();
+        let mut p3 = v_k.as_device_ptr();
+        let mut p4 = pair_off.as_device_ptr();
+        let mut p5 = pair_t.as_device_ptr();
+        let mut p6 = pair_w.as_device_ptr();
+        let mut p7 = row_w.as_device_ptr();
+        let mut p8 = lse_s.as_device_ptr();
+        let (mut pns, mut pcl, mut pko, mut pits, mut pitt, mut psh, mut pgl, mut pih) = (
+            n_s,
+            c_len,
+            k_off,
+            inv_tau_s,
+            inv_tau_t,
+            shift,
+            grad_scale,
+            u32::from(is_half),
+        );
+        let mut params: [*mut c_void; 17] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pko as *mut u32).cast(),
+            (&mut pits as *mut f32).cast(),
+            (&mut pitt as *mut f32).cast(),
+            (&mut psh as *mut f32).cast(),
+            (&mut pgl as *mut f32).cast(),
+            (&mut pih as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_proto_bwd_chunk",
+            (c_len.div_ceil(128), n_s, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M34 Zero-Materialization Tiled Tensor Core Gram Anchoring Forward + Unscaled `dX_S_hat`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gram_anchoring_tc_fwd_bwd_async(
+        &self,
+        xs_hat_h: &DeviceBuffer,
+        xg_hat_h: &DeviceBuffer,
+        dx_hat_f32: &DeviceBuffer,
+        loss_sq_sum: &DeviceBuffer,
+        b: u32,
+        n: u32,
+        d: u32,
+        clamp_pos: bool,
+        need_grad: bool,
+    ) -> Result<(), RuntimeError> {
+        if d == 0 || !d.is_multiple_of(8) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "gram_anchoring_tc requires D % 8 == 0, got {d}"
+            )));
+        }
+        self.fill_f32(loss_sq_sum, 0.0, 1)?;
+        if need_grad {
+            self.fill_f32(dx_hat_f32, 0.0, b * n * d)?;
+        }
+        let mut p0 = xs_hat_h.as_device_ptr();
+        let mut p1 = xg_hat_h.as_device_ptr();
+        let mut p2 = dx_hat_f32.as_device_ptr();
+        let mut p3 = loss_sq_sum.as_device_ptr();
+        let (mut pb, mut pn, mut pd, mut pcp, mut png) =
+            (b, n, d, u32::from(clamp_pos), u32::from(need_grad));
+        let mut params: [*mut c_void; 9] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pb as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pcp as *mut u32).cast(),
+            (&mut png as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_gram_anchoring_tc_fwd_bwd",
+            (n.div_ceil(64), b, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M34 Fused Warp-Shuffle KoLeo Uniformity Regularizer Forward + `dX_hat` Backward.
+    #[allow(clippy::too_many_arguments)]
+    pub fn koleo_fwd_bwd_async(
+        &self,
+        x_hat: &DeviceBuffer,
+        dx_hat: &DeviceBuffer,
+        loss_out: &DeviceBuffer,
+        n: u32,
+        d: u32,
+        eps: f32,
+        need_grad: bool,
+    ) -> Result<(), RuntimeError> {
+        self.fill_f32(loss_out, 0.0, 1)?;
+        if need_grad {
+            self.fill_f32(dx_hat, 0.0, n * d)?;
+        }
+        let mut p0 = x_hat.as_device_ptr();
+        let mut p1 = dx_hat.as_device_ptr();
+        let mut p2 = loss_out.as_device_ptr();
+        let (mut pn, mut pd, mut pe, mut png) = (n, d, eps, u32::from(need_grad));
+        let mut params: [*mut c_void; 7] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pe as *mut f32).cast(),
+            (&mut png as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_koleo_fwd_bwd",
+            (n, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
 }
