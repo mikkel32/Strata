@@ -333,6 +333,17 @@ let state = for i in 0..N step S init(acc = init_val) {
   4. Verified PTX 8.0+ emission for `sm_80` and `sm_90` (plus live NVIDIA driver JIT compilation when CUDA hardware is present).
   5. Static A100 roofline proof (`B=8,T=2048,D=1024`) demonstrating lower HBM traffic and higher arithmetic intensity for packed `t1.58` vs dense BF16.
 
+---
+
+## 13. Strata 2.0 Extensions — Milestone 8 (HPC Register-Tiled & Tensor Core PTX Codegen)
+
+- **2D Register-Tiled FP32 GEMM (`128x128x8`, `8x8` micro-tile, `block=(16,16,1)`):**
+  - Emits 128-bit vectorized global I/O (`ld.global.v4.u32` / `st.global.v4.f32`, plus 16-byte `cp.async.ca.shared.global` on `sm_80`/`sm_90`) with predicated scalar edge fallbacks for arbitrary `(M, K, N)`.
+  - Uses double-buffered strided-64 bank-conflict-free SRAM (`16 KB`) with zero inner-loop address ALU and a single `bar.sync 0` per K-tile.
+- **Warp-Level Tensor Core GEMM (`<name>_tc`, `64x64x32`, `block=(128,1,1)`, 4 warps):**
+  - Emits `ldmatrix.sync.aligned.m8n8.x4.shared.b16` (A) and `ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16` (B) reading from XOR-swizzled double-buffered SRAM (`16 KB`), feeding `mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32` (`sm_75`) and `mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32` (`sm_80`/`sm_90`).
+  - Strictly validated by `strata_codegen_ptx::verify_ptx` (enforcing `.aligned`, operand counts, register type compatibility, special-register `mov`-only rules, and SM legality).
+
 
 
 

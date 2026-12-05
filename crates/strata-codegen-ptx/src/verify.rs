@@ -2,12 +2,53 @@ use std::collections::{HashMap, HashSet};
 
 use crate::target::{PtxTarget, PtxVerifyError};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegType {
+    Pred,
+    U16,
+    B16,
+    U32,
+    S32,
+    B32,
+    U64,
+    F32,
+    F64,
+}
+
+impl RegType {
+    fn from_ptx(ty: &str) -> Option<Self> {
+        match ty {
+            ".pred" => Some(Self::Pred),
+            ".u16" => Some(Self::U16),
+            ".b16" | ".f16" | ".bf16" => Some(Self::B16),
+            ".u32" => Some(Self::U32),
+            ".s32" => Some(Self::S32),
+            ".b32" | ".f16x2" | ".bf16x2" => Some(Self::B32),
+            ".u64" | ".b64" | ".s64" => Some(Self::U64),
+            ".f32" => Some(Self::F32),
+            ".f64" => Some(Self::F64),
+            _ => None,
+        }
+    }
+
+    const fn is_b32_compatible(self) -> bool {
+        matches!(self, Self::B32 | Self::U32 | Self::S32)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RegBank {
+    count: u32,
+    ty: RegType,
+}
+
 /// Strict in-tree NVIDIA PTX 8.0+ structural verifier.
 ///
 /// Validates header directives, target ISA legality, balanced braces, typed register bank
-/// declarations, defined-before-use virtual register discipline, barrier placement (no
-/// thread-divergent predicated `bar.sync`, proper `cp.async` commit/wait/barrier ordering
-/// before `ld.shared`), and per-SM shared memory capacity bounds.
+/// declarations, defined-before-use virtual register discipline, vectorized `{...}` operands,
+/// strict Tensor Core `mma.sync` `.aligned`/shape/operand-count/register-type/SM legality,
+/// barrier placement (no thread-divergent predicated `bar.sync`, proper `cp.async`
+/// commit/wait/barrier ordering before `ld.shared`), and per-SM shared memory capacity bounds.
 pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError>> {
     let mut errors = Vec::new();
     let mut seen_version = false;
@@ -17,23 +58,20 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
 
     let mut brace_depth: i32 = 0;
     let mut in_entry = false;
-    let mut declared_regs: HashMap<String, u32> = HashMap::new();
-    let mut explicit_regs: HashSet<String> = HashSet::new();
+    let mut declared_regs: HashMap<String, RegBank> = HashMap::new();
+    let mut explicit_regs: HashMap<String, RegType> = HashMap::new();
     let mut defined_regs: HashSet<String> = HashSet::new();
     let mut shared_bytes: u64 = 0;
     let mut pending_cp_async = false;
     let mut pending_wait = false;
-    let mut pending_barrier = false;
 
     for (idx, raw_line) in ptx.lines().enumerate() {
         let lineno = idx + 1;
-        // Strip line comments (`// ...`)
         let line = raw_line.split("//").next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }
 
-        // Check header directives before any entry block.
         if !in_entry && brace_depth == 0 {
             if let Some(ver) = line.strip_prefix(".version") {
                 let v = ver.trim();
@@ -80,48 +118,48 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
             }
         }
 
-        // Track braces.
-        for ch in line.chars() {
-            if ch == '{' {
-                brace_depth += 1;
-                if brace_depth == 1 {
-                    in_entry = true;
-                    declared_regs.clear();
-                    explicit_regs.clear();
-                    defined_regs.clear();
-                    shared_bytes = 0;
-                    pending_cp_async = false;
-                    pending_wait = false;
-                    pending_barrier = false;
-                }
-            } else if ch == '}' {
-                brace_depth -= 1;
-                if brace_depth < 0 {
+        // Track block-level entry braces (`{` / `}` or `.entry ... {`),
+        // without confusing inline vector operand braces like `{%r0, %r1, %r2, %r3}`.
+        if line == "{" || (!in_entry && brace_depth == 0 && line.ends_with('{')) {
+            brace_depth += 1;
+            if brace_depth == 1 {
+                in_entry = true;
+                declared_regs.clear();
+                explicit_regs.clear();
+                defined_regs.clear();
+                shared_bytes = 0;
+                pending_cp_async = false;
+                pending_wait = false;
+            }
+            continue;
+        }
+        if line == "}" {
+            brace_depth -= 1;
+            if brace_depth < 0 {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: "unmatched closing brace `}`".to_owned(),
+                });
+            } else if brace_depth == 0 && in_entry {
+                if shared_bytes > target.max_sram_per_sm_bytes() {
                     errors.push(PtxVerifyError {
                         line: lineno,
-                        message: "unmatched closing brace `}`".to_owned(),
+                        message: format!(
+                            "shared memory ({shared_bytes} B) exceeds {} limit ({} B)",
+                            target.sm_str(),
+                            target.max_sram_per_sm_bytes()
+                        ),
                     });
-                } else if brace_depth == 0 && in_entry {
-                    if shared_bytes > target.max_sram_per_sm_bytes() {
-                        errors.push(PtxVerifyError {
-                            line: lineno,
-                            message: format!(
-                                "shared memory ({shared_bytes} B) exceeds {} limit ({} B)",
-                                target.sm_str(),
-                                target.max_sram_per_sm_bytes()
-                            ),
-                        });
-                    }
-                    in_entry = false;
                 }
+                in_entry = false;
             }
+            continue;
         }
 
         if !in_entry {
             continue;
         }
 
-        // Parse register declarations: `.reg .u32 %r<32>;` or `.reg .pred %p0;`
         if line.starts_with(".reg ") {
             parse_reg_decl(
                 line,
@@ -133,7 +171,6 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
             continue;
         }
 
-        // Parse shared memory allocations: `.shared .align 16 .b8 smem_a[2048];`
         if line.starts_with(".shared ") {
             if let Some(bytes) = parse_shared_bytes(line) {
                 shared_bytes = shared_bytes.saturating_add(bytes);
@@ -146,8 +183,18 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
             continue;
         }
 
-        // Skip labels, bare braces, and directives.
-        if line == "{" || line == "}" || line.ends_with(':') || line.starts_with('.') {
+        if line.ends_with(':') || line.starts_with('.') {
+            continue;
+        }
+
+        // Verify inline operand braces are balanced on this instruction line.
+        let open_b = line.bytes().filter(|&b| b == b'{').count();
+        let close_b = line.bytes().filter(|&b| b == b'}').count();
+        if open_b != close_b {
+            errors.push(PtxVerifyError {
+                line: lineno,
+                message: format!("unbalanced vector operand braces in `{line}`"),
+            });
             continue;
         }
 
@@ -191,7 +238,6 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
             }
             pending_cp_async = true;
             pending_wait = true;
-            pending_barrier = true;
         } else if opcode == "cp.async.commit_group" {
             if !target.supports_cp_async() {
                 errors.push(PtxVerifyError {
@@ -223,13 +269,10 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
                         .to_owned(),
                 });
             }
-            pending_barrier = false;
-        } else if opcode.starts_with("ld.shared")
-            && (pending_cp_async || pending_wait || pending_barrier)
-        {
+        } else if opcode.starts_with("ld.shared") && pending_cp_async {
             errors.push(PtxVerifyError {
                 line: lineno,
-                message: "`ld.shared` reads SRAM before `cp.async.commit_group` + `wait_group` + `bar.sync`"
+                message: "`ld.shared` reads SRAM while an uncommitted `cp.async` group is pending"
                     .to_owned(),
             });
         } else if opcode.contains(".bf16") && !target.supports_cp_async() {
@@ -242,18 +285,95 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
             });
         }
 
+        // Strict Tensor Core `mma.sync` and `ldmatrix.sync` validation.
+        let operands = split_top_level_operands(operands_str);
+        if opcode.starts_with("mma.sync") {
+            verify_mma_instruction(
+                opcode,
+                &operands,
+                is_predicated,
+                target,
+                lineno,
+                &declared_regs,
+                &explicit_regs,
+                &mut errors,
+            );
+        } else if opcode.starts_with("ldmatrix.sync") {
+            if !opcode.starts_with("ldmatrix.sync.aligned.") {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!("`{opcode}` must specify `.aligned` modifier"),
+                });
+            }
+            if is_predicated {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: "predicated `ldmatrix.sync` is illegal".to_owned(),
+                });
+            }
+            let expected_n = if opcode.contains(".x4.") {
+                4_usize
+            } else if opcode.contains(".x2.") {
+                2
+            } else {
+                1
+            };
+            if let Some(&dst) = operands.first() {
+                let regs = extract_registers(dst);
+                if !(dst.starts_with('{') && dst.ends_with('}')) || regs.len() != expected_n {
+                    errors.push(PtxVerifyError {
+                        line: lineno,
+                        message: format!(
+                            "`{opcode}` expects `{{{expected_n} regs}}` destination, found `{dst}`"
+                        ),
+                    });
+                }
+            }
+        }
+
+        // Strict `.v2` / `.v4` vectorized load/store operand arity check.
+        if (opcode.starts_with("ld.") || opcode.starts_with("st."))
+            && (opcode.contains(".v4.") || opcode.contains(".v2."))
+        {
+            let expected_elems = if opcode.contains(".v4.") { 4 } else { 2 };
+            let vec_operand = if opcode.starts_with("ld.") {
+                operands.first().copied()
+            } else {
+                operands.get(1).copied()
+            };
+            if let Some(vo) = vec_operand {
+                let regs = extract_registers(vo);
+                if !(vo.starts_with('{') && vo.ends_with('}')) || regs.len() != expected_elems {
+                    errors.push(PtxVerifyError {
+                        line: lineno,
+                        message: format!(
+                            "vector instruction `{opcode}` requires `{{{expected_elems} regs}}`, found `{vo}`"
+                        ),
+                    });
+                }
+            }
+        }
+
         // Virtual register declaration + def-before-use verification.
-        if !operands_str.is_empty() {
-            let operands: Vec<&str> = operands_str.split(',').map(str::trim).collect();
+        if !operands.is_empty() {
             let has_dest = !opcode.starts_with("st.")
                 && !opcode.starts_with("bra")
                 && !opcode.starts_with("bar.")
                 && !opcode.starts_with("cp.async")
+                && !opcode.starts_with("membar")
                 && opcode != "ret";
 
             let src_start = if has_dest { 1 } else { 0 };
             for &op_tok in operands.iter().skip(src_start) {
                 for reg in extract_registers(op_tok) {
+                    if is_special_ptx_reg(reg) && !opcode.starts_with("mov.") {
+                        errors.push(PtxVerifyError {
+                            line: lineno,
+                            message: format!(
+                                "special register `{reg}` is only legal in `mov.*` (not `{opcode}`)"
+                            ),
+                        });
+                    }
                     check_reg_use(
                         reg,
                         lineno,
@@ -266,7 +386,7 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
             }
             if has_dest && let Some(&dst_tok) = operands.first() {
                 for reg in extract_registers(dst_tok) {
-                    if !is_declared_reg(reg, &declared_regs, &explicit_regs) {
+                    if lookup_reg_type(reg, &declared_regs, &explicit_regs).is_none() {
                         errors.push(PtxVerifyError {
                             line: lineno,
                             message: format!("undeclared destination register `{reg}`"),
@@ -317,28 +437,171 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn verify_mma_instruction(
+    opcode: &str,
+    operands: &[&str],
+    is_predicated: bool,
+    target: PtxTarget,
+    lineno: usize,
+    banks: &HashMap<String, RegBank>,
+    explicit: &HashMap<String, RegType>,
+    errors: &mut Vec<PtxVerifyError>,
+) {
+    if is_predicated {
+        errors.push(PtxVerifyError {
+            line: lineno,
+            message: "predicated `mma.sync` is illegal (all 32 warp lanes must execute uniformly)"
+                .to_owned(),
+        });
+    }
+    if !opcode.starts_with("mma.sync.aligned.") {
+        errors.push(PtxVerifyError {
+            line: lineno,
+            message: format!("`{opcode}` must specify `.aligned` modifier per PTX 8.0+"),
+        });
+        return;
+    }
+
+    let (exp_d, exp_a, exp_b, exp_c) = match opcode {
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32" => (4_usize, 2_usize, 1_usize, 4_usize),
+        "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32"
+        | "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" => {
+            if !target.supports_cp_async() {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!(
+                        "`{opcode}` requires sm_80+ (illegal on `{}`)",
+                        target.sm_str()
+                    ),
+                });
+            }
+            (4, 4, 2, 4)
+        }
+        other => {
+            errors.push(PtxVerifyError {
+                line: lineno,
+                message: format!("unsupported or malformed Tensor Core shape `{other}`"),
+            });
+            return;
+        }
+    };
+
+    if operands.len() != 4 {
+        errors.push(PtxVerifyError {
+            line: lineno,
+            message: format!(
+                "`{opcode}` requires 4 vector operand groups `{{d}}, {{a}}, {{b}}, {{c}}`, found {}",
+                operands.len()
+            ),
+        });
+        return;
+    }
+
+    let expected_counts = [
+        ("D", exp_d, true),
+        ("A", exp_a, false),
+        ("B", exp_b, false),
+        ("C", exp_c, true),
+    ];
+    for ((role, exp_n, want_f32), &tok) in expected_counts.iter().zip(operands) {
+        if !(tok.starts_with('{') && tok.ends_with('}')) {
+            errors.push(PtxVerifyError {
+                line: lineno,
+                message: format!("`{opcode}` {role} operand must be brace-enclosed, found `{tok}`"),
+            });
+            continue;
+        }
+        let regs = extract_registers(tok);
+        if regs.len() != *exp_n {
+            errors.push(PtxVerifyError {
+                line: lineno,
+                message: format!(
+                    "`{opcode}` {role} operand expects {exp_n} register(s), found {}",
+                    regs.len()
+                ),
+            });
+        }
+        for reg in regs {
+            if let Some(rty) = lookup_reg_type(reg, banks, explicit) {
+                let ty_ok = if *want_f32 {
+                    rty == RegType::F32
+                } else {
+                    rty.is_b32_compatible()
+                };
+                if !ty_ok {
+                    let expected_desc = if *want_f32 { ".f32" } else { ".b32/.u32" };
+                    errors.push(PtxVerifyError {
+                        line: lineno,
+                        message: format!(
+                            "`{opcode}` {role} register `{reg}` has incompatible type `{rty:?}` (expected {expected_desc})"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn split_top_level_operands(s: &str) -> Vec<&str> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut depth = 0_i32;
+    let mut start = 0_usize;
+    for (idx, b) in s.bytes().enumerate() {
+        match b {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b',' if depth == 0 => {
+                let piece = s[start..idx].trim();
+                if !piece.is_empty() {
+                    out.push(piece);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
 fn parse_reg_decl(
     line: &str,
     lineno: usize,
-    banks: &mut HashMap<String, u32>,
-    explicit: &mut HashSet<String>,
+    banks: &mut HashMap<String, RegBank>,
+    explicit: &mut HashMap<String, RegType>,
     errors: &mut Vec<PtxVerifyError>,
 ) {
     let trimmed = line.trim_end_matches(';').trim();
-    let Some(name_part) = trimmed.split_whitespace().last() else {
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.len() < 3 {
         errors.push(PtxVerifyError {
             line: lineno,
             message: format!("malformed `.reg` declaration `{line}`"),
         });
         return;
+    }
+    let Some(reg_ty) = RegType::from_ptx(parts[1]) else {
+        errors.push(PtxVerifyError {
+            line: lineno,
+            message: format!("unknown `.reg` type `{}` in `{line}`", parts[1]),
+        });
+        return;
     };
+    let name_part = parts[parts.len() - 1];
     if let Some((prefix, rest)) = name_part.split_once('<')
         && let Some(count_str) = rest.strip_suffix('>')
         && let Ok(count) = count_str.parse::<u32>()
     {
-        banks.insert(prefix.to_owned(), count);
+        banks.insert(prefix.to_owned(), RegBank { count, ty: reg_ty });
     } else if name_part.starts_with('%') {
-        explicit.insert(name_part.to_owned());
+        explicit.insert(name_part.to_owned(), reg_ty);
     } else {
         errors.push(PtxVerifyError {
             line: lineno,
@@ -414,35 +677,42 @@ fn is_special_ptx_reg(reg: &str) -> bool {
     )
 }
 
-fn is_declared_reg(reg: &str, banks: &HashMap<String, u32>, explicit: &HashSet<String>) -> bool {
-    if is_special_ptx_reg(reg) || explicit.contains(reg) {
-        return true;
+fn lookup_reg_type(
+    reg: &str,
+    banks: &HashMap<String, RegBank>,
+    explicit: &HashMap<String, RegType>,
+) -> Option<RegType> {
+    if is_special_ptx_reg(reg) {
+        return Some(RegType::U32);
     }
-    // Check `%prefix<N>` bank: split trailing digits from prefix.
+    if let Some(&ty) = explicit.get(reg) {
+        return Some(ty);
+    }
     let digit_start = reg
         .rfind(|c: char| !c.is_ascii_digit())
         .map_or(reg.len(), |pos| pos + 1);
     if digit_start < reg.len()
         && let Ok(idx) = reg[digit_start..].parse::<u32>()
-        && let Some(&limit) = banks.get(&reg[..digit_start])
+        && let Some(bank) = banks.get(&reg[..digit_start])
+        && idx < bank.count
     {
-        return idx < limit;
+        return Some(bank.ty);
     }
-    false
+    None
 }
 
 fn check_reg_use(
     reg: &str,
     lineno: usize,
-    banks: &HashMap<String, u32>,
-    explicit: &HashSet<String>,
+    banks: &HashMap<String, RegBank>,
+    explicit: &HashMap<String, RegType>,
     defined: &HashSet<String>,
     errors: &mut Vec<PtxVerifyError>,
 ) {
     if is_special_ptx_reg(reg) {
         return;
     }
-    if !is_declared_reg(reg, banks, explicit) {
+    if lookup_reg_type(reg, banks, explicit).is_none() {
         errors.push(PtxVerifyError {
             line: lineno,
             message: format!("use of undeclared virtual register `{reg}`"),

@@ -124,7 +124,6 @@ L_MOE_K_DONE:
     setp.lt.u32 %p10, %r12, %r1;
     and.pred %p11, %p9, %p10;
     @!%p11 bra L_MOE_EXIT;
-    // fused epilogue: silu in REG
     neg.f32 %f7, %f0;
     mul.f32 %f8, %f7, 0f3FB8AA3B;
     ex2.approx.f32 %f9, %f8;

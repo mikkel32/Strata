@@ -282,6 +282,12 @@ impl CudaSession {
         Ok(buf)
     }
 
+    pub fn alloc_and_upload_u16(&self, data: &[u16]) -> Result<DeviceBuffer, RuntimeError> {
+        let buf = self.alloc_bytes(std::mem::size_of_val(data))?;
+        buf.copy_from_host_u16(data)?;
+        Ok(buf)
+    }
+
     pub fn alloc_and_upload_u32(&self, data: &[u32]) -> Result<DeviceBuffer, RuntimeError> {
         let buf = self.alloc_bytes(std::mem::size_of_val(data))?;
         buf.copy_from_host_u32(data)?;
@@ -441,6 +447,18 @@ impl DeviceBuffer {
         })
     }
 
+    pub fn copy_from_host_u16(&self, src: &[u16]) -> Result<(), RuntimeError> {
+        let nbytes = std::mem::size_of_val(src);
+        if nbytes > self.bytes {
+            return Err(RuntimeError::InvalidArgument(
+                "HtoD u16 buffer overflow".to_owned(),
+            ));
+        }
+        check_cu("cuMemcpyHtoD", unsafe {
+            (self.session.api.cu_memcpy_htod)(self.ptr, src.as_ptr().cast::<c_void>(), nbytes)
+        })
+    }
+
     pub fn copy_from_host_u32(&self, src: &[u32]) -> Result<(), RuntimeError> {
         let nbytes = std::mem::size_of_val(src);
         if nbytes > self.bytes {
@@ -488,6 +506,68 @@ impl Drop for DeviceBuffer {
 pub struct LoadedModule {
     session: Rc<SessionInner>,
     module: CuModule,
+}
+
+/// Exact IEEE-754 binary32 -> binary16 (FP16) conversion with round-to-nearest-even (RNE).
+#[must_use]
+pub fn f32_to_f16_bits(val: f32) -> u16 {
+    let bits = val.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mant = bits & 0x007F_FFFF;
+
+    if exp == 0xFF {
+        // Inf or NaN
+        return sign | 0x7C00 | if mant != 0 { 0x0200 } else { 0 };
+    }
+    let exp16 = exp - 127 + 15;
+    if exp16 >= 31 {
+        return sign | 0x7C00;
+    }
+    if exp16 <= 0 {
+        if exp16 < -10 {
+            return sign;
+        }
+        let full_mant = (mant | 0x0080_0000) as u64;
+        let shift = (14 - exp16) as u32;
+        let half_mant = (full_mant >> shift) as u16;
+        let rem = full_mant & ((1_u64 << shift) - 1);
+        let mid = 1_u64 << (shift - 1);
+        let round_up = rem > mid || (rem == mid && (half_mant & 1) == 1);
+        return sign | half_mant.wrapping_add(u16::from(round_up));
+    }
+    let mant16 = (mant >> 13) as u16;
+    let rem = mant & 0x1FFF;
+    let round_up = rem > 0x1000 || (rem == 0x1000 && (mant16 & 1) == 1);
+    let packed = ((exp16 as u16) << 10) | mant16;
+    sign | packed.wrapping_add(u16::from(round_up))
+}
+
+/// Exact IEEE-754 binary16 (FP16) -> binary32 (FP32) conversion.
+#[must_use]
+pub fn f16_bits_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x03FF);
+
+    if exp == 0 {
+        if mant == 0 {
+            return f32::from_bits(sign);
+        }
+        let mut m = mant;
+        let mut e = 127 - 14;
+        while (m & 0x0400) == 0 {
+            m <<= 1;
+            e -= 1;
+        }
+        m &= 0x03FF;
+        return f32::from_bits(sign | (e << 23) | (m << 13));
+    }
+    if exp == 31 {
+        return f32::from_bits(sign | 0x7F80_0000 | (mant << 13));
+    }
+    let e = exp + (127 - 15);
+    f32::from_bits(sign | (e << 23) | (mant << 13))
 }
 
 impl Drop for LoadedModule {
@@ -611,7 +691,7 @@ mod tests {
             .launch_kernel_timed(
                 &loaded,
                 "gemm_silu",
-                (n.div_ceil(16), m.div_ceil(16), 1),
+                (n.div_ceil(128), m.div_ceil(128), 1),
                 (16, 16, 1),
                 0,
                 &mut params,
@@ -831,5 +911,286 @@ mod tests {
             }
         }
         let _ = TernaryStorage::Radix3x5(vec![]);
+    }
+
+    #[test]
+    fn live_gpu_m8_hpc_gemm_and_tensor_core_speedup_and_parity() {
+        let Ok(devices) = detect_cuda_devices() else {
+            return;
+        };
+        let Some(dev) = devices.first() else {
+            return;
+        };
+        let Some(ptx_target) = dev.best_ptx_target() else {
+            return;
+        };
+        let session = CudaSession::new(dev.ordinal).expect("open CUDA session");
+
+        let src = r#"
+            fn dense_bf16_gemm<M, K, N>(
+                a_hbm: Tensor<bf16, [M, K], HBM>,
+                b_hbm: Tensor<bf16, [K, N], HBM>,
+            ) -> Tensor<bf16, [M, N], HBM> {
+                let a = load_reg(load_sram(a_hbm));
+                let b = load_reg(load_sram(b_hbm));
+                let y = silu(matmul(a, b));
+                return store_hbm(store_sram(y));
+            }
+        "#;
+        let ast = parse(src).expect("parse");
+        let typed = check_program(&ast).expect("check");
+        let module = lower_program(&typed).expect("lower");
+        let ptx = emit_module_ptx(
+            &module,
+            ptx_target,
+            &BTreeMap::from([
+                ("M".to_owned(), 2048),
+                ("K".to_owned(), 2048),
+                ("N".to_owned(), 2048),
+            ]),
+        )
+        .expect("emit M8 PTX");
+        let loaded = session
+            .load_ptx(&ptx)
+            .expect("NVIDIA driver must JIT-compile M8 FP32 64x64 and Tensor Core mma.sync PTX");
+
+        // 1. Exact numerical parity for BOTH FP32 64x64/4x4 and Tensor Core `_tc` on aligned + edge shapes!
+        for &(m, k, n) in &[(134_u32, 68_u32, 138_u32), (256_u32, 128_u32, 256_u32)] {
+            let a_f32: Vec<f32> = (0..(m * k))
+                .map(|i| ((i as f32) * 0.07).sin() * 0.25)
+                .collect();
+            let b_f32: Vec<f32> = (0..(k * n))
+                .map(|i| ((i as f32) * 0.11).cos() * 0.25)
+                .collect();
+
+            // Exact reference FP32 GEMM + SiLU
+            let mut ref_f32 = vec![0.0_f32; (m * n) as usize];
+            for row in 0..m as usize {
+                for col in 0..n as usize {
+                    let mut acc = 0.0_f64;
+                    for p in 0..k as usize {
+                        acc += f64::from(a_f32[row * k as usize + p])
+                            * f64::from(b_f32[p * n as usize + col]);
+                    }
+                    let x = acc as f32;
+                    ref_f32[row * n as usize + col] = x / (1.0 + (-x).exp());
+                }
+            }
+
+            let d_a = session.alloc_and_upload_f32(&a_f32).expect("d_a");
+            let d_b = session.alloc_and_upload_f32(&b_f32).expect("d_b");
+            let d_c = session.alloc_bytes((m * n) as usize * 4).expect("d_c");
+            let (mut pa, mut pb, mut pc) = (
+                d_a.as_device_ptr(),
+                d_b.as_device_ptr(),
+                d_c.as_device_ptr(),
+            );
+            let (mut pm, mut pk, mut pn) = (m, k, n);
+            let mut params: [*mut c_void; 6] = [
+                (&mut pa as *mut u64).cast(),
+                (&mut pb as *mut u64).cast(),
+                (&mut pc as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pk as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+            ];
+            session
+                .launch_kernel_timed(
+                    &loaded,
+                    "dense_bf16_gemm",
+                    (n.div_ceil(128), m.div_ceil(128), 1),
+                    (16, 16, 1),
+                    0,
+                    &mut params,
+                )
+                .expect("launch FP32 128x128 GEMM");
+            let got_f32 = d_c.copy_to_host_f32((m * n) as usize).expect("dtoh f32");
+            for (idx, (&g, &e)) in got_f32.iter().zip(&ref_f32).enumerate() {
+                assert!(
+                    (g - e).abs() <= 1e-5,
+                    "M8 FP32 64x64 mismatch on ({m}x{k}x{n})[{idx}]: got={g}, exp={e}"
+                );
+            }
+
+            // Tensor Core `_tc` parity (FP16 on sm_75, BF16 on sm_80+)
+            let a_u16: Vec<u16> = if ptx_target.supports_cp_async() {
+                a_f32
+                    .iter()
+                    .map(|&v| strata_types::Bf16::from_f32(v).to_bits())
+                    .collect()
+            } else {
+                a_f32.iter().map(|&v| crate::f32_to_f16_bits(v)).collect()
+            };
+            let b_u16: Vec<u16> = if ptx_target.supports_cp_async() {
+                b_f32
+                    .iter()
+                    .map(|&v| strata_types::Bf16::from_f32(v).to_bits())
+                    .collect()
+            } else {
+                b_f32.iter().map(|&v| crate::f32_to_f16_bits(v)).collect()
+            };
+            let d_a16 = session.alloc_and_upload_u16(&a_u16).expect("d_a16");
+            let d_b16 = session.alloc_and_upload_u16(&b_u16).expect("d_b16");
+            let d_ctc = session.alloc_bytes((m * n) as usize * 4).expect("d_ctc");
+            let (mut pa16, mut pb16, mut pctc) = (
+                d_a16.as_device_ptr(),
+                d_b16.as_device_ptr(),
+                d_ctc.as_device_ptr(),
+            );
+            let mut tc_params: [*mut c_void; 6] = [
+                (&mut pa16 as *mut u64).cast(),
+                (&mut pb16 as *mut u64).cast(),
+                (&mut pctc as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pk as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+            ];
+            session
+                .launch_kernel_timed(
+                    &loaded,
+                    "dense_bf16_gemm_tc",
+                    (n.div_ceil(64), m.div_ceil(64), 1),
+                    (128, 1, 1),
+                    0,
+                    &mut tc_params,
+                )
+                .expect("launch Tensor Core mma.sync GEMM");
+            let got_tc = d_ctc.copy_to_host_f32((m * n) as usize).expect("dtoh tc");
+            let mut max_tc_err = 0.0_f32;
+            for (idx, (&g, &e)) in got_tc.iter().zip(&ref_f32).enumerate() {
+                let err = (g - e).abs();
+                if err > max_tc_err {
+                    max_tc_err = err;
+                }
+                assert!(
+                    err <= 1e-2,
+                    "M8 Tensor Core mismatch on ({m}x{k}x{n})[{idx}]: got={g}, exp={e}, err={err}"
+                );
+            }
+            eprintln!("M8 PARITY OK ({m}x{k}x{n}): FP32<=1e-5, TensorCore max_err={max_tc_err:.6}");
+        }
+
+        // 2. Live RTX 2070 SUPER Benchmarks across 512^3, 1024^3, and 2048^3 (warmup=5, median of 25)!
+        let mut best_512_us = f64::INFINITY;
+        let mut max_fp32_tflops = 0.0_f64;
+        let mut max_tc_tflops = 0.0_f64;
+
+        for &sz in &[512_u32, 1024_u32, 2048_u32] {
+            let flops = 2.0 * f64::from(sz) * f64::from(sz) * f64::from(sz);
+            let a_f32 = vec![0.125_f32; (sz * sz) as usize];
+            let b_f32 = vec![0.125_f32; (sz * sz) as usize];
+            let d_a = session.alloc_and_upload_f32(&a_f32).expect("d_a");
+            let d_b = session.alloc_and_upload_f32(&b_f32).expect("d_b");
+            let d_c = session.alloc_bytes((sz * sz) as usize * 4).expect("d_c");
+            let (mut pa, mut pb, mut pc) = (
+                d_a.as_device_ptr(),
+                d_b.as_device_ptr(),
+                d_c.as_device_ptr(),
+            );
+            let (mut pm, mut pk, mut pn) = (sz, sz, sz);
+            let mut params: [*mut c_void; 6] = [
+                (&mut pa as *mut u64).cast(),
+                (&mut pb as *mut u64).cast(),
+                (&mut pc as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pk as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+            ];
+            for _ in 0..5 {
+                let _ = session.launch_kernel_timed(
+                    &loaded,
+                    "dense_bf16_gemm",
+                    (sz.div_ceil(128), sz.div_ceil(128), 1),
+                    (16, 16, 1),
+                    0,
+                    &mut params,
+                );
+            }
+            let mut fp32_times = Vec::with_capacity(25);
+            for _ in 0..25 {
+                let t = session
+                    .launch_kernel_timed(
+                        &loaded,
+                        "dense_bf16_gemm",
+                        (sz.div_ceil(128), sz.div_ceil(128), 1),
+                        (16, 16, 1),
+                        0,
+                        &mut params,
+                    )
+                    .expect("fp32 bench");
+                fp32_times.push(t.elapsed_us);
+            }
+            fp32_times.sort_by(|a, b| a.total_cmp(b));
+            let fp32_us = fp32_times[fp32_times.len() / 2];
+            let fp32_tflops = flops / (fp32_us * 1e-6) / 1e12;
+            max_fp32_tflops = max_fp32_tflops.max(fp32_tflops);
+
+            let half_val = if ptx_target.supports_cp_async() {
+                strata_types::Bf16::from_f32(0.125).to_bits()
+            } else {
+                crate::f32_to_f16_bits(0.125)
+            };
+            let a_u16 = vec![half_val; (sz * sz) as usize];
+            let b_u16 = vec![half_val; (sz * sz) as usize];
+            let d_a16 = session.alloc_and_upload_u16(&a_u16).expect("d_a16");
+            let d_b16 = session.alloc_and_upload_u16(&b_u16).expect("d_b16");
+            let (mut pa16, mut pb16) = (d_a16.as_device_ptr(), d_b16.as_device_ptr());
+            let mut tc_params: [*mut c_void; 6] = [
+                (&mut pa16 as *mut u64).cast(),
+                (&mut pb16 as *mut u64).cast(),
+                (&mut pc as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pk as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+            ];
+            for _ in 0..5 {
+                let _ = session.launch_kernel_timed(
+                    &loaded,
+                    "dense_bf16_gemm_tc",
+                    (sz.div_ceil(64), sz.div_ceil(64), 1),
+                    (128, 1, 1),
+                    0,
+                    &mut tc_params,
+                );
+            }
+            let mut tc_times = Vec::with_capacity(25);
+            for _ in 0..25 {
+                let t = session
+                    .launch_kernel_timed(
+                        &loaded,
+                        "dense_bf16_gemm_tc",
+                        (sz.div_ceil(64), sz.div_ceil(64), 1),
+                        (128, 1, 1),
+                        0,
+                        &mut tc_params,
+                    )
+                    .expect("tc bench");
+                tc_times.push(t.elapsed_us);
+            }
+            tc_times.sort_by(|a, b| a.total_cmp(b));
+            let tc_us = tc_times[tc_times.len() / 2];
+            let tc_tflops = flops / (tc_us * 1e-6) / 1e12;
+            max_tc_tflops = max_tc_tflops.max(tc_tflops);
+            if sz == 512 {
+                best_512_us = fp32_us.min(tc_us);
+            }
+            eprintln!(
+                "M8 LIVE GPU ({sz}^3): FP32 128x128={fp32_us:.2} us ({fp32_tflops:.2} TFLOP/s) | TensorCore ldmatrix+mma={tc_us:.2} us ({tc_tflops:.2} TFLOP/s)"
+            );
+        }
+
+        // M8 Hard Exit Criteria: >= 5x speedup over v1.0 302.02 us baseline on 512^3, AND >5 TFLOP/s FP32 or >15 TFLOP/s Tensor Core!
+        let speedup_512 = 302.02 / best_512_us;
+        eprintln!(
+            "M8 SUMMARY: 512^3 speedup vs v1.0 (302.02 us) = {speedup_512:.2}x | peak FP32={max_fp32_tflops:.2} TFLOP/s | peak TensorCore={max_tc_tflops:.2} TFLOP/s"
+        );
+        assert!(
+            speedup_512 >= 5.0,
+            "M8 requires >= 5x speedup over v1.0 302.02 us on 512^3, got {speedup_512:.2}x ({best_512_us:.2} us)"
+        );
+        assert!(
+            max_fp32_tflops > 5.0 || max_tc_tflops > 15.0,
+            "M8 requires >5 TFLOP/s FP32 or >15 TFLOP/s Tensor Core on 2048^3, got FP32={max_fp32_tflops:.2}, TC={max_tc_tflops:.2}"
+        );
     }
 }

@@ -10,8 +10,8 @@ use strata_codegen_cpu::run_function_value;
 use strata_codegen_ptx::{PtxTarget, emit_module_ptx};
 use strata_opt::optimize_module;
 use strata_roofline::{GpuTarget, analyze_function};
-use strata_runtime::{CudaDeviceInfo, CudaSession, detect_cuda_devices};
-use strata_types::PackedT158;
+use strata_runtime::{CudaDeviceInfo, CudaSession, detect_cuda_devices, f32_to_f16_bits};
+use strata_types::{Bf16, PackedT158};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OutputFormat {
@@ -427,8 +427,77 @@ fn run_live_cuda_bench(
         return Ok((median(&mut samples), bench_vram, "jagged CSR MoE"));
     }
 
+    let tc_sym = format!("{kernel_fn}_tc");
+    if ptx.contains(&format!(".entry {tc_sym}(")) {
+        // High-throughput warp-level Tensor Core (`ldmatrix.x4` + `mma.sync`) live GPU benchmark (512^3).
+        let (m, k, n) = (512_u32, 512_u32, 512_u32);
+        let use_bf16 = session
+            .device
+            .best_ptx_target()
+            .is_some_and(PtxTarget::supports_cp_async);
+        let a_val = if use_bf16 {
+            Bf16::from_f32(0.25).to_bits()
+        } else {
+            f32_to_f16_bits(0.25)
+        };
+        let b_val = if use_bf16 {
+            Bf16::from_f32(0.5).to_bits()
+        } else {
+            f32_to_f16_bits(0.5)
+        };
+        let a_host = vec![a_val; (m * k) as usize];
+        let b_host = vec![b_val; (k * n) as usize];
+        let d_a = session
+            .alloc_and_upload_u16(&a_host)
+            .map_err(|e| e.to_string())?;
+        let d_b = session
+            .alloc_and_upload_u16(&b_host)
+            .map_err(|e| e.to_string())?;
+        let d_c = session
+            .alloc_bytes((m * n) as usize * 4)
+            .map_err(|e| e.to_string())?;
+
+        let bench_vram = session.current_vram_bytes();
+        let mut pa = d_a.as_device_ptr();
+        let mut pb = d_b.as_device_ptr();
+        let mut pc = d_c.as_device_ptr();
+        let mut pm = m;
+        let mut pk = k;
+        let mut pn = n;
+        let mut params: [*mut c_void; 6] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pb as *mut u64).cast(),
+            (&mut pc as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+
+        let mut samples = Vec::with_capacity(iters);
+        for run_idx in 0..=iters {
+            let timing = session
+                .launch_kernel_timed(
+                    &loaded,
+                    &tc_sym,
+                    (n.div_ceil(64), m.div_ceil(64), 1),
+                    (128, 1, 1),
+                    0,
+                    &mut params,
+                )
+                .map_err(|e| e.to_string())?;
+            if run_idx > 0 {
+                samples.push(timing.elapsed_us);
+            }
+        }
+        return Ok((
+            median(&mut samples),
+            bench_vram,
+            "TensorCore ldmatrix+mma 512^3",
+        ));
+    }
+
     if ptx.contains(&format!(".entry {kernel_fn}(")) {
-        // Dense or packed t1.58 tiled GEMM live GPU benchmark (512x512x512).
+        // Dense (128x128x8 8x8 reg-tiled) or packed t1.58 tiled GEMM live GPU benchmark (512^3).
         let (m, k, n) = (512_u32, 512_u32, 512_u32);
         let a_host = vec![0.25_f32; (m * k) as usize];
         let d_a = session
@@ -439,7 +508,7 @@ fn run_live_cuda_bench(
             .map_err(|e| e.to_string())?;
 
         let is_t158 = ptx.contains("t1.58_reg_unpack=true");
-        let (d_b, label) = if is_t158 {
+        let (d_b, tile_sz, label) = if is_t158 {
             let trits: Vec<i8> = (0..(k * n)).map(|i| ((i % 3) as i8) - 1).collect();
             let packed = PackedT158::pack(&trits).map_err(|e| e.to_string())?;
             let bytes = packed
@@ -449,6 +518,7 @@ fn run_live_cuda_bench(
                 session
                     .alloc_and_upload_u8(bytes)
                     .map_err(|e| e.to_string())?,
+                16_u32,
                 "t1.58 reg-unpack GEMM 512^3",
             )
         } else {
@@ -457,7 +527,8 @@ fn run_live_cuda_bench(
                 session
                     .alloc_and_upload_f32(&b_host)
                     .map_err(|e| e.to_string())?,
-                "tiled GEMM+SiLU 512^3",
+                128_u32,
+                "FP32 128x128 8x8 reg-tiled 512^3",
             )
         };
 
@@ -483,7 +554,7 @@ fn run_live_cuda_bench(
                 .launch_kernel_timed(
                     &loaded,
                     kernel_fn,
-                    (n.div_ceil(16), m.div_ceil(16), 1),
+                    (n.div_ceil(tile_sz), m.div_ceil(tile_sz), 1),
                     (16, 16, 1),
                     0,
                     &mut params,

@@ -1,6 +1,8 @@
 mod emit_gemm;
 mod emit_megakernel;
+mod emit_mma;
 mod emit_special;
+mod emit_t158;
 pub mod target;
 pub mod verify;
 
@@ -288,5 +290,41 @@ mod tests {
             .join("\n");
         assert!(combined.contains("undefined virtual register `%r0`"));
         assert!(combined.contains("predicated `bar.sync`"));
+    }
+
+    #[test]
+    fn verifier_validates_mma_sync_shapes_register_types_and_target_legality() {
+        // 1. Missing `.aligned` + wrong register type (.u32 for D) + m16n8k16 illegal on sm_75.
+        let bad_mma = r#"
+.version 8.0
+.target sm_75
+.address_size 64
+.visible .entry bad_mma() {
+    .reg .u32 %r<8>;
+    .reg .f32 %f<4>;
+    mov.u32 %r0, 0;
+    mov.u32 %r1, 0;
+    mov.u32 %r2, 0;
+    mov.u32 %r3, 0;
+    mov.u32 %r4, 0;
+    mov.u32 %r5, 0;
+    mov.f32 %f0, 0f00000000;
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+    mma.sync.m16n8k8.row.col.f32.f16.f16.f32 {%f0, %f1, %f2, %f3}, {%r0, %r1}, {%r2}, {%f0, %f1, %f2, %f3};
+    mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%r0, %r1, %r2, %r3}, {%r0, %r1, %r2, %r3}, {%r4, %r5}, {%f0, %f1, %f2, %f3};
+    ret;
+}
+"#;
+        let errs = verify_ptx(bad_mma, PtxTarget::Sm75).expect_err("invalid mma.sync must fail");
+        let combined = errs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(combined.contains(".aligned"), "got: {combined}");
+        assert!(combined.contains("requires sm_80+"), "got: {combined}");
+        assert!(combined.contains("incompatible type"), "got: {combined}");
     }
 }

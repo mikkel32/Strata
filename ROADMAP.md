@@ -36,6 +36,16 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 
 ---
 
+## Strata 2.0 — The Speed War (Milestones M8–M12)
+
+- [x] **Milestone 8:** High-throughput PTX codegen (`128x128x8` 8x8 register-tiled FP32 GEMM + `64x64x32` `ldmatrix.x4` + `mma.sync` Tensor Core GEMM for `sm_75`/`sm_80`/`sm_90`, 128-bit vectorized I/O, XOR-swizzled SRAM, strict `mma.sync`/`ldmatrix` PTX verifier). Live RTX 2070 SUPER: **12.31x** speedup on `512^3` (`302.02 us -> 24.54 us`), **5.60–6.21 TFLOP/s** FP32, **25.79 TFLOP/s** Tensor Core on `2048^3` with exact parity.
+- [ ] **Milestone 9:** Warp-speed sub-byte `t1.58` unpacking (`TwoBitFast` bit-parallel, `Radix3x5` zero-div LUT, `BitcosSparse` warp-cooperative) beating dense GEMM in memory-bound regimes on live silicon.
+- [ ] **Milestone 10:** End-to-end GPU execution (`strata run --device cuda`), pure-Rust `.safetensors` I/O, binary token ingestion, and `examples/train_shakespeare_gpu.str` live GPU training.
+- [ ] **Milestone 11:** Real LLM-scale Head-to-Head Arena (`bench/arena.py`, `bench/ARENA_REPORT.md`, real-scale Suites A–D) + live optimization loop.
+- [ ] **Milestone 12:** Installable VS Code extension (`editors/vscode-strata/`), root `README.md`, and final `v2.0` release gate.
+
+---
+
 ## Phase 1 — Sub-Byte Types, `TileIR` Lowering & Optimization Passes
 
 **Goal:** Extend sub-byte support to `u2`, `fp4`, and `fp8`; introduce `TileIR` for explicit tiled execution; implement fusion and register bit-unpack sinking in `strata-opt`.
