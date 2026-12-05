@@ -3,6 +3,7 @@ mod emit_megakernel;
 mod emit_mma;
 mod emit_special;
 mod emit_t158;
+mod emit_t158_sparse;
 pub mod target;
 pub mod verify;
 
@@ -326,5 +327,55 @@ mod tests {
         assert!(combined.contains(".aligned"), "got: {combined}");
         assert!(combined.contains("requires sm_80+"), "got: {combined}");
         assert!(combined.contains("incompatible type"), "got: {combined}");
+    }
+
+    #[test]
+    fn t158_kernels_contain_zero_div_and_zero_rem_instructions() {
+        let src = r#"
+            fn t158_f32<M, K, N>(
+                x: Tensor<f32, [M, K], HBM>,
+                w: Tensor<t1.58, [K, N], HBM>,
+            ) -> Tensor<f32, [M, N], HBM> {
+                let xr = load_reg(load_sram(x));
+                let wr = unpack<f32>(load_reg(load_sram(w)));
+                return store_hbm(store_sram(relu(matmul(xr, wr))));
+            }
+
+            fn t158_bf16<M, K, N>(
+                x: Tensor<bf16, [M, K], HBM>,
+                w: Tensor<t1.58, [K, N], HBM>,
+            ) -> Tensor<bf16, [M, N], HBM> {
+                let xr = load_reg(load_sram(x));
+                let wr = unpack<bf16>(load_reg(load_sram(w)));
+                return store_hbm(store_sram(silu(matmul(xr, wr))));
+            }
+        "#;
+        let module = compile(src);
+        let dims = BTreeMap::from([
+            ("M".to_owned(), 512),
+            ("K".to_owned(), 2048),
+            ("N".to_owned(), 2048),
+        ]);
+        for target in [PtxTarget::Sm75, PtxTarget::Sm80, PtxTarget::Sm90] {
+            let ptx = emit_module_ptx(&module, target, &dims).expect("emit t1.58 PTX");
+            assert!(verify_ptx(&ptx, target).is_ok());
+            assert!(ptx.contains(".visible .entry t158_f32("));
+            assert!(ptx.contains(".visible .entry t158_f32_twobit("));
+            assert!(ptx.contains(".visible .entry t158_f32_bitcos("));
+            assert!(ptx.contains(".visible .entry t158_bf16("));
+            assert!(ptx.contains(".visible .entry t158_bf16_twobit("));
+            assert!(ptx.contains(".visible .entry t158_bf16_bitcos("));
+            assert!(ptx.contains("lop3.b32"));
+            assert!(ptx.contains("popc.b32"));
+            for (idx, line) in ptx.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("").trim();
+                assert!(
+                    !code.starts_with("div.") && !code.starts_with("rem."),
+                    "M9 invariant violated on {} line {}: found slow integer `{code}` in t1.58 PTX",
+                    target.sm_str(),
+                    idx + 1
+                );
+            }
+        }
     }
 }

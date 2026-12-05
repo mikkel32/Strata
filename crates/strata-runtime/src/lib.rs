@@ -759,7 +759,7 @@ mod tests {
             .launch_kernel_timed(
                 &loaded,
                 "ternary_gemm",
-                (n.div_ceil(16), m.div_ceil(16), 1),
+                (n.div_ceil(64), m.div_ceil(64), 1),
                 (16, 16, 1),
                 0,
                 &mut params2,
@@ -1191,6 +1191,408 @@ mod tests {
         assert!(
             max_fp32_tflops > 5.0 || max_tc_tflops > 15.0,
             "M8 requires >5 TFLOP/s FP32 or >15 TFLOP/s Tensor Core on 2048^3, got FP32={max_fp32_tflops:.2}, TC={max_tc_tflops:.2}"
+        );
+    }
+
+    #[test]
+    fn live_gpu_m9_t158_all_layouts_parity_and_beat_dense_memory_bound() {
+        let Ok(devices) = detect_cuda_devices() else {
+            return;
+        };
+        let Some(dev) = devices.first() else {
+            return;
+        };
+        let Some(ptx_target) = dev.best_ptx_target() else {
+            return;
+        };
+        let session = CudaSession::new(dev.ordinal).expect("open CUDA session");
+
+        let src = r#"
+            fn dense_ref<M, K, N>(
+                a_hbm: Tensor<bf16, [M, K], HBM>,
+                b_hbm: Tensor<bf16, [K, N], HBM>,
+            ) -> Tensor<bf16, [M, N], HBM> {
+                let a = load_reg(load_sram(a_hbm));
+                let b = load_reg(load_sram(b_hbm));
+                let y = silu(matmul(a, b));
+                return store_hbm(store_sram(y));
+            }
+
+            fn ternary_f32<M, K, N>(
+                x_hbm: Tensor<f32, [M, K], HBM>,
+                w_hbm: Tensor<t1.58, [K, N], HBM>,
+            ) -> Tensor<f32, [M, N], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                let w = unpack<f32>(load_reg(load_sram(w_hbm)));
+                let y = silu(matmul(x, w));
+                return store_hbm(store_sram(y));
+            }
+
+            fn ternary_bf16<M, K, N>(
+                x_hbm: Tensor<bf16, [M, K], HBM>,
+                w_hbm: Tensor<t1.58, [K, N], HBM>,
+            ) -> Tensor<bf16, [M, N], HBM> {
+                let x = load_reg(load_sram(x_hbm));
+                let w = unpack<bf16>(load_reg(load_sram(w_hbm)));
+                let y = silu(matmul(x, w));
+                return store_hbm(store_sram(y));
+            }
+        "#;
+        let ast = parse(src).expect("parse");
+        let typed = check_program(&ast).expect("check");
+        let module = lower_program(&typed).expect("lower");
+        let ptx = emit_module_ptx(
+            &module,
+            ptx_target,
+            &BTreeMap::from([
+                ("M".to_owned(), 128),
+                ("K".to_owned(), 2048),
+                ("N".to_owned(), 2048),
+            ]),
+        )
+        .expect("emit M9 PTX");
+        let loaded = session
+            .load_ptx(&ptx)
+            .expect("NVIDIA driver must JIT-compile ALL M9 zero-div t1.58 kernels cleanly");
+
+        // 1. Exact numerical parity for ALL 3 t1.58 codecs on aligned AND unaligned shapes!
+        for &(m, k, n) in &[(19_u32, 37_u32, 43_u32), (64_u32, 128_u32, 96_u32)] {
+            let a_f32: Vec<f32> = (0..(m * k))
+                .map(|i| ((i as f32) * 0.09).sin() * 0.25)
+                .collect();
+            // Sparse ternary weights (>55% zeros) so BitcosSparse compresses < 1.58 bpw too.
+            let trits: Vec<i8> = (0..(k * n))
+                .map(|i| match i % 7 {
+                    0 => 1,
+                    3 => -1,
+                    _ => 0,
+                })
+                .collect();
+
+            // Exact reference FP32 GEMM + SiLU
+            let mut ref_out = vec![0.0_f32; (m * n) as usize];
+            for row in 0..m as usize {
+                for col in 0..n as usize {
+                    let mut acc = 0.0_f64;
+                    for p in 0..k as usize {
+                        acc += f64::from(a_f32[row * k as usize + p])
+                            * f64::from(trits[p * n as usize + col]);
+                    }
+                    let x = acc as f32;
+                    ref_out[row * n as usize + col] = x / (1.0 + (-x).exp());
+                }
+            }
+
+            let d_af32 = session.alloc_and_upload_f32(&a_f32).expect("d_af32");
+            let a_u16: Vec<u16> = if ptx_target.supports_cp_async() {
+                a_f32
+                    .iter()
+                    .map(|&v| strata_types::Bf16::from_f32(v).to_bits())
+                    .collect()
+            } else {
+                a_f32.iter().map(|&v| crate::f32_to_f16_bits(v)).collect()
+            };
+            let d_a16 = session.alloc_and_upload_u16(&a_u16).expect("d_a16");
+            let d_c = session.alloc_bytes((m * n) as usize * 4).expect("d_c");
+
+            let (mut pm, mut pk, mut pn) = (m, k, n);
+            let mut pc = d_c.as_device_ptr();
+
+            // 1a. Radix3x5 FP32 LUT parity (<= 1e-5)
+            let p_r3 = PackedT158::pack_with_layout(&trits, strata_types::TernaryLayout::Radix3x5)
+                .expect("pack radix3x5");
+            let d_wr3 = session
+                .alloc_and_upload_u8(p_r3.storage_bytes_slice().expect("r3 bytes"))
+                .expect("d_wr3");
+            let mut pa_f = d_af32.as_device_ptr();
+            let mut pw_r3 = d_wr3.as_device_ptr();
+            let mut params_r3f: [*mut c_void; 6] = [
+                (&mut pa_f as *mut u64).cast(),
+                (&mut pw_r3 as *mut u64).cast(),
+                (&mut pc as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pk as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+            ];
+            session
+                .launch_kernel_timed(
+                    &loaded,
+                    "ternary_f32",
+                    (n.div_ceil(64), m.div_ceil(64), 1),
+                    (16, 16, 1),
+                    0,
+                    &mut params_r3f,
+                )
+                .expect("launch Radix3x5 FP32 LUT");
+            let got_r3f = d_c.copy_to_host_f32((m * n) as usize).expect("dtoh r3f");
+            for (idx, (&g, &e)) in got_r3f.iter().zip(&ref_out).enumerate() {
+                assert!(
+                    (g - e).abs() <= 1e-5,
+                    "M9 Radix3x5 FP32 mismatch ({m}x{k}x{n})[{idx}]: got={g}, exp={e}"
+                );
+            }
+
+            // 1b. Radix3x5 TensorCore LUT parity (<= 1e-2)
+            let mut pa_h = d_a16.as_device_ptr();
+            let mut params_r3tc: [*mut c_void; 6] = [
+                (&mut pa_h as *mut u64).cast(),
+                (&mut pw_r3 as *mut u64).cast(),
+                (&mut pc as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pk as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+            ];
+            session
+                .launch_kernel_timed(
+                    &loaded,
+                    "ternary_bf16",
+                    (n.div_ceil(32), m.div_ceil(16), 1),
+                    (64, 1, 1),
+                    0,
+                    &mut params_r3tc,
+                )
+                .expect("launch Radix3x5 TensorCore LUT");
+            let got_r3tc = d_c.copy_to_host_f32((m * n) as usize).expect("dtoh r3tc");
+            let mut max_r3tc_err = 0.0_f32;
+            for (idx, (&g, &e)) in got_r3tc.iter().zip(&ref_out).enumerate() {
+                let err = (g - e).abs();
+                max_r3tc_err = max_r3tc_err.max(err);
+                assert!(
+                    err <= 1e-2,
+                    "M9 Radix3x5 TensorCore mismatch ({m}x{k}x{n})[{idx}]: got={g}, exp={e}"
+                );
+            }
+
+            // 1c. TwoBitFast Branchless Bit-Parallel TensorCore parity (<= 1e-2)
+            let p_tb =
+                PackedT158::pack_with_layout(&trits, strata_types::TernaryLayout::TwoBitFast)
+                    .expect("pack twobit");
+            let d_wtb = session
+                .alloc_and_upload_u8(p_tb.storage_bytes_slice().expect("tb bytes"))
+                .expect("d_wtb");
+            let mut pw_tb = d_wtb.as_device_ptr();
+            let mut params_tb: [*mut c_void; 6] = [
+                (&mut pa_h as *mut u64).cast(),
+                (&mut pw_tb as *mut u64).cast(),
+                (&mut pc as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pk as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+            ];
+            session
+                .launch_kernel_timed(
+                    &loaded,
+                    "ternary_bf16_twobit",
+                    (n.div_ceil(64), m.div_ceil(32), 1),
+                    (128, 1, 1),
+                    0,
+                    &mut params_tb,
+                )
+                .expect("launch TwoBitFast TensorCore");
+            let got_tb = d_c.copy_to_host_f32((m * n) as usize).expect("dtoh tb");
+            let mut max_tb_err = 0.0_f32;
+            for (idx, (&g, &e)) in got_tb.iter().zip(&ref_out).enumerate() {
+                let err = (g - e).abs();
+                max_tb_err = max_tb_err.max(err);
+                assert!(
+                    err <= 1e-2,
+                    "M9 TwoBitFast mismatch ({m}x{k}x{n})[{idx}]: got={g}, exp={e}"
+                );
+            }
+
+            // 1d. BitcosSparse Warp-Cooperative hardware popc.b32 parity (<= 1e-5)
+            let p_bc =
+                PackedT158::pack_with_layout(&trits, strata_types::TernaryLayout::BitcosSparse)
+                    .expect("pack bitcos");
+            let (_nnz, bm_bytes, sign_bytes) = p_bc.bitcos_parts().expect("bitcos parts");
+            let mut bm_words = vec![0_u32; bm_bytes.len().div_ceil(4)];
+            for (i, &b) in bm_bytes.iter().enumerate() {
+                bm_words[i / 4] |= u32::from(b) << ((i % 4) * 8);
+            }
+            let mut sign_words = vec![0_u32; sign_bytes.len().div_ceil(4).max(1)];
+            for (i, &b) in sign_bytes.iter().enumerate() {
+                sign_words[i / 4] |= u32::from(b) << ((i % 4) * 8);
+            }
+            let mut prefix_words = Vec::with_capacity(bm_words.len());
+            let mut acc_nnz = 0_u32;
+            for &w in &bm_words {
+                prefix_words.push(acc_nnz);
+                acc_nnz += w.count_ones();
+            }
+            let d_bm = session.alloc_and_upload_u32(&bm_words).expect("d_bm");
+            let d_sg = session.alloc_and_upload_u32(&sign_words).expect("d_sg");
+            let d_pr = session.alloc_and_upload_u32(&prefix_words).expect("d_pr");
+            let (mut p_bm, mut p_sg, mut p_pr) = (
+                d_bm.as_device_ptr(),
+                d_sg.as_device_ptr(),
+                d_pr.as_device_ptr(),
+            );
+            let mut params_bc: [*mut c_void; 8] = [
+                (&mut pa_f as *mut u64).cast(),
+                (&mut p_bm as *mut u64).cast(),
+                (&mut p_sg as *mut u64).cast(),
+                (&mut p_pr as *mut u64).cast(),
+                (&mut pc as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pk as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+            ];
+            session
+                .launch_kernel_timed(
+                    &loaded,
+                    "ternary_f32_bitcos",
+                    (n.div_ceil(32), m.div_ceil(16), 1),
+                    (32, 4, 1),
+                    0,
+                    &mut params_bc,
+                )
+                .expect("launch BitcosSparse");
+            let got_bc = d_c.copy_to_host_f32((m * n) as usize).expect("dtoh bc");
+            for (idx, (&g, &e)) in got_bc.iter().zip(&ref_out).enumerate() {
+                assert!(
+                    (g - e).abs() <= 1e-5,
+                    "M9 BitcosSparse mismatch ({m}x{k}x{n})[{idx}]: got={g}, exp={e}"
+                );
+            }
+            eprintln!(
+                "M9 PARITY OK ({m}x{k}x{n}): Radix3x5_F32<=1e-5, BitcosSparse<=1e-5, Radix3x5_TC={max_r3tc_err:.6}, TwoBitFast_TC={max_tb_err:.6}"
+            );
+        }
+
+        // 2. Live RTX 2070 SUPER Benchmarks across memory-bound M=1,8,32,128 (K=2048,N=2048) + 512^3 + 2048^3!
+        let bench_shapes: &[(u32, u32, u32)] = &[
+            (1, 2048, 2048),
+            (8, 2048, 2048),
+            (32, 2048, 2048),
+            (128, 2048, 2048),
+            (512, 512, 512),
+            (2048, 2048, 2048),
+        ];
+        let half_val = if ptx_target.supports_cp_async() {
+            strata_types::Bf16::from_f32(0.125).to_bits()
+        } else {
+            crate::f32_to_f16_bits(0.125)
+        };
+        let mut t158_512_us = f64::INFINITY;
+        let mut beat_dense_mem_bound_count = 0_u32;
+
+        for &(m, k, n) in bench_shapes {
+            let a_f32 = vec![0.125_f32; (m * k) as usize];
+            let b_f32 = vec![0.125_f32; (k * n) as usize];
+            let a_u16 = vec![half_val; (m * k) as usize];
+            let b_u16 = vec![half_val; (k * n) as usize];
+            let trits: Vec<i8> = (0..(k * n)).map(|i| ((i % 3) as i8) - 1).collect();
+            let p_tb =
+                PackedT158::pack_with_layout(&trits, strata_types::TernaryLayout::TwoBitFast)
+                    .expect("pack tb");
+            let p_r3 = PackedT158::pack_with_layout(&trits, strata_types::TernaryLayout::Radix3x5)
+                .expect("pack r3");
+
+            let d_af32 = session.alloc_and_upload_f32(&a_f32).expect("d_af32");
+            let d_bf32 = session.alloc_and_upload_f32(&b_f32).expect("d_bf32");
+            let d_a16 = session.alloc_and_upload_u16(&a_u16).expect("d_a16");
+            let d_b16 = session.alloc_and_upload_u16(&b_u16).expect("d_b16");
+            let d_wtb = session
+                .alloc_and_upload_u8(p_tb.storage_bytes_slice().expect("tb"))
+                .expect("d_wtb");
+            let d_wr3 = session
+                .alloc_and_upload_u8(p_r3.storage_bytes_slice().expect("r3"))
+                .expect("d_wr3");
+            let d_c = session.alloc_bytes((m * n) as usize * 4).expect("d_c");
+
+            let (mut pm, mut pk, mut pn) = (m, k, n);
+            let mut pc = d_c.as_device_ptr();
+
+            let mut time_kernel = |sym: &str,
+                                   grid: (u32, u32, u32),
+                                   block: (u32, u32, u32),
+                                   mut pa: u64,
+                                   mut pb: u64|
+             -> f64 {
+                let mut ps: [*mut c_void; 6] = [
+                    (&mut pa as *mut u64).cast(),
+                    (&mut pb as *mut u64).cast(),
+                    (&mut pc as *mut u64).cast(),
+                    (&mut pm as *mut u32).cast(),
+                    (&mut pk as *mut u32).cast(),
+                    (&mut pn as *mut u32).cast(),
+                ];
+                for _ in 0..5 {
+                    let _ = session.launch_kernel_timed(&loaded, sym, grid, block, 0, &mut ps);
+                }
+                let mut times = Vec::with_capacity(25);
+                for _ in 0..25 {
+                    let t = session
+                        .launch_kernel_timed(&loaded, sym, grid, block, 0, &mut ps)
+                        .expect("launch bench");
+                    times.push(t.elapsed_us);
+                }
+                times.sort_by(|a, b| a.total_cmp(b));
+                times[times.len() / 2]
+            };
+
+            let dense_f32_us = time_kernel(
+                "dense_ref",
+                (n.div_ceil(128), m.div_ceil(128), 1),
+                (16, 16, 1),
+                d_af32.as_device_ptr(),
+                d_bf32.as_device_ptr(),
+            );
+            let dense_tc_us = time_kernel(
+                "dense_ref_tc",
+                (n.div_ceil(64), m.div_ceil(64), 1),
+                (128, 1, 1),
+                d_a16.as_device_ptr(),
+                d_b16.as_device_ptr(),
+            );
+            let twobit_us = time_kernel(
+                "ternary_bf16_twobit",
+                (n.div_ceil(64), m.div_ceil(32), 1),
+                (128, 1, 1),
+                d_a16.as_device_ptr(),
+                d_wtb.as_device_ptr(),
+            );
+            let radix3_tc_us = time_kernel(
+                "ternary_bf16",
+                (n.div_ceil(32), m.div_ceil(16), 1),
+                (64, 1, 1),
+                d_a16.as_device_ptr(),
+                d_wr3.as_device_ptr(),
+            );
+            let radix3_f32_us = time_kernel(
+                "ternary_f32",
+                (n.div_ceil(64), m.div_ceil(64), 1),
+                (16, 16, 1),
+                d_af32.as_device_ptr(),
+                d_wr3.as_device_ptr(),
+            );
+
+            let flops = 2.0 * f64::from(m) * f64::from(k) * f64::from(n);
+            let tb_tflops = flops / (twobit_us * 1e-6) / 1e12;
+            let vs_tc = dense_tc_us / twobit_us;
+            let vs_f32 = dense_f32_us / twobit_us;
+            eprintln!(
+                "M9 LIVE GPU ({m}x{k}x{n}): TwoBitFast={twobit_us:.2} us ({tb_tflops:.2} TFLOP/s) | Radix3_TC={radix3_tc_us:.2} us | Radix3_F32={radix3_f32_us:.2} us | DenseTC={dense_tc_us:.2} us ({vs_tc:.2}x) | DenseF32={dense_f32_us:.2} us ({vs_f32:.2}x)"
+            );
+            if m == 512 && k == 512 && n == 512 {
+                t158_512_us = twobit_us;
+            }
+            if m <= 32 && twobit_us < dense_tc_us && twobit_us < dense_f32_us {
+                beat_dense_mem_bound_count += 1;
+            }
+        }
+
+        let speedup_vs_v1 = 954.40 / t158_512_us;
+        eprintln!(
+            "M9 SUMMARY: 512^3 TwoBitFast={t158_512_us:.2} us ({speedup_vs_v1:.2}x faster than v1.0 954.40 us!) | beat dense TC+F32 in {beat_dense_mem_bound_count}/3 memory-bound shapes"
+        );
+        assert!(
+            speedup_vs_v1 >= 10.0,
+            "M9 requires >= 10x speedup over v1.0 954.40 us on 512^3, got {speedup_vs_v1:.2}x ({t158_512_us:.2} us)"
+        );
+        assert!(
+            beat_dense_mem_bound_count >= 2,
+            "M9 requires t1.58 TwoBitFast to beat BOTH dense FP32 AND dense Tensor Core in memory-bound regimes (M<=32), beat {beat_dense_mem_bound_count}/3"
         );
     }
 }

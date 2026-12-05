@@ -344,6 +344,20 @@ let state = for i in 0..N step S init(acc = init_val) {
   - Emits `ldmatrix.sync.aligned.m8n8.x4.shared.b16` (A) and `ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16` (B) reading from XOR-swizzled double-buffered SRAM (`16 KB`), feeding `mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32` (`sm_75`) and `mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32` (`sm_80`/`sm_90`).
   - Strictly validated by `strata_codegen_ptx::verify_ptx` (enforcing `.aligned`, operand counts, register type compatibility, special-register `mov`-only rules, and SM legality).
 
+---
+
+## 14. Strata 2.0 Extensions — Milestone 9 (Warp-Speed Zero-Div `t1.58` Unpacking)
+
+All three physical `t1.58` codecs emit strictly verified PTX containing **zero `div` and zero `rem` instructions** inside inner loops across `sm_75`, `sm_80`, and `sm_90`:
+- **`TwoBitFast` (`<name>_twobit`, `32x64x32`, `block=(128,1,1)`, `1x4` warp grid):**
+  - Keeps ternary weights packed at 2 bits/weight across `HBM -> SRAM -> REG` (`512 B` per K-tile, 1 `ld.global.b32` = 16 weights/thread, double-buffered `5 KB` total SRAM).
+  - Unpacks 2 trits directly into `f16x2` (`0x3C00`) / `bf16x2` (`0x3F80`) via branchless `mul.lo.u32` + 3-input `lop3.b32 0xFE`, feeding `ldmatrix.x4` + `mma.sync` with `2x2` M×N register reuse.
+- **`Radix3x5` (`<name>`, ~1.60 bpw):**
+  - Uses Barrett reciprocal `/5` (`mul.hi.u32(idx, 0xCCCCCCCD) >> 2`) and a 256-entry SRAM LUT initialized once via Barrett `/3` (`mul.hi.u32(x, 0xAAAAAAAB) >> 1`).
+  - Emits `64x64x16` (`4x4` micro-tile) FP32 GEMM (`<= 1e-5` parity) for `f32` kernels and `16x32x32` LUT -> `ldmatrix.x2` + `mma.sync` Tensor Core GEMM for `bf16` kernels.
+- **`BitcosSparse` (`<name>_bitcos`, `< 1.58` bpw at >37.5% zero sparsity):**
+  - Warp-cooperative decoder (`16x32`, `block=(32,4,1)`) using zero-skipping and hardware `popc.b32` bit-rank + `chunk_prefix` indexing (`<= 1e-5` parity).
+
 
 
 

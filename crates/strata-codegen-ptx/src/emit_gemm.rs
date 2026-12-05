@@ -478,44 +478,6 @@ fn emit_fp32_store_ab_smem(stage_off: u32, out: &mut String) {
     );
 }
 
-/// Apply fused epilogue ops in-place to accumulator register `acc`.
-pub(crate) fn emit_fused_epilogue_in_reg(
-    epilogues: &[&EpilogueOp],
-    acc: &str,
-    bias_base_rd: &str,
-    byte_off_rd: &str,
-    tmp_f_base: &str,
-    tmp_p: &str,
-    out: &mut String,
-) {
-    for ep in epilogues {
-        match ep {
-            EpilogueOp::AddBiasParam { .. } => {
-                let _ = writeln!(out, "    // fused epilogue: add_bias in REG");
-                let _ = writeln!(out, "    add.u64 %rd22, {bias_base_rd}, {byte_off_rd};");
-                let _ = writeln!(out, "    ld.global.f32 {tmp_f_base}, [%rd22];");
-                let _ = writeln!(out, "    add.f32 {acc}, {acc}, {tmp_f_base};");
-            }
-            EpilogueOp::AddScalar { scalar } => {
-                let _ = writeln!(
-                    out,
-                    "    add.f32 {acc}, {acc}, {};",
-                    ptx_f32_hex(*scalar as f32)
-                );
-            }
-            EpilogueOp::MulScalar { scalar } => {
-                let _ = writeln!(
-                    out,
-                    "    mul.f32 {acc}, {acc}, {};",
-                    ptx_f32_hex(*scalar as f32)
-                );
-            }
-            EpilogueOp::Unary(u) => emit_unary_in_reg(*u, acc, tmp_f_base, tmp_p, out),
-            EpilogueOp::Cast(_) => {}
-        }
-    }
-}
-
 pub(crate) fn emit_unary_in_reg(
     kind: UnaryOp,
     acc: &str,

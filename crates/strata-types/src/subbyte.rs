@@ -297,6 +297,19 @@ impl PackedT158 {
         }
     }
 
+    /// Raw `(nnz, nonzero_bitmap, sign_bits)` slices for `BitcosSparse` GPU upload.
+    #[must_use]
+    pub fn bitcos_parts(&self) -> Option<(usize, &[u8], &[u8])> {
+        match &self.storage {
+            TernaryStorage::BitcosSparse {
+                nnz,
+                nonzero_bitmap,
+                sign_bits,
+            } => Some((*nnz, nonzero_bitmap, sign_bits)),
+            TernaryStorage::Radix3x5(_) | TernaryStorage::TwoBitFast(_) => None,
+        }
+    }
+
     /// Effective bits per weight achieved by the active physical layout.
     #[must_use]
     pub fn effective_bits_per_weight(&self) -> f64 {

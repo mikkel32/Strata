@@ -496,8 +496,77 @@ fn run_live_cuda_bench(
         ));
     }
 
+    let twobit_sym = format!("{kernel_fn}_twobit");
+    if ptx.contains(&format!(".entry {twobit_sym}(")) {
+        // Warp-speed TwoBitFast bit-parallel unpack + Tensor Core (`ldmatrix.x4` + `mma.sync`) benchmark (512^3).
+        let (m, k, n) = (512_u32, 512_u32, 512_u32);
+        let use_bf16 = session
+            .device
+            .best_ptx_target()
+            .is_some_and(PtxTarget::supports_cp_async);
+        let a_val = if use_bf16 {
+            Bf16::from_f32(0.25).to_bits()
+        } else {
+            f32_to_f16_bits(0.25)
+        };
+        let a_host = vec![a_val; (m * k) as usize];
+        let trits: Vec<i8> = (0..(k * n)).map(|i| ((i % 3) as i8) - 1).collect();
+        let packed = PackedT158::pack_with_layout(&trits, strata_types::TernaryLayout::TwoBitFast)
+            .map_err(|e| e.to_string())?;
+        let bytes = packed
+            .storage_bytes_slice()
+            .ok_or_else(|| "expected contiguous TwoBitFast packed bytes".to_owned())?;
+        let d_a = session
+            .alloc_and_upload_u16(&a_host)
+            .map_err(|e| e.to_string())?;
+        let d_b = session
+            .alloc_and_upload_u8(bytes)
+            .map_err(|e| e.to_string())?;
+        let d_c = session
+            .alloc_bytes((m * n) as usize * 4)
+            .map_err(|e| e.to_string())?;
+
+        let bench_vram = session.current_vram_bytes();
+        let mut pa = d_a.as_device_ptr();
+        let mut pb = d_b.as_device_ptr();
+        let mut pc = d_c.as_device_ptr();
+        let mut pm = m;
+        let mut pk = k;
+        let mut pn = n;
+        let mut params: [*mut c_void; 6] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pb as *mut u64).cast(),
+            (&mut pc as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+
+        let mut samples = Vec::with_capacity(iters);
+        for run_idx in 0..=iters {
+            let timing = session
+                .launch_kernel_timed(
+                    &loaded,
+                    &twobit_sym,
+                    (n.div_ceil(64), m.div_ceil(32), 1),
+                    (128, 1, 1),
+                    0,
+                    &mut params,
+                )
+                .map_err(|e| e.to_string())?;
+            if run_idx > 0 {
+                samples.push(timing.elapsed_us);
+            }
+        }
+        return Ok((
+            median(&mut samples),
+            bench_vram,
+            "t1.58 TwoBitFast TensorCore 512^3",
+        ));
+    }
+
     if ptx.contains(&format!(".entry {kernel_fn}(")) {
-        // Dense (128x128x8 8x8 reg-tiled) or packed t1.58 tiled GEMM live GPU benchmark (512^3).
+        // Dense (128x128x8 8x8 reg-tiled) or packed t1.58 Radix3x5 LUT (64x64x16) tiled GEMM (512^3).
         let (m, k, n) = (512_u32, 512_u32, 512_u32);
         let a_host = vec![0.25_f32; (m * k) as usize];
         let d_a = session
@@ -518,8 +587,8 @@ fn run_live_cuda_bench(
                 session
                     .alloc_and_upload_u8(bytes)
                     .map_err(|e| e.to_string())?,
-                16_u32,
-                "t1.58 reg-unpack GEMM 512^3",
+                64_u32,
+                "t1.58 Radix3x5 LUT 64x64 512^3",
             )
         } else {
             let b_host = vec![0.5_f32; (k * n) as usize];

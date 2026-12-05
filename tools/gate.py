@@ -19,7 +19,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 27
+TOTAL_STEPS = 28
 
 
 def check_no_stubs() -> bool:
@@ -45,9 +45,43 @@ def check_no_stubs() -> bool:
     return True
 
 
+def check_zero_div_t158_ptx(strata_bin: str) -> bool:
+    """Enforce M9 invariant: emitted t1.58 PTX contains ZERO div/rem instructions."""
+    label = f"[26/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
+    print(f"\n==> {label}", flush=True)
+    for target in ("sm_75", "sm_80", "sm_90"):
+        proc = subprocess.run(
+            [
+                strata_bin,
+                "emit-ptx",
+                "bench/suites/ternary_t158_linear.str",
+                "--target",
+                target,
+                "--dims",
+                "M=128,K=2048,N=2048",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            print(f"FAIL: emit-ptx failed on {target}: {proc.stderr}", flush=True)
+            return False
+        for lineno, line in enumerate(proc.stdout.splitlines(), start=1):
+            code = line.split("//", 1)[0].strip()
+            if code.startswith("div.") or code.startswith("rem.") or " div." in code or " rem." in code:
+                print(
+                    f"FAIL: forbidden div/rem in {target} t1.58 PTX line {lineno}: {code}",
+                    flush=True,
+                )
+                return False
+    print(f"OK: {label}", flush=True)
+    return True
+
+
 def check_python_baselines() -> bool:
     """Syntax-validate all Python benchmark & GPU runner scripts without creating __pycache__."""
-    label = f"[26/{TOTAL_STEPS}] Python benchmark & runner scripts AST syntax check"
+    label = f"[27/{TOTAL_STEPS}] Python benchmark & runner scripts AST syntax check"
     print(f"\n==> {label}", flush=True)
     scripts = [
         "bench/baselines/dense_bf16_gemm.py",
@@ -258,6 +292,9 @@ def main() -> int:
         if not run_step(label, cmd):
             return 1
 
+    if not check_zero_div_t158_ptx(strata_bin):
+        return 1
+
     if not check_python_baselines():
         return 1
 
@@ -269,7 +306,7 @@ def main() -> int:
 
 
 def check_ptxas_if_installed() -> bool:
-    print(f"\n==> [27/{TOTAL_STEPS}] Optional ptxas hardware assembler check", flush=True)
+    print(f"\n==> [28/{TOTAL_STEPS}] Optional ptxas hardware assembler check", flush=True)
     ptxas = shutil.which("ptxas")
     if not ptxas:
         print(
