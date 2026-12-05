@@ -252,11 +252,58 @@ fn cli_binary_check_ir_run_and_future_command_rejection() {
     assert!(grad_out.contains("fn @mlp_loss_grad("));
     assert!(grad_out.contains("rematerialized ops:"));
 
-    // Future-phase CLI subcommand must fail cleanly with explicit milestone notice.
+    // Verify `strata roofline` on examples/matmul.str for A100/H100/B200.
     let roofline = Command::new(bin)
-        .arg("roofline")
+        .args([
+            "roofline",
+            example.to_str().expect("utf8 path"),
+            "--fn",
+            "matmul_silu_bf16",
+            "--target",
+            "a100",
+            "--dims",
+            "M=4096,K=4096,N=4096",
+        ])
         .output()
         .expect("run strata roofline");
-    assert!(!roofline.status.success());
-    assert!(String::from_utf8_lossy(&roofline.stderr).contains("Milestone 2"));
+    assert!(
+        roofline.status.success(),
+        "strata roofline failed: {}",
+        String::from_utf8_lossy(&roofline.stderr)
+    );
+    let rf_out = String::from_utf8_lossy(&roofline.stdout);
+    assert!(rf_out.contains("A100-80GB-SXM"));
+    assert!(rf_out.contains("Arithmetic Intensity:"));
+
+    // Verify `strata opt --tile` lowers to verified TileIR.
+    let opt_tile = Command::new(bin)
+        .args([
+            "opt",
+            example.to_str().expect("utf8 path"),
+            "--tile",
+            "--target",
+            "h100",
+            "--dims",
+            "M=4096,K=4096,N=4096",
+        ])
+        .output()
+        .expect("run strata opt --tile");
+    assert!(
+        opt_tile.status.success(),
+        "strata opt --tile failed: {}",
+        String::from_utf8_lossy(&opt_tile.stderr)
+    );
+    let tile_out = String::from_utf8_lossy(&opt_tile.stdout);
+    assert!(tile_out.contains("tile_kernel @matmul_silu_bf16"));
+    assert!(tile_out.contains("pipe(stages:"));
+
+    // Verify before/after optimization IR snapshot for fusion + bit-unpack sinking.
+    let fused_src = read_fixture("tests/ir/fused_epilogue.str").expect("read fused");
+    let fused_exp = read_fixture("tests/ir/fused_epilogue.expected.opt.ir")
+        .expect("read expected opt ir")
+        .replace("\r\n", "\n");
+    let fused_mod =
+        compile_source("tests/ir/fused_epilogue.str", &fused_src, false).expect("compile fused");
+    let (opt_mod, _) = strata_opt::optimize_module(&fused_mod).expect("optimize fused");
+    assert_eq!(print_module(&opt_mod).replace("\r\n", "\n"), fused_exp);
 }

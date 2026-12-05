@@ -1,0 +1,226 @@
+use std::collections::BTreeMap;
+use std::process::ExitCode;
+
+use strata_cli::{compile_source, render_all};
+use strata_ir::{print_module, print_tile_module};
+use strata_opt::{lower_to_tile_ir, optimize_module};
+use strata_roofline::{GpuTarget, analyze_function};
+
+pub fn parse_dims_arg(raw: &str) -> Result<BTreeMap<String, u64>, String> {
+    let mut map = BTreeMap::new();
+    for pair in raw.split(',').filter(|s| !s.is_empty()) {
+        let Some((k, v)) = pair.split_once('=') else {
+            return Err(format!("expected `DIM=VALUE`, found `{pair}`"));
+        };
+        let parsed = v
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| format!("invalid positive integer `{v}` for `{k}`"))?;
+        map.insert(k.trim().to_owned(), parsed);
+    }
+    Ok(map)
+}
+
+pub fn cmd_roofline(rest: &[String], color: bool) -> ExitCode {
+    let mut file_path: Option<String> = None;
+    let mut fn_name: Option<String> = None;
+    let mut target = GpuTarget::A100;
+    let mut dims = BTreeMap::new();
+    let mut idx = 0;
+
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--fn" => {
+                let Some(n) = rest.get(idx + 1) else {
+                    eprintln!("error: `--fn` requires a function name");
+                    return ExitCode::from(2);
+                };
+                fn_name = Some(n.clone());
+                idx += 2;
+            }
+            "--target" => {
+                let Some(t) = rest.get(idx + 1) else {
+                    eprintln!("error: `--target` requires `a100`, `h100`, or `b200`");
+                    return ExitCode::from(2);
+                };
+                match GpuTarget::parse_name(t) {
+                    Some(parsed) => target = parsed,
+                    None => {
+                        eprintln!(
+                            "error: unknown GPU target `{t}` (expected `a100`, `h100`, or `b200`)"
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            "--dims" => {
+                let Some(d) = rest.get(idx + 1) else {
+                    eprintln!("error: `--dims` requires `M=...,K=...,N=...`");
+                    return ExitCode::from(2);
+                };
+                match parse_dims_arg(d) {
+                    Ok(parsed) => dims.extend(parsed),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            arg if arg.starts_with('-') => {
+                eprintln!("error: unknown option `{arg}` for `strata roofline`");
+                return ExitCode::from(2);
+            }
+            p => {
+                file_path = Some(p.to_owned());
+                idx += 1;
+            }
+        }
+    }
+
+    let Some(path) = file_path else {
+        eprintln!("error: `strata roofline` requires `<file.str>`");
+        return ExitCode::from(2);
+    };
+    let source = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: failed to read `{path}`: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let module = match compile_source(&path, &source, color) {
+        Ok(m) => m,
+        Err(rendered) => {
+            eprint!("{rendered}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let targets: Vec<String> = match fn_name {
+        Some(n) => vec![n],
+        None => module
+            .functions
+            .iter()
+            .map(|(_, f)| f.name.clone())
+            .collect(),
+    };
+
+    for name in targets {
+        match analyze_function(&module, &name, target, &dims) {
+            Ok(report) => {
+                println!("{report}");
+                if !report.warnings.is_empty() {
+                    eprint!("{}", render_all(&report.warnings, &path, &source, color));
+                }
+            }
+            Err(err) => {
+                eprintln!("roofline error: {err}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    ExitCode::SUCCESS
+}
+
+pub fn cmd_opt(rest: &[String], color: bool) -> ExitCode {
+    let mut file_path: Option<String> = None;
+    let mut emit_tile = false;
+    let mut target = GpuTarget::A100;
+    let mut dims = BTreeMap::new();
+    let mut idx = 0;
+
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--tile" => {
+                emit_tile = true;
+                idx += 1;
+            }
+            "--target" => {
+                let Some(t) = rest.get(idx + 1) else {
+                    eprintln!("error: `--target` requires `a100`, `h100`, or `b200`");
+                    return ExitCode::from(2);
+                };
+                match GpuTarget::parse_name(t) {
+                    Some(parsed) => target = parsed,
+                    None => {
+                        eprintln!("error: unknown GPU target `{t}`");
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            "--dims" => {
+                let Some(d) = rest.get(idx + 1) else {
+                    eprintln!("error: `--dims` requires `M=...,K=...,N=...`");
+                    return ExitCode::from(2);
+                };
+                match parse_dims_arg(d) {
+                    Ok(parsed) => dims.extend(parsed),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            arg if arg.starts_with('-') => {
+                eprintln!("error: unknown option `{arg}` for `strata opt`");
+                return ExitCode::from(2);
+            }
+            p => {
+                file_path = Some(p.to_owned());
+                idx += 1;
+            }
+        }
+    }
+
+    let Some(path) = file_path else {
+        eprintln!("error: `strata opt` requires `<file.str>`");
+        return ExitCode::from(2);
+    };
+    let source = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: failed to read `{path}`: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let module = match compile_source(&path, &source, color) {
+        Ok(m) => m,
+        Err(rendered) => {
+            eprint!("{rendered}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let (opt_mod, stats) = match optimize_module(&module) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("opt error: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    println!(
+        "// strata-opt: unpacks_sunk={}, moves_fused={}, cse_deduped={}, dce_removed={}",
+        stats.unpacks_sunk, stats.moves_fused, stats.cse_deduped, stats.dce_removed
+    );
+
+    if emit_tile {
+        match lower_to_tile_ir(&opt_mod, target, &dims) {
+            Ok(tile_mod) => {
+                print!("{}", print_tile_module(&tile_mod));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("tile lowering error: {e}");
+                ExitCode::from(1)
+            }
+        }
+    } else {
+        print!("{}", print_module(&opt_mod));
+        ExitCode::SUCCESS
+    }
+}

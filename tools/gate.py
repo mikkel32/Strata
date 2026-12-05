@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 def check_no_stubs() -> bool:
     """Defense-in-depth scan verifying zero todo!/unimplemented! macros in crates/."""
-    print("==> [1/8] Zero-stub static check (crates/)", flush=True)
+    print("==> [1/10] Zero-stub static check (crates/)", flush=True)
     pattern = re.compile(r"\b(todo|unimplemented)!\s*\(")
     violations: list[str] = []
     for rs_file in sorted((ROOT / "crates").rglob("*.rs")):
@@ -54,26 +54,26 @@ def main() -> int:
         return 1
 
     steps = [
-        ("[2/8] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
+        ("[2/10] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
         (
-            "[3/8] Strict Clippy lint",
+            "[3/10] Strict Clippy lint",
             ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
         ),
-        ("[4/8] Workspace tests", ["cargo", "test", "--workspace"]),
+        ("[4/10] Workspace tests", ["cargo", "test", "--workspace"]),
         (
-            "[5/8] CLI check smoke (examples/matmul.str)",
+            "[5/10] CLI check smoke (examples/matmul.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "check", "examples/matmul.str"],
         ),
         (
-            "[6/8] CLI ir smoke (examples/matmul.str)",
+            "[6/10] CLI ir smoke (examples/matmul.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "ir", "examples/matmul.str"],
         ),
         (
-            "[7/8] CLI run smoke (examples/matmul.str)",
+            "[7/10] CLI run smoke (examples/matmul.str)",
             ["cargo", "run", "--quiet", "-p", "strata-cli", "--", "run", "examples/matmul.str"],
         ),
         (
-            "[8/8] CLI grad + remat smoke (examples/autodiff_mlp.str)",
+            "[8/10] CLI grad + remat smoke (examples/autodiff_mlp.str)",
             [
                 "cargo",
                 "run",
@@ -87,6 +87,43 @@ def main() -> int:
                 "mlp_loss",
                 "--vram-cap",
                 "300",
+            ],
+        ),
+        (
+            "[9/10] CLI roofline smoke (examples/matmul.str on A100)",
+            [
+                "cargo",
+                "run",
+                "--quiet",
+                "-p",
+                "strata-cli",
+                "--",
+                "roofline",
+                "examples/matmul.str",
+                "--fn",
+                "matmul_silu_bf16",
+                "--target",
+                "a100",
+                "--dims",
+                "M=4096,K=4096,N=4096",
+            ],
+        ),
+        (
+            "[10/10] CLI opt --tile smoke (examples/matmul.str on H100)",
+            [
+                "cargo",
+                "run",
+                "--quiet",
+                "-p",
+                "strata-cli",
+                "--",
+                "opt",
+                "examples/matmul.str",
+                "--tile",
+                "--target",
+                "h100",
+                "--dims",
+                "M=4096,K=4096,N=4096",
             ],
         ),
     ]

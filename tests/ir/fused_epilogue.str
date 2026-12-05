@@ -1,0 +1,12 @@
+fn fused_linear<M, K, N>(
+    x: Tensor<bf16, [M, K], HBM>,
+    w: Tensor<t1.58, [K, N], HBM>,
+) -> Tensor<bf16, [M, N], HBM> {
+    let xr = load_reg(load_sram(x));
+    let w_spilled = store_hbm(store_sram(unpack<bf16>(load_reg(load_sram(w)))));
+    let wr = load_reg(load_sram(w_spilled));
+    let prod_spilled = store_hbm(store_sram(matmul(xr, wr)));
+    let prod = load_reg(load_sram(prod_spilled));
+    let y = silu(prod);
+    return store_hbm(store_sram(y));
+}

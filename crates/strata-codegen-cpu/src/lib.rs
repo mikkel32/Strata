@@ -3,11 +3,13 @@ pub mod f64_oracle;
 pub mod interp;
 mod layout_ops;
 pub mod ops;
+pub mod tile_interp;
 pub mod value;
 
 pub use error::CpuExecError;
 pub use f64_oracle::{run_function_f64, run_function_f64_inputs};
 pub use interp::{run_function, run_function_value, run_main};
+pub use tile_interp::run_tile_kernel;
 pub use value::{RuntimeValue, TensorData, TensorValue};
 
 #[cfg(test)]

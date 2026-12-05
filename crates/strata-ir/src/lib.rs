@@ -3,6 +3,8 @@ pub mod id;
 pub mod ir;
 pub mod lower;
 pub mod printer;
+pub mod tile;
+pub mod tile_verify;
 pub mod verify;
 
 pub use builder::{FunctionBuilder, IrBuildError, LoopBounds, ModuleBuilder};
@@ -13,6 +15,11 @@ pub use ir::{
 };
 pub use lower::lower_program;
 pub use printer::print_module;
+pub use tile::{
+    EpilogueOp, RegTile, SramRingBuffer, TileBufId, TileKernel, TileModule, TileOp, TileParam,
+    TileRegId, TileSchedule, print_tile_module,
+};
+pub use tile_verify::{TileVerifyError, verify_tile_module};
 pub use verify::{VerifyError, verify};
 
 #[cfg(test)]

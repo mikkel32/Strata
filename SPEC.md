@@ -233,3 +233,20 @@ let state = for i in 0..N step S init(acc = init_val) {
 - Handles DAG fan-out accumulation across `REG`/`SRAM`/`HBM`, bounded loops, helper calls, and Straight-Through Estimator (STE) gradients through `unpack_t158` / `pack_t158`.
 - When `vram_cap` is specified, selectively recomputes cheap elementwise/unpack/layout/reduction subgraphs in the backward pass instead of saving them across the forward/backward boundary.
 
+---
+
+## 7. Milestone 2 Extensions — `TileIR`, Static Roofline & Optimization Pipeline
+
+### 7.1 `TileIR` Dialect & Invariants
+- `TileKernel` encodes explicit `(tile_m, tile_n, tile_k, split_k, pipe_stages, warps_per_cta)` schedules, multi-stage `SramRingBuffer`s, register fragments (`RegTile`), async `HBM -> SRAM` copies (`AsyncCopyHbmToSram`, `WaitGroup`, `BarrierSync`), strictly register-level `UnpackSubByteInReg`, `TileMma`, and fused `FusedEpilogue` ops.
+- `verify_tile_module` rejects out-of-bounds ring stages, missing `WaitGroup`/`BarrierSync` before `LoadSramToReg`, unpacked sub-byte traffic in SRAM, MMA shape/dtype mismatches, and SRAM working sets exceeding the target SM capacity.
+
+### 7.2 Analytical Hardware Roofline (`strata-roofline`)
+- Built-in profiles for NVIDIA **A100-80GB-SXM** (`sm_80`), **H100-SXM5** (`sm_90`), and **B200-SXM6** (`sm_100`).
+- `strata roofline <file.str> [--fn <name>] --target a100|h100|b200 [--dims ...]` reports static FLOPs, HBM traffic (using packed byte budgets for `t1.58`), SRAM working set, estimated register pressure, arithmetic intensity vs. hardware ridge point, bottleneck classification, and `ariadne` optimization warnings (`W0301`–`W0304`).
+
+### 7.3 Verified Optimization Pipeline (`strata-opt`)
+- Fixed-point `TensorIR -> TensorIR` pipeline: **Bit-Unpack Sinking** -> **Redundant `MoveTier` Elimination & Fusion** -> **CSE** -> **DCE**, verifying IR after every pass.
+- Roofline-guided tile/split-K/pipeline auto-search lowers matmul + epilogue + `t1.58` kernels to verified `TileIR` with CPU golden-oracle parity (`f32 <= 1e-5`, `bf16 <= 1e-2`).
+
+

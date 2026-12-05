@@ -1,3 +1,5 @@
+mod commands;
+
 use std::env;
 use std::fs;
 use std::io::IsTerminal;
@@ -23,13 +25,9 @@ fn main() -> ExitCode {
         "check" => cmd_check(&args[1..]),
         "ir" => cmd_ir(&args[1..]),
         "grad" => cmd_grad(&args[1..]),
+        "roofline" => commands::cmd_roofline(&args[1..], use_color()),
+        "opt" => commands::cmd_opt(&args[1..], use_color()),
         "run" => cmd_run(&args[1..]),
-        "roofline" => {
-            eprintln!(
-                "error: `strata roofline` is scheduled for Milestone 2 (Static Roofline Diagnostics)."
-            );
-            ExitCode::from(2)
-        }
         "bench" => {
             eprintln!(
                 "error: `strata bench` is scheduled for Milestone 6 (PyTorch/Triton Benchmark Suite)."
@@ -47,14 +45,16 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.1.0 (Milestone 1 — Training Ops, Bounded Loops & Autodiff)
+strata 0.1.0 (Milestone 2 — TileIR, Roofline Diagnostics & Optimization Passes)
 
 USAGE:
-    strata check <file.str>                             Parse, check, and verify TensorIR
-    strata ir <file.str>                                Emit verified TensorIR SSA text
-    strata grad <file.str> [--fn <name>] [--vram-cap N] Emit verified VJP TensorIR + remat report
-    strata run <file.str> [--fn <name>]                 Execute on CPU oracle (default: main)
-    strata --help                                       Show this help message"
+    strata check <file.str>                                           Parse, check, and verify TensorIR
+    strata ir <file.str>                                              Emit verified TensorIR SSA text
+    strata grad <file.str> [--fn <name>] [--vram-cap N]               Emit verified VJP TensorIR + remat report
+    strata roofline <file.str> [--fn <name>] --target a100|h100|b200 [--dims M=...,K=...,N=...]
+    strata opt <file.str> [--tile] [--target a100|h100|b200] [--dims ...]
+    strata run <file.str> [--fn <name>]                               Execute on CPU oracle (default: main)
+    strata --help                                                     Show this help message"
     );
 }
 

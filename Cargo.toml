@@ -5,6 +5,8 @@ members = [
     "crates/strata-types",
     "crates/strata-ir",
     "crates/strata-autodiff",
+    "crates/strata-roofline",
+    "crates/strata-opt",
     "crates/strata-codegen-cpu",
     "crates/strata-cli",
 ]
@@ -20,6 +22,8 @@ strata-syntax = { path = "crates/strata-syntax" }
 strata-types = { path = "crates/strata-types" }
 strata-ir = { path = "crates/strata-ir" }
 strata-autodiff = { path = "crates/strata-autodiff" }
+strata-roofline = { path = "crates/strata-roofline" }
+strata-opt = { path = "crates/strata-opt" }
 strata-codegen-cpu = { path = "crates/strata-codegen-cpu" }
 
 [workspace.lints.rust]

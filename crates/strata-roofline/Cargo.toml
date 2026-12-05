@@ -1,0 +1,13 @@
+[package]
+name = "strata-roofline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+strata-syntax.workspace = true
+strata-types.workspace = true
+strata-ir.workspace = true
+
+[lints]
+workspace = true
