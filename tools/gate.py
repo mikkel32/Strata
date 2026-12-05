@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Strata verification gate.
+"""Strata 1.0 verification gate.
 
-Runs formatting, strict Clippy linting, full workspace tests, and end-to-end
-CLI checks on examples/matmul.str. Exits non-zero on the first failure.
+Runs zero-stub static checks, formatting, strict Clippy linting, full workspace
+tests (including M1-M7 proofs & live CUDA GPU parity when present), end-to-end
+CLI smoke checks across all milestones including `examples/train_tiny_lm.str`,
+Python baseline AST validation, and optional `ptxas` hardware assembly checks.
+Exits non-zero on the first failure.
 """
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 import shutil
@@ -15,11 +19,12 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+TOTAL_STEPS = 27
 
 
 def check_no_stubs() -> bool:
     """Defense-in-depth scan verifying zero todo!/unimplemented! macros in crates/."""
-    print("==> [1/22] Zero-stub static check (crates/)", flush=True)
+    print(f"==> [1/{TOTAL_STEPS}] Zero-stub static check (crates/)", flush=True)
     pattern = re.compile(r"\b(todo|unimplemented)!\s*\(")
     violations: list[str] = []
     for rs_file in sorted((ROOT / "crates").rglob("*.rs")):
@@ -37,6 +42,32 @@ def check_no_stubs() -> bool:
             print(v, flush=True)
         return False
     print("OK: zero todo!/unimplemented! macros found.", flush=True)
+    return True
+
+
+def check_python_baselines() -> bool:
+    """Syntax-validate all Python benchmark & GPU runner scripts without creating __pycache__."""
+    label = f"[26/{TOTAL_STEPS}] Python benchmark & runner scripts AST syntax check"
+    print(f"\n==> {label}", flush=True)
+    scripts = [
+        "bench/baselines/dense_bf16_gemm.py",
+        "bench/baselines/ternary_t158_linear.py",
+        "bench/baselines/sparse_moe_top2.py",
+        "bench/baselines/transformer_step.py",
+        "bench/baselines/tiny_lm_torch.py",
+        "bench/run_on_gpu.py",
+    ]
+    for rel in scripts:
+        p = ROOT / rel
+        if not p.is_file():
+            print(f"FAIL: missing script {rel}", flush=True)
+            return False
+        try:
+            ast.parse(p.read_text(encoding="utf-8"), filename=rel)
+        except SyntaxError as exc:
+            print(f"FAIL: syntax error in {rel}: {exc}", flush=True)
+            return False
+    print(f"OK: {label} ({len(scripts)} scripts valid)", flush=True)
     return True
 
 
@@ -60,34 +91,34 @@ def main() -> int:
     )
 
     steps = [
-        ("[2/22] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
+        (f"[2/{TOTAL_STEPS}] Format check", ["cargo", "fmt", "--all", "--", "--check"]),
         (
-            "[3/22] Strict Clippy lint",
+            f"[3/{TOTAL_STEPS}] Strict Clippy lint",
             ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
         ),
-        ("[4/22] Workspace tests", ["cargo", "test", "--workspace"]),
+        (f"[4/{TOTAL_STEPS}] Workspace tests", ["cargo", "test", "--workspace"]),
         (
-            "[5/22] Build strata CLI & strata-lsp",
+            f"[5/{TOTAL_STEPS}] Build strata CLI & strata-lsp",
             ["cargo", "build", "--quiet", "-p", "strata-cli", "-p", "strata-lsp"],
         ),
         (
-            "[6/22] CLI check smoke (examples/matmul.str)",
+            f"[6/{TOTAL_STEPS}] CLI check smoke (examples/matmul.str)",
             [strata_bin, "check", "examples/matmul.str"],
         ),
         (
-            "[7/22] CLI ir smoke (examples/matmul.str)",
+            f"[7/{TOTAL_STEPS}] CLI ir smoke (examples/matmul.str)",
             [strata_bin, "ir", "examples/matmul.str"],
         ),
         (
-            "[8/22] CLI run smoke (examples/matmul.str)",
+            f"[8/{TOTAL_STEPS}] CLI run smoke (examples/matmul.str)",
             [strata_bin, "run", "examples/matmul.str"],
         ),
         (
-            "[9/22] CLI grad + remat smoke (examples/autodiff_mlp.str)",
+            f"[9/{TOTAL_STEPS}] CLI grad + remat smoke (examples/autodiff_mlp.str)",
             [strata_bin, "grad", "examples/autodiff_mlp.str", "--fn", "mlp_loss", "--vram-cap", "300"],
         ),
         (
-            "[10/22] CLI roofline smoke (examples/matmul.str on A100)",
+            f"[10/{TOTAL_STEPS}] CLI roofline smoke (examples/matmul.str on A100)",
             [
                 strata_bin,
                 "roofline",
@@ -101,7 +132,7 @@ def main() -> int:
             ],
         ),
         (
-            "[11/22] CLI opt --tile smoke (examples/matmul.str on H100)",
+            f"[11/{TOTAL_STEPS}] CLI opt --tile smoke (examples/matmul.str on H100)",
             [
                 strata_bin,
                 "opt",
@@ -114,15 +145,15 @@ def main() -> int:
             ],
         ),
         (
-            "[12/22] CLI run smoke (examples/moe_jagged.str)",
+            f"[12/{TOTAL_STEPS}] CLI run smoke (examples/moe_jagged.str)",
             [strata_bin, "run", "examples/moe_jagged.str"],
         ),
         (
-            "[13/22] CLI grad smoke (examples/moe_jagged.str)",
+            f"[13/{TOTAL_STEPS}] CLI grad smoke (examples/moe_jagged.str)",
             [strata_bin, "grad", "examples/moe_jagged.str", "--fn", "moe_loss"],
         ),
         (
-            "[14/22] CLI emit-ptx smoke (examples/matmul.str on sm_80)",
+            f"[14/{TOTAL_STEPS}] CLI emit-ptx smoke (examples/matmul.str on sm_80)",
             [
                 strata_bin,
                 "emit-ptx",
@@ -134,23 +165,23 @@ def main() -> int:
             ],
         ),
         (
-            "[15/22] CLI emit-ptx smoke (examples/moe_jagged.str on sm_90)",
+            f"[15/{TOTAL_STEPS}] CLI emit-ptx smoke (examples/moe_jagged.str on sm_90)",
             [strata_bin, "emit-ptx", "examples/moe_jagged.str", "--target", "sm_90"],
         ),
         (
-            "[16/22] CLI run smoke (examples/megakernel_step.str with std/)",
+            f"[16/{TOTAL_STEPS}] CLI run smoke (examples/megakernel_step.str with std/)",
             [strata_bin, "run", "examples/megakernel_step.str"],
         ),
         (
-            "[17/22] CLI opt --sched smoke (examples/megakernel_step.str)",
+            f"[17/{TOTAL_STEPS}] CLI opt --sched smoke (examples/megakernel_step.str)",
             [strata_bin, "opt", "examples/megakernel_step.str", "--sched", "--target", "a100"],
         ),
         (
-            "[18/22] CLI emit-ptx megakernel smoke (examples/megakernel_step.str on sm_90)",
+            f"[18/{TOTAL_STEPS}] CLI emit-ptx megakernel smoke (examples/megakernel_step.str on sm_90)",
             [strata_bin, "emit-ptx", "examples/megakernel_step.str", "--target", "sm_90"],
         ),
         (
-            "[19/22] CLI fmt --check smoke (std/ & bench/suites/)",
+            f"[19/{TOTAL_STEPS}] CLI fmt --check (std/, bench/suites/, examples/train_tiny_lm.str)",
             [
                 strata_bin,
                 "fmt",
@@ -162,23 +193,63 @@ def main() -> int:
                 "bench/suites/ternary_t158_linear.str",
                 "bench/suites/sparse_moe_top2.str",
                 "bench/suites/transformer_step.str",
+                "examples/train_tiny_lm.str",
             ],
         ),
         (
-            "[20/22] CLI bench smoke (bench/suites/ markdown)",
+            f"[20/{TOTAL_STEPS}] CLI bench smoke (bench/suites/ markdown)",
             [strata_bin, "bench", "bench/suites", "--format", "markdown", "--iters", "2"],
         ),
         (
-            "[21/22] PyTorch baseline scripts syntax check",
+            f"[21/{TOTAL_STEPS}] Boss Fight 1: CLI run monotonic loss (examples/train_tiny_lm.str)",
+            [strata_bin, "run", "examples/train_tiny_lm.str"],
+        ),
+        (
+            f"[22/{TOTAL_STEPS}] Boss Fight 3: CLI grad + tight vram_cap remat (examples/train_tiny_lm.str)",
             [
-                sys.executable,
-                "-m",
-                "py_compile",
-                "bench/baselines/dense_bf16_gemm.py",
-                "bench/baselines/ternary_t158_linear.py",
-                "bench/baselines/sparse_moe_top2.py",
-                "bench/baselines/transformer_step.py",
-                "bench/run_on_gpu.py",
+                strata_bin,
+                "grad",
+                "examples/train_tiny_lm.str",
+                "--fn",
+                "tiny_lm_step",
+                "--vram-cap",
+                "1500",
+            ],
+        ),
+        (
+            f"[23/{TOTAL_STEPS}] Boss Fight 4a: CLI emit-ptx sm_80 (examples/train_tiny_lm.str)",
+            [
+                strata_bin,
+                "emit-ptx",
+                "examples/train_tiny_lm.str",
+                "--target",
+                "sm_80",
+                "--dims",
+                "B=8,T=2048,D=1024",
+            ],
+        ),
+        (
+            f"[24/{TOTAL_STEPS}] Boss Fight 4b: CLI emit-ptx sm_90 (examples/train_tiny_lm.str)",
+            [
+                strata_bin,
+                "emit-ptx",
+                "examples/train_tiny_lm.str",
+                "--target",
+                "sm_90",
+                "--dims",
+                "B=8,T=2048,D=1024",
+            ],
+        ),
+        (
+            f"[25/{TOTAL_STEPS}] Boss Fight 5: CLI roofline A100 BF16 vs t1.58 (examples/train_tiny_lm.str)",
+            [
+                strata_bin,
+                "roofline",
+                "examples/train_tiny_lm.str",
+                "--target",
+                "a100",
+                "--dims",
+                "B=8,T=2048,D=1024",
             ],
         ),
     ]
@@ -186,6 +257,9 @@ def main() -> int:
     for label, cmd in steps:
         if not run_step(label, cmd):
             return 1
+
+    if not check_python_baselines():
+        return 1
 
     if not check_ptxas_if_installed():
         return 1
@@ -195,10 +269,13 @@ def main() -> int:
 
 
 def check_ptxas_if_installed() -> bool:
-    print("\n==> [22/22] Optional ptxas hardware assembler check", flush=True)
+    print(f"\n==> [27/{TOTAL_STEPS}] Optional ptxas hardware assembler check", flush=True)
     ptxas = shutil.which("ptxas")
     if not ptxas:
-        print("OK: ptxas not installed locally; in-tree PTX verifier + live CUDA JIT tests cover validation.", flush=True)
+        print(
+            "OK: ptxas not installed locally; in-tree PTX verifier + live CUDA JIT tests cover validation.",
+            flush=True,
+        )
         return True
     for snap_rel, arch in [
         ("tests/ptx/gemm_epilogue.sm_80.ptx", "sm_80"),
@@ -208,7 +285,9 @@ def check_ptxas_if_installed() -> bool:
     ]:
         with tempfile.NamedTemporaryFile(suffix=".cubin", delete=False) as tf:
             cubin = pathlib.Path(tf.name)
-        proc = subprocess.run([ptxas, f"-arch={arch}", str(ROOT / snap_rel), "-o", str(cubin)], cwd=ROOT)
+        proc = subprocess.run(
+            [ptxas, f"-arch={arch}", str(ROOT / snap_rel), "-o", str(cubin)], cwd=ROOT
+        )
         cubin.unlink(missing_ok=True)
         if proc.returncode != 0:
             print(f"FAIL: ptxas rejected {snap_rel} for {arch}", flush=True)

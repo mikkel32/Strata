@@ -17,6 +17,7 @@ fn strata_fmt_is_idempotent_and_preserves_compilability_across_repo() {
         "examples/autodiff_mlp.str",
         "examples/moe_jagged.str",
         "examples/megakernel_step.str",
+        "examples/train_tiny_lm.str",
         "std/nn.str",
         "std/quant.str",
         "std/optim.str",

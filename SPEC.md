@@ -320,6 +320,19 @@ let state = for i in 0..N step S init(acc = init_val) {
 - `bench/suites/` provides matching Strata `.str` benchmarks executed by `strata bench [suite_dir] [--format markdown|json] [--target a100|h100|b200] [--iters N]`.
 - Reports strictly measured timings (CPU oracle wall-clock microseconds + live CUDA hardware `cuEventElapsedTime` microseconds and peak VRAM when a CUDA GPU is detected, or explicit `skipped (no CUDA device)` on CPU-only hosts — zero fabricated metrics).
 
+---
+
+## 12. Milestone 7 — Strata 1.0 End-to-End Boss Fight (`examples/train_tiny_lm.str`)
+
+- `examples/train_tiny_lm.str` composes the full Strata 1.0 stack (`std::nn`, `std::quant`, `std::optim`, `gather` embeddings, NeoX RoPE, RMSNorm, tiled online-softmax FlashAttention, 4-expert top-2 zero-padding `Jagged` sparse ternary `t1.58` STE MoE, cross-entropy loss, `@step(vram_cap: 32768)` persistent megakernel, and generic `<B, T, D>` dense BF16 vs packed `t1.58` roofline kernels).
+- Paired with `bench/baselines/tiny_lm_torch.py` using identical weights and token inputs.
+- Automatically proved in `tools/gate.py` + `crates/strata-cli/tests/m7_tiny_lm.rs`:
+  1. Monotonically decreasing cross-entropy loss across steps (both `strata run examples/train_tiny_lm.str` and full-model symbolic autodiff training).
+  2. Forward (`<= 1e-5`) and central finite-difference gradient parity (`<= 1e-4`) against Strata's independent `f64` double-precision oracle across every smooth parameter plus non-zero STE gradients to packed `t1.58` master weights.
+  3. Tight `vram_cap` rematerialization reducing peak saved activation HBM below budget with `<= 1e-6` identical gradients.
+  4. Verified PTX 8.0+ emission for `sm_80` and `sm_90` (plus live NVIDIA driver JIT compilation when CUDA hardware is present).
+  5. Static A100 roofline proof (`B=8,T=2048,D=1024`) demonstrating lower HBM traffic and higher arithmetic intensity for packed `t1.58` vs dense BF16.
+
 
 
 

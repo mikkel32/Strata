@@ -102,11 +102,18 @@ pub fn cmd_roofline(rest: &[String], color: bool) -> ExitCode {
 
     let targets: Vec<String> = match fn_name {
         Some(n) => vec![n],
-        None => module
-            .functions
-            .iter()
-            .map(|(_, f)| f.name.clone())
-            .collect(),
+        None => match strata_syntax::parse(&source) {
+            Ok(local_ast) => local_ast
+                .functions
+                .into_iter()
+                .map(|f| f.name.node)
+                .collect(),
+            Err(_) => module
+                .functions
+                .iter()
+                .map(|(_, f)| f.name.clone())
+                .collect(),
+        },
     };
 
     for name in targets {
