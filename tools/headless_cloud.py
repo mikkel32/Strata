@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Milestone 31 — Turnkey Headless Linux A100 / H100 / B200 Cloud Execution Engine.
+
+Single-command runner for headless datacenter GPUs (`sm_80` A100, `sm_90`/`sm_90a` H100,
+`sm_100a` B200) — and local RTX workstations — that:
+1. Auto-detects GPU architecture, VRAM, Rust toolchain, CUDA/ptxas, PyTorch, and optional Triton.
+2. Builds release `strata`, `strata-lsp`, and `libstrata_py.so` (`strata_py.dll` on Windows).
+3. Packages and installs the platform `strata_torch-0.6.0-*.whl` wheel.
+4. Runs live native-silicon CUBIN & numerical parity tests (`m27`, `m28`, `m29`, `m21`).
+5. Runs the full PyTorch 2.6 + cuBLAS + optional Triton/torch.compile Arena:
+   - FlashAttention-2 TC (`D=64` & `D=128`, GQA, Causal, 5x MMA Bwd)
+   - Sub-1.58-Bit `BitcosSparse` MoE + Fused SRAM Gated Recurrence + `gradcheck`
+   - Split-K / L2-Swizzled `128x128` TC GEMM + Fused SwiGLU + Full Hybrid Block Arena
+   - Scaled Hybrid Sparse Ternary MoE + Gated Recurrence + FlashAttn-2 + 32k CE LM Training Race
+     (auto-scaled from 104M params on 8 GiB consumer GPUs up to ~400M params on 40-80+ GiB A100/H100!)
+6. Emits `bench/results/cloud_results.json` and `bench/CLOUD_ARENA_REPORT.md`.
+
+Usage:
+  python3 tools/headless_cloud.py                 # Full turnkey build + verify + arena run
+  python3 tools/headless_cloud.py --dry-run       # Inspect detected plan & commands without running
+  python3 tools/headless_cloud.py --local-check   # Validate environment, scripts, presets & renderer
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass
+import json
+import os
+import pathlib
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RESULTS_DIR = ROOT / "bench" / "results"
+REPORT_PATH = ROOT / "bench" / "CLOUD_ARENA_REPORT.md"
+CLOUD_JSON = RESULTS_DIR / "cloud_results.json"
+
+
+@dataclass
+class GpuProbe:
+    gpu_name: str
+    sm_arch: str
+    vram_gib: float
+    gpu_count: int
+    has_torch: bool
+    torch_version: str
+    has_triton: bool
+    has_rustc: bool
+    has_ptxas: bool
+    platform_os: str
+
+
+@dataclass
+class TrainPreset:
+    name: str
+    vocab: int
+    d_model: int
+    num_layers: int
+    heads_q: int
+    heads_kv: int
+    num_experts: int
+    d_expert: int
+    batch: int
+    seq: int
+    steps: int
+    est_params_m: float
+
+
+def _probe_nvidia_smi() -> tuple[str, float, int] | None:
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return None
+    try:
+        out = subprocess.check_output(
+            [smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        ).strip()
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if not lines:
+            return None
+        name, mem_mib = [part.strip() for part in lines[0].split(",", 1)]
+        return name, round(float(mem_mib) / 1024.0, 2), len(lines)
+    except Exception:
+        return None
+
+
+def probe_environment(python_exe: str) -> GpuProbe:
+    smi = _probe_nvidia_smi()
+    gpu_name = smi[0] if smi else "Unknown/CPU"
+    vram_gib = smi[1] if smi else 0.0
+    gpu_count = smi[2] if smi else 0
+    sm_arch = "sm_80"
+    has_torch = False
+    torch_ver = "not-installed"
+    has_triton = False
+
+    probe_code = (
+        "import json\n"
+        "d = {'torch': False, 'ver': 'none', 'triton': False, 'sm': 'cpu', 'name': '', 'vram': 0.0, 'n': 0}\n"
+        "try:\n"
+        "  import torch\n"
+        "  d['torch'] = True\n"
+        "  d['ver'] = torch.__version__\n"
+        "  if torch.cuda.is_available():\n"
+        "    maj, minr = torch.cuda.get_device_capability(0)\n"
+        "    d['sm'] = f'sm_{maj}{minr}'\n"
+        "    d['name'] = torch.cuda.get_device_name(0)\n"
+        "    d['vram'] = round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 2)\n"
+        "    d['n'] = torch.cuda.device_count()\n"
+        "except Exception: pass\n"
+        "try:\n"
+        "  import triton\n"
+        "  d['triton'] = True\n"
+        "except Exception: pass\n"
+        "print(json.dumps(d))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [python_exe, "-c", probe_code], capture_output=True, text=True, timeout=20
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            info = json.loads(proc.stdout.strip().splitlines()[-1])
+            has_torch = bool(info["torch"])
+            torch_ver = str(info["ver"])
+            has_triton = bool(info["triton"])
+            if info["sm"] != "cpu":
+                sm_arch = str(info["sm"])
+                gpu_name = str(info["name"]) or gpu_name
+                vram_gib = float(info["vram"]) or vram_gib
+                gpu_count = int(info["n"]) or gpu_count
+    except Exception:
+        pass
+
+    return GpuProbe(
+        gpu_name=gpu_name,
+        sm_arch=sm_arch,
+        vram_gib=vram_gib,
+        gpu_count=gpu_count,
+        has_torch=has_torch,
+        torch_version=torch_ver,
+        has_triton=has_triton,
+        has_rustc=shutil.which("rustc") is not None and shutil.which("cargo") is not None,
+        has_ptxas=shutil.which("ptxas") is not None,
+        platform_os=f"{platform.system()}-{platform.machine()}",
+    )
+
+
+def select_train_preset(vram_gib: float, sm_arch: str, override_steps: int | None = None) -> TrainPreset:
+    """Choose honest hardware-appropriate Hybrid LM scale (~104M on 8 GiB -> ~406M on A100/H100/B200)."""
+    if vram_gib >= 70.0 or sm_arch in ("sm_90", "sm_90a", "sm_100", "sm_100a"):
+        # ~406M-param Hybrid MoE + Recurrence + FlashAttn-2 + 32k CE for H100-80GB / A100-80GB / B200
+        return TrainPreset(
+            name="cloud-406m-h100-a100-80gb",
+            vocab=32768,
+            d_model=1024,
+            num_layers=6,
+            heads_q=16,
+            heads_kv=4,
+            num_experts=16,
+            d_expert=1536,
+            batch=8,
+            seq=512,
+            steps=override_steps or 100,
+            est_params_m=406.0,
+        )
+    if vram_gib >= 36.0:
+        # ~290M-param Hybrid LM for A100-40GB / L40S-48GB
+        return TrainPreset(
+            name="cloud-290m-a100-40gb",
+            vocab=32768,
+            d_model=768,
+            num_layers=6,
+            heads_q=12,
+            heads_kv=4,
+            num_experts=16,
+            d_expert=1536,
+            batch=6,
+            seq=512,
+            steps=override_steps or 100,
+            est_params_m=290.0,
+        )
+    # 104M-param Hybrid LM for 8-24 GiB workstation GPUs (RTX 2070 SUPER / 3090 / 4090)
+    return TrainPreset(
+        name="workstation-104m",
+        vocab=32768,
+        d_model=512,
+        num_layers=4,
+        heads_q=8,
+        heads_kv=2,
+        num_experts=16,
+        d_expert=1024,
+        batch=4,
+        seq=256,
+        steps=override_steps or 100,
+        est_params_m=104.1,
+    )
+
+
+def build_execution_plan(
+    probe: GpuProbe, python_exe: str, preset: TrainPreset, skip_build: bool = False
+) -> list[dict[str, Any]]:
+    plan: list[dict[str, Any]] = []
+    if not skip_build:
+        plan.append(
+            {
+                "id": "build_release",
+                "desc": "Build release strata CLI, strata-lsp, and strata-py native library",
+                "cmd": [
+                    "cargo",
+                    "build",
+                    "--release",
+                    "-p",
+                    "strata-cli",
+                    "-p",
+                    "strata-lsp",
+                    "-p",
+                    "strata-py",
+                ],
+            }
+        )
+        plan.append(
+            {
+                "id": "package_wheel",
+                "desc": "Package platform strata_torch-0.6.0 wheel & release artifacts",
+                "cmd": [python_exe, "tools/package_release.py", "--no-build"],
+            }
+        )
+
+    # Native silicon CUBIN + numerical parity tests (live sm_80/sm_90 execution on A100/H100!)
+    for test_name, desc in [
+        ("m27_flash_attn_tc", "M27 Tensor Core FlashAttention-2 CUBIN & FP64 parity"),
+        ("m28_bitcos_and_recurrence", "M28 Sub-1.58-bit BitcosSparse MoE & Gated Recurrence parity"),
+        ("m29_splitk_and_block_arena", "M29 Split-K / 128x128 / Fused SwiGLU / TC MoE dW parity"),
+        ("m21_hopper_blackwell", "M21 Hopper sm_90a & Blackwell sm_100a ptxas CUBIN check"),
+    ]:
+        plan.append(
+            {
+                "id": f"rust_{test_name}",
+                "desc": desc,
+                "cmd": [
+                    "cargo",
+                    "test",
+                    "--release",
+                    "-p",
+                    "strata-cli",
+                    "--test",
+                    test_name,
+                    "--",
+                    "--test-threads=1",
+                ],
+            }
+        )
+
+    # Live PyTorch 2.6 + cuBLAS + optional Triton/torch.compile Arena suites
+    plan.append(
+        {
+            "id": "race_flash_attn_tc",
+            "desc": "Live Strata TC FlashAttn-2 vs PyTorch SDPA race",
+            "cmd": [python_exe, "bench/suites/race_flash_attn_tc.py"],
+        }
+    )
+    plan.append(
+        {
+            "id": "race_m28_bitcos_recurrence",
+            "desc": "Live BitcosSparse MoE & Gated Recurrence race + gradcheck",
+            "cmd": [python_exe, "bench/suites/race_m28_bitcos_and_recurrence.py"],
+        }
+    )
+    plan.append(
+        {
+            "id": "race_m29_full_block_arena",
+            "desc": "Live Dense 128x128 / Split-K / SwiGLU & Full Hybrid Block Arena",
+            "cmd": [python_exe, "bench/suites/full_block_arena.py"],
+        }
+    )
+    plan.append(
+        {
+            "id": "race_m30_hybrid_lm_train",
+            "desc": f"Live {preset.steps}-step Hybrid LM Training Race ({preset.name})",
+            "cmd": [
+                python_exe,
+                "bench/train_pytorch_vs_strata.py",
+                "--vocab",
+                str(preset.vocab),
+                "--d-model",
+                str(preset.d_model),
+                "--num-layers",
+                str(preset.num_layers),
+                "--heads-q",
+                str(preset.heads_q),
+                "--heads-kv",
+                str(preset.heads_kv),
+                "--num-experts",
+                str(preset.num_experts),
+                "--d-expert",
+                str(preset.d_expert),
+                "--batch",
+                str(preset.batch),
+                "--seq",
+                str(preset.seq),
+                "--steps",
+                str(preset.steps),
+            ],
+        }
+    )
+    return plan
+
+
+def render_cloud_report(probe: GpuProbe, preset: TrainPreset, step_logs: list[dict[str, Any]]) -> str:
+    """Render structured `bench/CLOUD_ARENA_REPORT.md` from collected JSON artifacts."""
+    lines = [
+        f"# Strata 6.0 — Cloud Silicon Arena Report ({probe.gpu_name})",
+        "",
+        f"- **GPU:** `{probe.gpu_name}` (`{probe.sm_arch}`, `{probe.vram_gib:.2f} GiB`, `{probe.gpu_count}x`)",
+        f"- **Host OS:** `{probe.platform_os}` | **PyTorch:** `{probe.torch_version}` | **Triton:** `{probe.has_triton}`",
+        f"- **Training Scale Preset:** `{preset.name}` (`~{preset.est_params_m:.1f}M` params, `B={preset.batch}, T={preset.seq}, steps={preset.steps}`)",
+        "",
+        "## Execution Summary",
+        "",
+        "| Step | Status | Elapsed (s) | Description |",
+        "|---|---|---:|---|",
+    ]
+    for entry in step_logs:
+        lines.append(
+            f"| `{entry['id']}` | **{entry['status']}** | {entry['elapsed_s']:.2f} | {entry['desc']} |"
+        )
+
+    # Embed any available JSON benchmark snapshots cleanly
+    m29_json = RESULTS_DIR / "m29_full_block_arena.json"
+    if m29_json.is_file():
+        d = json.loads(m29_json.read_text(encoding="utf-8"))
+        pb = d.get("part_b", {})
+        lines += [
+            "",
+            "## Full End-to-End Hybrid Block Arena (Live Measured)",
+            "",
+            f"- **Block 1 (GQA FlashAttn-2 + BitcosSparse MoE):** `{pb.get('block1_gqa_flash_moe', {}).get('speedup', 'N/A')}x` vs PyTorch",
+            f"- **Block 2 (Gated Recurrence + BitcosSparse MoE):** `{pb.get('block2_gated_rec_moe', {}).get('speedup', 'N/A')}x` vs PyTorch",
+            f"- **Combined 2-Layer Hybrid Pair:** **`{pb.get('hybrid_pair_speedup', 'N/A')}x`** faster Fwd+Bwd",
+        ]
+
+    m30_json = RESULTS_DIR / "m30_hybrid_lm_training_race.json"
+    if m30_json.is_file():
+        d = json.loads(m30_json.read_text(encoding="utf-8"))
+        st = d.get("strata", {})
+        pt = d.get("pytorch", {})
+        lines += [
+            "",
+            "## Hybrid LM Training Race (Live Measured)",
+            "",
+            f"- **Model Params:** `{d.get('model_params', 0) / 1e6:.2f}M`",
+            f"- **Strata:** `{st.get('tok_per_s', 'N/A')} tok/s` | Peak VRAM `{st.get('peak_vram_mib', 'N/A')} MiB` | Loss `{st.get('loss_step1', 'N/A')} -> {st.get('loss_final', 'N/A')}`",
+            f"- **PyTorch:** `{pt.get('tok_per_s', 'N/A')} tok/s` | Peak VRAM `{pt.get('peak_vram_mib', 'N/A')} MiB` | Loss `{pt.get('loss_step1', 'N/A')} -> {pt.get('loss_final', 'N/A')}`",
+            f"- **Measured Speedup:** **`{d.get('speedup_vs_pytorch', 'N/A')}x`** | VRAM Saved: `{d.get('vram_saved_mib', 'N/A')} MiB`",
+        ]
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_local_check(probe: GpuProbe, python_exe: str) -> int:
+    """Validate all cloud runner scripts, Cargo test targets, presets, and Markdown renderer locally."""
+    required_files = [
+        "tools/package_release.py",
+        "bench/suites/race_flash_attn_tc.py",
+        "bench/suites/race_m28_bitcos_and_recurrence.py",
+        "bench/suites/full_block_arena.py",
+        "bench/train_pytorch_vs_strata.py",
+        "crates/strata-cli/tests/m21_hopper_blackwell.rs",
+        "crates/strata-cli/tests/m27_flash_attn_tc.rs",
+        "crates/strata-cli/tests/m28_bitcos_and_recurrence.rs",
+        "crates/strata-cli/tests/m29_splitk_and_block_arena.rs",
+    ]
+    missing = [rel for rel in required_files if not (ROOT / rel).is_file()]
+    if missing:
+        print(f"FAIL: headless_cloud --local-check missing required files: {missing}", flush=True)
+        return 1
+
+    # Verify all 3 VRAM scaling tiers cleanly
+    p8 = select_train_preset(8.0, "sm_75")
+    p40 = select_train_preset(40.0, "sm_80")
+    p80 = select_train_preset(80.0, "sm_90")
+    assert p8.name == "workstation-104m"
+    assert p40.name == "cloud-290m-a100-40gb"
+    assert p80.name == "cloud-406m-h100-a100-80gb"
+
+    plan = build_execution_plan(probe, python_exe, p80)
+    assert len(plan) >= 10, f"expected >= 10 cloud steps, got {len(plan)}"
+
+    # Exercise report renderer cleanly in-memory
+    sample_md = render_cloud_report(
+        probe,
+        p80,
+        [{"id": s["id"], "desc": s["desc"], "status": "DRY_RUN", "elapsed_s": 0.0} for s in plan],
+    )
+    assert "# Strata 6.0 — Cloud Silicon Arena Report" in sample_md
+    print(
+        f"OK: headless_cloud --local-check verified ({len(required_files)} assets, "
+        f"3 GPU presets [{p8.name}, {p40.name}, {p80.name}], {len(plan)} steps, probe={probe.gpu_name}/{probe.sm_arch})",
+        flush=True,
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Strata 6.0 Turnkey Headless Linux A100/H100/B200 Cloud Engine")
+    ap.add_argument("--dry-run", action="store_true", help="Print detected GPU + full execution plan and exit")
+    ap.add_argument("--local-check", action="store_true", help="Validate scripts, presets, and renderer locally")
+    ap.add_argument("--skip-build", action="store_true", help="Reuse already-built release binaries")
+    ap.add_argument("--steps", type=int, default=None, help="Override Hybrid LM training step count")
+    ap.add_argument("--python", type=str, default=None, help="Python executable containing PyTorch")
+    args = ap.parse_args(argv)
+
+    venv_py = ROOT / ".venv-torch" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    python_exe = args.python or (str(venv_py) if venv_py.is_file() else sys.executable)
+
+    probe = probe_environment(python_exe)
+    preset = select_train_preset(probe.vram_gib, probe.sm_arch, override_steps=args.steps)
+    plan = build_execution_plan(probe, python_exe, preset, skip_build=args.skip_build)
+
+    if args.local_check:
+        rc = run_local_check(probe, python_exe)
+        if rc != 0:
+            return rc
+        if not args.dry_run:
+            return 0
+
+    if args.dry_run:
+        payload = {
+            "mode": "dry-run",
+            "probe": asdict(probe),
+            "preset": asdict(preset),
+            "steps": plan,
+        }
+        print(json.dumps(payload, indent=2), flush=True)
+        return 0
+
+    print(
+        f"=== Strata 6.0 Headless Cloud Run: {probe.gpu_name} ({probe.sm_arch}, {probe.vram_gib:.1f} GiB) | "
+        f"preset={preset.name} ===",
+        flush=True,
+    )
+    step_logs: list[dict[str, Any]] = []
+    env = os.environ.copy()
+    for step in plan:
+        print(f"\n==> [{step['id']}] {step['desc']}", flush=True)
+        print(f"    $ {' '.join(step['cmd'])}", flush=True)
+        t0 = time.perf_counter()
+        proc = subprocess.run(step["cmd"], cwd=ROOT, env=env)
+        dt = time.perf_counter() - t0
+        status = "OK" if proc.returncode == 0 else f"FAIL({proc.returncode})"
+        step_logs.append(
+            {"id": step["id"], "desc": step["desc"], "status": status, "elapsed_s": round(dt, 3)}
+        )
+        if proc.returncode != 0:
+            print(f"FAIL: step `{step['id']}` exited with code {proc.returncode}", flush=True)
+            break
+
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    CLOUD_JSON.write_text(
+        json.dumps({"probe": asdict(probe), "preset": asdict(preset), "steps": step_logs}, indent=2),
+        encoding="utf-8",
+    )
+    REPORT_PATH.write_text(render_cloud_report(probe, preset, step_logs), encoding="utf-8")
+    print(f"\nWrote {CLOUD_JSON} and {REPORT_PATH}", flush=True)
+    return 0 if all(s["status"] == "OK" for s in step_logs) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

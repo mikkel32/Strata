@@ -1,8 +1,8 @@
 {
   "name": "strata-lang",
   "displayName": "Strata Language Support",
-  "description": "Syntax highlighting, diagnostics, hover roofline info, and go-to-definition for Strata (.str) via strata-lsp.",
-  "version": "0.5.0",
+  "description": "Syntax highlighting, live diagnostics, hover roofline info, go-to-definition, and formatting for Strata (.str) via self-contained strata-lsp stdio client.",
+  "version": "0.6.0",
   "publisher": "strata-lang",
   "license": "MIT",
   "engines": {
@@ -48,6 +48,12 @@
         "path": "./syntaxes/strata.tmLanguage.json"
       }
     ],
+    "commands": [
+      {
+        "command": "strata.restartLsp",
+        "title": "Strata: Restart Language Server"
+      }
+    ],
     "configuration": {
       "title": "Strata",
       "properties": {
@@ -55,6 +61,11 @@
           "type": "string",
           "default": "strata-lsp",
           "description": "Path to the `strata-lsp` language server executable."
+        },
+        "strata.cliPath": {
+          "type": "string",
+          "default": "strata",
+          "description": "Path to the `strata` compiler CLI executable (used for formatting)."
         },
         "strata.trace.server": {
           "type": "string",
@@ -64,7 +75,7 @@
             "verbose"
           ],
           "default": "off",
-          "description": "Traces communication between VS Code and `strata-lsp`."
+          "description": "Traces JSON-RPC communication between VS Code and `strata-lsp`."
         }
       }
     }
@@ -73,9 +84,6 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./"
-  },
-  "dependencies": {
-    "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",

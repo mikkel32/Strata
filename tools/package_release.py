@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Milestone 26 — Strata 5.0 Release Packaging Tool (`tools/package_release.py`).
+"""Milestone 26 / 31 — Strata 6.0 Release Packaging Tool (`tools/package_release.py`).
 
 Stages release binaries (`strata`, `strata-lsp`, `strata_py.dll`/`.so`), builds an installable
-PEP 427 Python wheel (`dist/strata_torch-0.5.0-*.whl`) with verified SHA-256 `RECORD` digests
-and bundled native library, and packages the VS Code extension (`dist/strata-lang-0.5.0.vsix`)
-as a valid Open Packaging Conventions (OPC) archive.
+PEP 427 Python wheel (`dist/strata_torch-0.6.0-*.whl`) with verified SHA-256 `RECORD` digests
+and bundled native library (`nn.py`, `optim.py`, `ops.py`, `_ffi.py`), and packages the
+self-contained zero-dependency VS Code extension (`dist/strata-lang-0.6.0.vsix` including
+executable `extension/out/extension.js`) as a valid Open Packaging Conventions (OPC) archive.
 
 Usage:
   python tools/package_release.py           # Build release artifacts + package dist/
@@ -27,7 +28,7 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
 def platform_tag() -> str:
@@ -67,7 +68,7 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
     dist_info = f"strata_torch-{VERSION}.dist-info"
 
     pkg_dir = ROOT / "python" / "strata_torch"
-    py_sources = ["__init__.py", "_ffi.py", "ops.py", "test_strata_torch.py"]
+    py_sources = ["__init__.py", "_ffi.py", "ops.py", "nn.py", "optim.py", "test_strata_torch.py"]
 
     metadata = (
         f"Metadata-Version: 2.1\n"
@@ -131,6 +132,7 @@ def build_vscode_vsix() -> pathlib.Path:
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
         '  <Default Extension=".json" ContentType="application/json"/>\n'
+        '  <Default Extension=".js" ContentType="application/javascript"/>\n'
         '  <Default Extension=".ts" ContentType="text/plain"/>\n'
         '  <Default Extension=".md" ContentType="text/markdown"/>\n'
         '  <Default Extension=".vsixmanifest" ContentType="text/xml"/>\n'
@@ -161,6 +163,7 @@ def build_vscode_vsix() -> pathlib.Path:
         "tsconfig.json",
         "syntaxes/strata.tmLanguage.json",
         "src/extension.ts",
+        "out/extension.js",
     ]
     with zipfile.ZipFile(vsix_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("[Content_Types].xml", content_types)
@@ -200,7 +203,17 @@ def verify_dist() -> bool:
                 print(f"FAIL: wheel RECORD checksum mismatch for {arc}", flush=True)
                 return False
 
-    # Verify VSIX OPC entries
+        for req in (
+            "strata_torch/nn.py",
+            "strata_torch/optim.py",
+            "strata_torch/ops.py",
+            f"strata_torch/{py_lib_name}",
+        ):
+            if req not in names:
+                print(f"FAIL: wheel missing {req}", flush=True)
+                return False
+
+    # Verify VSIX OPC entries including self-contained executable out/extension.js!
     with zipfile.ZipFile(vsix_path, "r") as zf:
         names = set(zf.namelist())
         for req in (
@@ -209,12 +222,17 @@ def verify_dist() -> bool:
             "extension/package.json",
             "extension/syntaxes/strata.tmLanguage.json",
             "extension/src/extension.ts",
+            "extension/out/extension.js",
         ):
             if req not in names:
                 print(f"FAIL: VSIX missing {req}", flush=True)
                 return False
+        ext_js = zf.read("extension/out/extension.js").decode("utf-8")
+        if "function activate" not in ext_js or "Content-Length" not in ext_js:
+            print("FAIL: VSIX extension/out/extension.js missing LSP client entry point", flush=True)
+            return False
 
-    print("OK: Verified all Strata 5.0 release artifacts in dist/:", flush=True)
+    print(f"OK: Verified all Strata {VERSION} release artifacts in dist/:", flush=True)
     for p in sorted(DIST.iterdir()):
         print(f"    {p.name:<48} {p.stat().st_size / 1024.0:8.1f} KiB", flush=True)
     return True
@@ -233,6 +251,9 @@ def main() -> int:
         build_release_binaries()
 
     DIST.mkdir(parents=True, exist_ok=True)
+    # Remove stale older-version wheels/VSIX packages so dist/ stays clean at VERSION
+    for old in list(DIST.glob("strata_torch-*.whl")) + list(DIST.glob("strata-lang-*.vsix")):
+        old.unlink(missing_ok=True)
     rel_dir = ROOT / "target" / "release"
     cli_name, lsp_name, py_lib_name = binary_names()
     for bname in (cli_name, lsp_name, py_lib_name):

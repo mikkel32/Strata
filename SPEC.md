@@ -599,6 +599,17 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Pure PyTorch 2.6 (`torch.optim.AdamW` on identical batches/seed): `82.91 s` (`1,235 tok/s`), `2,079.5 MiB` peak VRAM, loss `10.5158 -> 2.4642`.
   - Verdict: **Strata trains `7.17×` faster end-to-end, saves `325.0 MiB` peak VRAM, and reaches lower final loss (`2.0841` vs `2.4642`).**
 
+---
+
+## 34. Strata 6.0 Extensions — Milestone 31 (Headless Cloud Engine, Self-Contained VS Code LSP Extension & v0.6.0 Release)
+
+- **Headless Linux A100/H100/B200 Cloud Engine (`tools/headless_cloud.py`):**
+  - Auto-probes GPU/SM/VRAM (`nvidia-smi` + `torch.cuda`), Rust toolchain, `ptxas`, PyTorch, and Triton; auto-selects Hybrid LM scale preset (`workstation-104m`, `cloud-290m-a100-40gb`, `cloud-406m-h100-a100-80gb`), builds release binaries & platform wheel, runs live native-silicon parity & PyTorch Arena suites, and emits `bench/results/cloud_results.json` + `bench/CLOUD_ARENA_REPORT.md`. Verified via `--local-check --dry-run` in `tools/gate.py`.
+- **Self-Contained Zero-Dependency VS Code Extension (`editors/vscode-strata/` v0.6.0):**
+  - Replaces the external `vscode-languageclient` npm dependency with a self-contained CommonJS JSON-RPC 2.0 `Content-Length` stdio client in `editors/vscode-strata/out/extension.js` (matching `src/extension.ts`, `node --check` verified) connecting directly to `strata-lsp` for live diagnostics, hover roofline info, go-to-definition, and `strata fmt` document formatting.
+- **Strata `v0.6.0` Release Artifacts (`tools/package_release.py` -> `dist/`):**
+  - Stages release `strata.exe`, `strata-lsp.exe`, `strata_py.dll`, PEP 427 `strata_torch-0.6.0-py3-none-win_amd64.whl` (bundling `nn.py`, `optim.py`, `ops.py`, `_ffi.py`, and `strata_py.dll`, SHA-256 `RECORD` verified + live `pip install` isolated CUDA verified), and OPC `strata-lang-0.6.0.vsix` (bundling executable `extension/out/extension.js`).
+
 
 
 

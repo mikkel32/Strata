@@ -1,4 +1,4 @@
-# Strata 5.0 — Live GPU Arena & Head-to-Head PyTorch 2.6 + cuBLAS Report
+# Strata 6.0 — Live GPU Arena & Head-to-Head PyTorch 2.6 + cuBLAS Report
 
 Every number below is **measured live on real GPU hardware** via CUDA hardware events
 (`cuEventElapsedTime`, median of 20 iterations after 5 warmups). Zero estimates or extrapolations.
@@ -11,9 +11,9 @@ PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` +
 - **Real NVIDIA `ptxas` CUBIN Cross-Target Check:** `sm_75`, `sm_80`, `sm_90`, Hopper `sm_90a`, and Blackwell `sm_100a` compiled via NVIDIA Driver `610.88` `cuLink*` into genuine ELF64 CUBINs with `0` stack & `0` local-memory spills.
 - **PyTorch Baselines:** `torch 2.6.0+cu124` measured live on the exact same GPU and tensors (`bench/arena.py --iters 20`).
 
-## Live Head-to-Head Results: Strata 5.0 vs PyTorch 2.6 + cuBLAS (Suites A–E)
+## Live Head-to-Head Results: Strata 6.0 vs PyTorch 2.6 + cuBLAS (Suites A–G)
 
-| Suite | Kernel | Shape | Strata 5.0 (ms) | TFLOP/s | Roofline % | Peak VRAM (MiB) | PyTorch 2.6 + cuBLAS (Live) | Outcome |
+| Suite | Kernel | Shape | Strata 6.0 (ms) | TFLOP/s | Roofline % | Peak VRAM (MiB) | PyTorch 2.6 + cuBLAS (Live) | Outcome |
 |---|---|---|---:|---:|---:|---:|---|---|
 | Suite A | Dense GEMM+SiLU (FP32 128x128) | `2048x2048x2048` | 3.062 | 5.62 | 62.0% (Compute) | 48.00 | N/A | FP32 HPC ref |
 | Suite A | Dense GEMM+SiLU (TC `128x64x32` mma) | `2048x2048x2048` | **0.738** | **23.30** | 64.4% (Compute) | 32.00 | `0.673 ms` (`25.57 TFLOP/s`) | **91.1% of cuBLAS** (was `0.796 ms`) |
