@@ -497,7 +497,7 @@ class StrataLib:
 
         c.strata_py_dinov3_proto_bwd_chunk.argtypes = [
             _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
-            _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U32, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_U64, _C_F32, _C_U32, _C_U64,
         ]
         c.strata_py_dinov3_proto_bwd_chunk.restype = _C_I32
 
@@ -511,6 +511,18 @@ class StrataLib:
             _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
         ]
         c.strata_py_koleo_fwd_bwd.restype = _C_I32
+
+        # Milestone 35: Single-Pass Multi-Tensor AdamW + Global L2 GradClip + EMA Teacher
+        c.strata_py_multi_grad_norm_sq.argtypes = [_C_U64, _C_U64, _C_U64, _C_U32, _C_U64]
+        c.strata_py_multi_grad_norm_sq.restype = _C_I32
+
+        c.strata_py_compute_clip_scale.argtypes = [_C_U64, _C_U64, _C_U64, _C_F32, _C_U64]
+        c.strata_py_compute_clip_scale.restype = _C_I32
+
+        c.strata_py_multi_adamw_ema_step.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_multi_adamw_ema_step.restype = _C_I32
 
     def check(self, code: int, op: str) -> None:
         if code != 0:

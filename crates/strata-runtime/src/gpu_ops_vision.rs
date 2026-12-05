@@ -825,7 +825,8 @@ impl<'a> GpuKernelLib<'a> {
         inv_tau_s: f32,
         inv_tau_t: f32,
         shift: f32,
-        grad_scale: f32,
+        grad_loss_ptr: &DeviceBuffer,
+        boost: f32,
         is_half: bool,
     ) -> Result<(), RuntimeError> {
         let mut p0 = zs_chunk.as_device_ptr();
@@ -837,17 +838,18 @@ impl<'a> GpuKernelLib<'a> {
         let mut p6 = pair_w.as_device_ptr();
         let mut p7 = row_w.as_device_ptr();
         let mut p8 = lse_s.as_device_ptr();
-        let (mut pns, mut pcl, mut pko, mut pits, mut pitt, mut psh, mut pgl, mut pih) = (
+        let mut p15 = grad_loss_ptr.as_device_ptr();
+        let (mut pns, mut pcl, mut pko, mut pits, mut pitt, mut psh, mut pbo, mut pih) = (
             n_s,
             c_len,
             k_off,
             inv_tau_s,
             inv_tau_t,
             shift,
-            grad_scale,
+            boost,
             u32::from(is_half),
         );
-        let mut params: [*mut c_void; 17] = [
+        let mut params: [*mut c_void; 18] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
@@ -863,7 +865,8 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pits as *mut f32).cast(),
             (&mut pitt as *mut f32).cast(),
             (&mut psh as *mut f32).cast(),
-            (&mut pgl as *mut f32).cast(),
+            (&mut p15 as *mut u64).cast(),
+            (&mut pbo as *mut f32).cast(),
             (&mut pih as *mut u32).cast(),
         ];
         self.launch_vision(
@@ -955,6 +958,95 @@ impl<'a> GpuKernelLib<'a> {
             "strata_rt_koleo_fwd_bwd",
             (n, 1, 1),
             (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Milestone 35 — Single-Pass Multi-Tensor AdamW + Global L2 GradClip + EMA
+    // -------------------------------------------------------------------------
+
+    /// M35 Multi-Tensor Vectorized Global Squared Gradient L2 Norm (zeros `sum_sq_out` first).
+    pub fn multi_grad_norm_sq_async(
+        &self,
+        param_desc: &DeviceBuffer,
+        chunk_map: &DeviceBuffer,
+        sum_sq_out: &DeviceBuffer,
+        n_chunks: u32,
+    ) -> Result<(), RuntimeError> {
+        self.fill_f32(sum_sq_out, 0.0, 1)?;
+        let mut p0 = param_desc.as_device_ptr();
+        let mut p1 = chunk_map.as_device_ptr();
+        let mut p2 = sum_sq_out.as_device_ptr();
+        let mut p3 = n_chunks;
+        let mut params: [*mut c_void; 4] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_multi_grad_norm_sq",
+            (n_chunks.max(1), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M35 Zero-Host-Sync GPU Clip Scale Computation (`clip_scale = min(1, max_norm / norm)`).
+    pub fn compute_clip_scale_async(
+        &self,
+        sum_sq: &DeviceBuffer,
+        clip_scale_out: &DeviceBuffer,
+        grad_norm_out_ptr: u64,
+        max_norm: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = sum_sq.as_device_ptr();
+        let mut p1 = clip_scale_out.as_device_ptr();
+        let mut p2 = grad_norm_out_ptr;
+        let mut p3 = max_norm;
+        let mut params: [*mut c_void; 4] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_compute_clip_scale",
+            (1, 1, 1),
+            (1, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M35 Single-Pass Vectorized Multi-Tensor `AdamW + GradClip + EMA Teacher + ZeroGrad`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn multi_adamw_ema_step_async(
+        &self,
+        param_desc: &DeviceBuffer,
+        chunk_map: &DeviceBuffer,
+        sched_f32: &DeviceBuffer,
+        clip_scale_ptr: u64,
+        n_chunks: u32,
+        zero_grad: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = param_desc.as_device_ptr();
+        let mut p1 = chunk_map.as_device_ptr();
+        let mut p2 = sched_f32.as_device_ptr();
+        let mut p3 = clip_scale_ptr;
+        let (mut p4, mut p5) = (n_chunks, u32::from(zero_grad));
+        let mut params: [*mut c_void; 6] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u32).cast(),
+            (&mut p5 as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_multi_adamw_ema_step",
+            (n_chunks.max(1), 1, 1),
+            (256, 1, 1),
             &mut params,
         )
     }

@@ -48,6 +48,8 @@ PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` +
 | Suite H | **65,536-Proto iBOT + 3-Iter Sinkhorn-Knopp (M34 Fwd+Bwd)** | `N=1024, D=256, K=65536` | **46.620** | — | — | **149.0** | `53.911 ms` (`1,345.5 MiB` PyTorch) | **Strata `1.16×` faster, `9.03×` less VRAM (`1.20 GiB` saved!)** |
 | Suite H | **512px Zero-Mat `64×64` TC Gram Anchoring (M34 Fwd+Bwd)** | `B=16, N=1024, D=768` | **13.555** | — | — | **96.1** | `19.451 ms` (`384.1 MiB` PyTorch) | **Strata `1.43×` faster, `4.00×` less VRAM (0 $N^2$ HBM!)** |
 | Suite H | **224px TC Gram Anchoring / KoLeo Uniformity (M34)** | `B=32,N=196` / `N=64,D=768` | **2.033 / 0.515** | — | — | **O(N·D)** | `3.613 / 2.425 ms` (PyTorch) | **Strata `1.78×` (Gram) / `4.70×` (KoLeo) faster, `gradcheck` OK** |
+| Suite H | **Single-Pass 86M ViT-B/16 AdamW+Clip+EMA+ZeroGrad (M35)** | `85.67M params, 175 tensors` | **10.791** | — | — | — | `22.913 ms` (`fused=True` + EMA) | **Strata `2.12×` faster (`3` launches, `0` sync, `1.19e-7` parity)** |
+| Suite H | **50-Step Full DINOv3 Captured CUDA Graph vs Eager (M35)** | `4L D=192 + DINO+iBOT+KoLeo+Gram` | **4.657** | — | — | — | `32.283 ms` (Eager) | **CUDA Graph `6.93×` faster (`2.83e-3` 50-step drift, `0` NaNs)** |
 | Suite E | KV-Cache `M=1` `t1.58 TwoBitFast` Decode | `4L D=256 E=8 (439.5 tok/s)` | **2.275** | — | — | 452.07 | N/A | **`2.28×` faster vs v3.0 (`192.7 tok/s`)** |
 
 ---

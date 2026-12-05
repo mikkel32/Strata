@@ -654,6 +654,17 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Live CUDA `torch.autograd.gradcheck` PASSED on ALL THREE losses; FP64/PyTorch parity `0.00e0`–`2.03e-6`.
   - Live Head-to-Head vs PyTorch 2.6: **65k iBOT+Sinkhorn (`N=1024, D=256`)** `46.620 ms` (`149.0 MiB`) vs `53.911 ms` (`1,345.5 MiB`) = **`1.16×` faster & `9.03×` less VRAM**; **512px Gram Anchoring (`B=16, N=1024, D=768`)** `13.555 ms` (`96.1 MiB`) vs `19.451 ms` (`384.1 MiB`) = **`1.43×` faster & `4.00×` less VRAM**; **224px Gram** `2.033 ms` vs `3.613 ms` = **`1.78×` faster**; **KoLeo (`N=64, D=768`)** `0.515 ms` vs `2.425 ms` = **`4.70×` faster**.
 
+---
+
+## 38. Strata 7.0 Extensions — Milestone 35 (Single-Pass Fused AdamW+GradClip+EMA, Compressed Gram Teachers & Full-Step DINOv3 CUDA Graph)
+
+- **Single-Pass Multi-Tensor `AdamW + Global L2 GradClip + EMA Teacher + ZeroGrad` (`crates/strata-codegen-ptx/src/emit_adamw_ema.rs`):**
+  - Replaces ~800 per-parameter PyTorch optimizer/clip/EMA/zero_grad launches with **3 GPU launches** (`strata_rt_multi_grad_norm_sq` -> `strata_rt_compute_clip_scale` -> `strata_rt_multi_adamw_ema_step`), using `64 B` aligned per-tensor descriptors (`theta_s, grad, m, v, theta_t, theta_t_half, n_elems, wd_flag`), `v4.f32` 128-bit coalesced vectorization, and a `32 B` GPU schedule buffer (`lr, wd, ema_m, beta1, beta2, inv_bc1, inv_bc2, eps`) for zero-host-sync CUDA Graph replay (`0` spills across `sm_75`/`sm_80`/`sm_90`: `62`/`56`/`48` regs; FP64 parity `2.98e-8`).
+  - Also upgraded `strata_rt_dinov3_proto_bwd_chunk` to read `grad_loss` from a GPU device pointer (`0` host syncs across the entire DINOv3 forward+backward+optimizer graph!).
+- **Drop-In Vision Engine & Full-Step CUDA Graph (`python/strata_torch/vision.py`):**
+  - Provides `StrataMultiCropPatchify`, `StrataVarlenRoPEAttention`, `StrataViTBlock`, `StrataDINOv3Backbone`, `StrataDINOHead`, `StrataDINOv3Loss`, `StrataFusedAdamWEMA`, `compress_gram_teacher` (`fp16` `2.00×` & `bitcos_ternary` `19.52×` vs FP32), and `StrataDINOv3Trainer` (wiring M32 `plan_vram_dinov3()` + `capture_step_graph()` / `step_graph()`).
+  - Live RTX 2070 SUPER proof (`m35_adamw_ema_and_graph.rs`, `bench/suites/race_m35_dinov3_graph.py`): 85.67M ViT-B/16 AdamW+Clip+EMA+ZeroGrad **`10.791 ms` vs PyTorch `22.913 ms` = `2.12×` faster** (`err_W=1.19e-7, err_EMA=2.38e-7`); 50-step full DINOv3 CUDA Graph vs Eager parity (`loss 16.1783 -> 13.9688`, `0` NaNs, `max_loss_drift=2.83e-3`, `max_ema_drift=1.09e-3`) achieving **`4.657 ms` vs `32.283 ms` = `6.93×` faster step replay**!
+
 
 
 

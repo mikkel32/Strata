@@ -64,7 +64,7 @@ __all__ = [
 ]
 
 if TORCH_OPS_REGISTERED:
-    from . import nn, ops_vision, optim
+    from . import nn, ops_vision, optim, vision
     from .nn import (
         AccelerateReport,
         StrataChunkedCrossEntropy,
@@ -104,24 +104,51 @@ if TORCH_OPS_REGISTERED:
         vit_layernorm,
     )
     from .optim import StrataFusedAdamW, StrataMuon
+    from .vision import (
+        CompressedGramReport,
+        StrataDINOHead,
+        StrataDINOv3Backbone,
+        StrataDINOv3Loss,
+        StrataDINOv3Trainer,
+        StrataFusedAdamWEMA,
+        StrataMultiCropPatchify,
+        StrataVarlenRoPEAttention,
+        StrataViTBlock,
+        build_fixed_dinov3_layout,
+        compress_gram_teacher,
+        cosine_schedule,
+        sample_fixed_aug_and_masks,
+    )
 
     __all__ += [
         "AccelerateReport",
+        "CompressedGramReport",
         "StrataChunkedCrossEntropy",
+        "StrataDINOHead",
+        "StrataDINOv3Backbone",
+        "StrataDINOv3Loss",
+        "StrataDINOv3Trainer",
         "StrataFlashAttention",
         "StrataFusedAdamW",
+        "StrataFusedAdamWEMA",
         "StrataGatedRecurrence",
         "StrataJaggedTernaryMoE",
+        "StrataMultiCropPatchify",
         "StrataMuon",
         "StrataRMSNorm",
         "StrataTernaryLinear",
+        "StrataVarlenRoPEAttention",
+        "StrataViTBlock",
         "accelerate",
         "build_2d_rope_inv_freq",
         "build_dino_crop_pairs",
+        "build_fixed_dinov3_layout",
         "build_ibot_pairs",
         "build_patch_tile_map",
         "build_varlen_tile_map",
         "chunked_cross_entropy",
+        "compress_gram_teacher",
+        "cosine_schedule",
         "dinov3_proto_loss",
         "flash_attention",
         "flash_attention_tc",
@@ -136,9 +163,11 @@ if TORCH_OPS_REGISTERED:
         "nn",
         "ops_vision",
         "optim",
+        "sample_fixed_aug_and_masks",
         "t158_linear",
         "t158_linear_cached",
         "varlen_vit_attention_rope",
+        "vision",
         "vision_multicrop_patchify",
         "vit_gelu_bias",
         "vit_layerscale_droppath_res",

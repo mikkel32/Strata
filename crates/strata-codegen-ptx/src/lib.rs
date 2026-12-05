@@ -1,3 +1,4 @@
+mod emit_adamw_ema;
 mod emit_chunked_ce;
 mod emit_dinov3_proto_loss;
 mod emit_flash_attn;
@@ -42,6 +43,7 @@ use strata_ir::{
 use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_types::{MemoryTier, ReduceKind, ValueType};
 
+pub use emit_adamw_ema::emit_adamw_ema_only_ptx;
 pub use emit_dinov3_proto_loss::emit_dinov3_proto_loss_only_ptx;
 pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
 pub use emit_fused::emit_fused_plans_ptx;
@@ -81,6 +83,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_gram_anchoring::emit_gram_anchoring_kernels(target, &mut out);
     out.push('\n');
     emit_koleo::emit_koleo_kernels(&mut out);
+    out.push('\n');
+    emit_adamw_ema::emit_adamw_ema_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

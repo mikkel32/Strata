@@ -796,14 +796,15 @@ fn emit_dinov3_proto_bwd_chunk(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    .param .f32 p_inv_tau_s,");
     let _ = writeln!(out, "    .param .f32 p_inv_tau_t,");
     let _ = writeln!(out, "    .param .f32 p_shift,");
-    let _ = writeln!(out, "    .param .f32 p_grad_scale,");
+    let _ = writeln!(out, "    .param .u64 p_grad_loss_ptr,");
+    let _ = writeln!(out, "    .param .f32 p_boost,");
     let _ = writeln!(out, "    .param .u32 p_is_half");
     let _ = writeln!(out, ")");
     let _ = writeln!(out, "{{");
     let _ = writeln!(out, "    .reg .pred %p<5>;");
     let _ = writeln!(out, "    .reg .b16 %rh<2>;");
     let _ = writeln!(out, "    .reg .u32 %r<16>;");
-    let _ = writeln!(out, "    .reg .u64 %rd<18>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<19>;");
     let _ = writeln!(out, "    .reg .f32 %f<16>;");
 
     let _ = writeln!(out, "    ld.param.u64 %rd0, [p_zs_chunk];");
@@ -821,7 +822,10 @@ fn emit_dinov3_proto_bwd_chunk(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    ld.param.f32 %f0, [p_inv_tau_s];");
     let _ = writeln!(out, "    ld.param.f32 %f1, [p_inv_tau_t];");
     let _ = writeln!(out, "    ld.param.f32 %f2, [p_shift];");
-    let _ = writeln!(out, "    ld.param.f32 %f3, [p_grad_scale];");
+    let _ = writeln!(out, "    ld.param.u64 %rd18, [p_grad_loss_ptr];");
+    let _ = writeln!(out, "    ld.param.f32 %f3, [p_boost];");
+    let _ = writeln!(out, "    ld.global.f32 %f15, [%rd18];");
+    let _ = writeln!(out, "    mul.f32 %f3, %f3, %f15;"); // grad_loss * boost (0 host sync!)
     let _ = writeln!(out, "    ld.param.u32 %r13, [p_is_half];");
     let _ = writeln!(out, "    setp.ne.u32 %p3, %r13, 0;");
 

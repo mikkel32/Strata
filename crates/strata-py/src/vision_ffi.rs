@@ -712,7 +712,8 @@ pub unsafe extern "C" fn strata_py_dinov3_proto_bwd_chunk(
     inv_tau_s: f32,
     inv_tau_t: f32,
     shift: f32,
-    grad_scale: f32,
+    grad_loss_ptr: u64,
+    boost: f32,
     is_half: u32,
     stream: u64,
 ) -> i32 {
@@ -727,6 +728,7 @@ pub unsafe extern "C" fn strata_py_dinov3_proto_bwd_chunk(
         let b6 = unsafe { s.borrow_device_ptr(pair_w, 1) };
         let b7 = unsafe { s.borrow_device_ptr(row_w, 1) };
         let b8 = unsafe { s.borrow_device_ptr(lse_s, 1) };
+        let bgl = unsafe { s.borrow_device_ptr(grad_loss_ptr, 1) };
         let prev = st.kernels.active_stream();
         st.kernels.set_active_stream(raw_stream(stream));
         let res = st.kernels.dinov3_proto_bwd_chunk_async(
@@ -745,7 +747,8 @@ pub unsafe extern "C" fn strata_py_dinov3_proto_bwd_chunk(
             inv_tau_s,
             inv_tau_t,
             shift,
-            grad_scale,
+            &bgl,
+            boost,
             is_half != 0,
         );
         st.kernels.set_active_stream(prev);
@@ -821,6 +824,95 @@ pub unsafe extern "C" fn strata_py_koleo_fwd_bwd(
         let res = st
             .kernels
             .koleo_fwd_bwd_async(&b0, &b1, &b2, n, d, eps, need_grad != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+// =============================================================================
+// Milestone 35 — Single-Pass Multi-Tensor AdamW + Global L2 GradClip + EMA
+// =============================================================================
+
+/// M35 Multi-Tensor Vectorized Global Squared Gradient L2 Norm.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_multi_grad_norm_sq(
+    param_desc: u64,
+    chunk_map: u64,
+    sum_sq_out: u64,
+    n_chunks: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(param_desc, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(chunk_map, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(sum_sq_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.multi_grad_norm_sq_async(&b0, &b1, &b2, n_chunks);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M35 Zero-Host-Sync GPU Clip Scale Computation.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_compute_clip_scale(
+    sum_sq: u64,
+    clip_scale_out: u64,
+    grad_norm_out: u64,
+    max_norm: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(sum_sq, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(clip_scale_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .compute_clip_scale_async(&b0, &b1, grad_norm_out, max_norm);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M35 Single-Pass Vectorized Multi-Tensor `AdamW + GradClip + EMA Teacher + ZeroGrad`.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_multi_adamw_ema_step(
+    param_desc: u64,
+    chunk_map: u64,
+    sched_f32: u64,
+    clip_scale_ptr: u64,
+    n_chunks: u32,
+    zero_grad: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(param_desc, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(chunk_map, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(sched_f32, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.multi_adamw_ema_step_async(
+            &b0,
+            &b1,
+            &b2,
+            clip_scale_ptr,
+            n_chunks,
+            zero_grad != 0,
+        );
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())
     })

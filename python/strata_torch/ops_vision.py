@@ -803,16 +803,14 @@ class _Dinov3ProtoLossFn(torch.autograd.Function):
         n_t = int(xt_m.shape[0])
         k_tot = int(ps_m.shape[0])
         c_max = ctx.chunk_size
-        gl = float(grad_loss.item())
+        gl_t = grad_loss.contiguous().float()
         use_tc = bool(ctx.use_tc_half)
         is_half_i = 1 if use_tc else 0
         chunk_dtype = _tc_half_dtype(dev) if use_tc else torch.float32
 
-        # Analytical zero-sync FP16 scale-boost so G*boost fits right inside FP16 sweet spot!
-        # |G| <= |gl| * (1/n_s) * inv_tau_s -> boost = min(64.0 * n_s / inv_tau_s, 65536.0)
+        # Zero-host-sync GPU grad_loss pointer + analytical FP16 boost (100% CUDA-Graph safe!)
         boost = min(64.0 * max(n_s, 1) / max(ctx.inv_tau_s, 1.0), 65536.0) if use_tc else 1.0
         inv_boost = 1.0 / boost
-        grad_scale = gl * boost
 
         dxs_hat = torch.zeros((n_s, d), dtype=torch.float32, device=dev)
         dps_hat = torch.empty((k_tot, d), dtype=torch.float32, device=dev)
@@ -844,7 +842,8 @@ class _Dinov3ProtoLossFn(torch.autograd.Function):
                     ctx.inv_tau_s,
                     ctx.inv_tau_t,
                     ctx.shift,
-                    float(grad_scale),
+                    gl_t.data_ptr(),
+                    float(boost),
                     is_half_i,
                     stream,
                 ),
