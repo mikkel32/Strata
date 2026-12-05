@@ -915,7 +915,7 @@ mod tests {
             .launch_kernel_timed(
                 &moe_loaded,
                 "moe_fwd_jagged_moe",
-                (d_out_dim.div_ceil(16), 1, 4),
+                (d_out_dim.div_ceil(64), 1, 4),
                 (16, 16, 1),
                 0,
                 &mut moe_params,

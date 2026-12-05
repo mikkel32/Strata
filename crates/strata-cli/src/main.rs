@@ -1,3 +1,4 @@
+mod arena;
 mod bench;
 mod commands;
 mod run_cmd;

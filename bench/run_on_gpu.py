@@ -76,12 +76,11 @@ def main() -> int:
     if run(["cargo", "test", "--release", "-p", "strata-runtime", "--", "--nocapture"]) != 0:
         return 1
 
-    print("\n=== [5/5] Measured Head-to-Head Benchmark Suite ===", flush=True)
+    print("\n=== [5/5] Real LLM-Scale Head-to-Head Arena (`bench/arena.py`) ===", flush=True)
+    if run([sys.executable, "bench/arena.py", "--iters", "20"]) != 0:
+        return 1
     if run([str(strata_bin), "bench", "bench/suites", "--format", "markdown", "--iters", "10"]) != 0:
         return 1
-    for baseline in sorted((ROOT / "bench" / "baselines").glob("*.py")):
-        print(f"\n--- Baseline: {baseline.name} ---", flush=True)
-        run([sys.executable, str(baseline)])
 
     print("\nALL GPU VALIDATION CHECKS PASSED.", flush=True)
     return 0

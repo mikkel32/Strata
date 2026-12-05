@@ -568,10 +568,6 @@ pub(crate) fn emit_unary_in_reg(
     }
 }
 
-pub(crate) fn emit_unary_in_f0(kind: UnaryOp, out: &mut String) {
-    emit_unary_in_reg(kind, "%f0", "%f7", "%p12", out);
-}
-
 pub(crate) fn sanitize_symbol(name: &str) -> String {
     name.chars()
         .map(|c| {

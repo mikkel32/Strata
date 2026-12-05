@@ -89,6 +89,7 @@ def check_python_baselines() -> bool:
         "bench/baselines/sparse_moe_top2.py",
         "bench/baselines/transformer_step.py",
         "bench/baselines/tiny_lm_torch.py",
+        "bench/arena.py",
         "bench/run_on_gpu.py",
     ]
     for rel in scripts:

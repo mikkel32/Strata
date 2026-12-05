@@ -41,10 +41,15 @@ pub fn cmd_bench(rest: &[String], color: bool) -> ExitCode {
     let mut format = OutputFormat::Markdown;
     let mut target = GpuTarget::A100;
     let mut iters: usize = 5;
+    let mut arena_mode = false;
     let mut idx = 0;
 
     while idx < rest.len() {
         match rest[idx].as_str() {
+            "--arena" => {
+                arena_mode = true;
+                idx += 1;
+            }
             "--format" => {
                 let Some(fmt_str) = rest.get(idx + 1) else {
                     eprintln!("error: `--format` requires `markdown` or `json`");
@@ -101,6 +106,10 @@ pub fn cmd_bench(rest: &[String], color: bool) -> ExitCode {
                 idx += 1;
             }
         }
+    }
+
+    if arena_mode {
+        return crate::arena::cmd_arena(format == OutputFormat::Json, iters);
     }
 
     let root = PathBuf::from(suite_path.unwrap_or_else(|| "bench/suites".to_owned()));
@@ -411,8 +420,8 @@ fn run_live_cuda_bench(
                     &loaded,
                     &moe_sym,
                     (
-                        d_out.div_ceil(16),
-                        (total_routed / experts).div_ceil(16),
+                        d_out.div_ceil(64),
+                        (total_routed / experts).div_ceil(64),
                         experts,
                     ),
                     (16, 16, 1),

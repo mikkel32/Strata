@@ -14,9 +14,9 @@ import sys
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="t1.58 ternary vs dense linear baseline")
-    parser.add_argument("--m", type=int, default=64)
-    parser.add_argument("--k", type=int, default=2048)
-    parser.add_argument("--n", type=int, default=2048)
+    parser.add_argument("--m", type=int, default=16)
+    parser.add_argument("--k", type=int, default=4096)
+    parser.add_argument("--n", type=int, default=4096)
     parser.add_argument("--warmup", type=int, default=10)
     parser.add_argument("--iters", type=int, default=50)
     parser.add_argument("--json", action="store_true")

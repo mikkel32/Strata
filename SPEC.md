@@ -371,6 +371,15 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `strata run <file.str> --device cuda` executes Strata `TensorIR` natively in GPU VRAM via `GpuExecutor`, matching the CPU oracle (`<= 1e-5`).
   - `strata run examples/train_shakespeare_gpu.str --device cuda --data examples/data/shakespeare_corpus.txt --steps 60 --save-checkpoint <file.safetensors>` trains the 4-layer, `D = 256`, 4-head, 8-expert Top-2 Sparse Ternary (`t1.58` STE `TwoBitFast` Tensor Core) MoE LM (~7.48M params) natively in persistent GPU VRAM with lossless `.safetensors` checkpointing and verified step-1 GPU-vs-CPU parity.
 
+---
+
+## 16. Strata 2.0 Extensions — Milestone 11 (LLM-Scale GPU Arena & HPC Jagged CSR MoE)
+
+- **HPC Zero-Padding `Jagged` CSR MoE Kernel (`emit_jagged_moe_entry`, `64x64x16`, `4x4` micro-tile):**
+  - Upgraded from scalar `16x16` to double-buffered `16 KB` bank-conflict-free SRAM with 128-bit `ld.global.v4.u32` / `st.global.v4.f32` (`cp.async 16` on `sm_80`/`sm_90`), zero inner-loop address ALU, uniform whole-CTA early exit for empty/short Zipfian CSR expert slices, and `<= 1e-5` CPU oracle parity.
+- **LLM-Scale Arena (`strata bench --arena` & `bench/arena.py` -> `bench/ARENA_REPORT.md`):**
+  - Measures Suites A–D live on GPU (`2048^3`/`4096^3` dense GEMM + SiLU, `M=16/64/512 x 4096 x 4096` `t1.58` vs dense TC, `T=1024, D=1024, H=2048, E=16` Zipfian top-2 `Jagged` MoE, persistent `4M`-param `@step` megakernel, and end-to-end 4L `D=256` MoE training step) alongside PyTorch baselines when installed.
+
 
 
 

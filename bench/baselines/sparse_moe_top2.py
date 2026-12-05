@@ -12,10 +12,11 @@ import sys
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="8-expert top-2 sparse MoE PyTorch baseline")
+    parser = argparse.ArgumentParser(description="16-expert top-2 sparse MoE PyTorch baseline")
     parser.add_argument("--tokens", type=int, default=1024)
-    parser.add_argument("--dim", type=int, default=512)
-    parser.add_argument("--experts", type=int, default=8)
+    parser.add_argument("--dim", type=int, default=1024)
+    parser.add_argument("--hidden", type=int, default=2048)
+    parser.add_argument("--experts", type=int, default=16)
     parser.add_argument("--top-k", type=int, default=2)
     parser.add_argument("--warmup", type=int, default=10)
     parser.add_argument("--iters", type=int, default=30)
@@ -37,7 +38,7 @@ def main() -> int:
     torch.manual_seed(0)
     x = torch.randn((args.tokens, args.dim), device=device, dtype=torch.float32)
     router = torch.randn((args.dim, args.experts), device=device, dtype=torch.float32)
-    weights = torch.randn((args.experts, args.dim, args.dim), device=device, dtype=torch.float32)
+    weights = torch.randn((args.experts, args.dim, args.hidden), device=device, dtype=torch.float32)
 
     def sparse_moe_step(
         inp: torch.Tensor, r_w: torch.Tensor, exp_w: torch.Tensor
@@ -45,7 +46,7 @@ def main() -> int:
         logits = inp @ r_w
         topk_vals, topk_idx = torch.topk(logits, k=args.top_k, dim=-1)
         gates = F.softmax(topk_vals, dim=-1)
-        out = torch.zeros_like(inp)
+        out = torch.zeros((args.tokens, args.hidden), device=inp.device, dtype=inp.dtype)
         for e in range(args.experts):
             mask = topk_idx == e
             if mask.any():
