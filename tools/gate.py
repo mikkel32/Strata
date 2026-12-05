@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 34
+TOTAL_STEPS = 35
 
 
 def check_no_stubs() -> bool:
@@ -48,7 +48,7 @@ def check_no_stubs() -> bool:
 
 def check_zero_div_t158_ptx(strata_bin: str) -> bool:
     """Enforce M9 invariant: emitted t1.58 PTX contains ZERO div/rem instructions."""
-    label = f"[30/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
+    label = f"[31/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
     print(f"\n==> {label}", flush=True)
     for target in ("sm_75", "sm_80", "sm_90"):
         proc = subprocess.run(
@@ -82,7 +82,7 @@ def check_zero_div_t158_ptx(strata_bin: str) -> bool:
 
 def check_python_baselines() -> bool:
     """Syntax-validate all Python benchmark & GPU runner scripts without creating __pycache__."""
-    label = f"[31/{TOTAL_STEPS}] Python benchmark & runner scripts AST syntax check"
+    label = f"[32/{TOTAL_STEPS}] Python benchmark, strata_torch & runner scripts AST syntax check"
     print(f"\n==> {label}", flush=True)
     scripts = [
         "bench/baselines/dense_bf16_gemm.py",
@@ -94,6 +94,10 @@ def check_python_baselines() -> bool:
         "bench/baselines/tiny_lm_torch.py",
         "bench/arena.py",
         "bench/run_on_gpu.py",
+        "python/strata_torch/__init__.py",
+        "python/strata_torch/_ffi.py",
+        "python/strata_torch/ops.py",
+        "python/strata_torch/test_strata_torch.py",
     ]
     for rel in scripts:
         p = ROOT / rel
@@ -136,8 +140,8 @@ def main() -> int:
         ),
         (f"[4/{TOTAL_STEPS}] Workspace tests", ["cargo", "test", "--workspace"]),
         (
-            f"[5/{TOTAL_STEPS}] Build strata CLI & strata-lsp",
-            ["cargo", "build", "--quiet", "-p", "strata-cli", "-p", "strata-lsp"],
+            f"[5/{TOTAL_STEPS}] Build strata CLI, strata-lsp & strata-py cdylib",
+            ["cargo", "build", "--quiet", "-p", "strata-cli", "-p", "strata-lsp", "-p", "strata-py"],
         ),
         (
             f"[6/{TOTAL_STEPS}] CLI check smoke (examples/matmul.str)",
@@ -318,6 +322,10 @@ def main() -> int:
                 "--test-threads=1",
             ],
         ),
+        (
+            f"[30/{TOTAL_STEPS}] M19 Live Python/ctypes zero-copy strata_torch GPU bridge proof",
+            [sys.executable, "python/strata_torch/test_strata_torch.py"],
+        ),
     ]
 
     for label, cmd in steps:
@@ -345,7 +353,7 @@ def main() -> int:
 
 def check_vscode_extension_and_docs() -> bool:
     """Validate M12 VS Code extension JSON manifests, TextMate grammar, TS client, and release docs."""
-    label = f"[32/{TOTAL_STEPS}] M12 VS Code extension manifests/grammar & release docs audit"
+    label = f"[33/{TOTAL_STEPS}] M12 VS Code extension manifests/grammar & release docs audit"
     print(f"\n==> {label}", flush=True)
     json_files = [
         "editors/vscode-strata/package.json",
@@ -391,18 +399,27 @@ def check_vscode_extension_and_docs() -> bool:
 
 def check_v2_release_binaries() -> bool:
     """Verify strata CLI and strata-lsp release artifacts and zero-unsafe compiler crate policy."""
-    label = f"[33/{TOTAL_STEPS}] M12 strata-lsp binary & compiler crate #![forbid(unsafe_code)] audit"
+    label = f"[34/{TOTAL_STEPS}] M12/M19 strata-lsp, strata-py cdylib & compiler crate #![forbid(unsafe_code)] audit"
     print(f"\n==> {label}", flush=True)
     lsp_bin = ROOT / "target" / "debug" / ("strata-lsp.exe" if sys.platform == "win32" else "strata-lsp")
     if not lsp_bin.is_file():
         print(f"FAIL: missing built LSP binary {lsp_bin}", flush=True)
         return False
-    # Confirm unsafe_code = "forbid" is enforced at workspace level and only strata-runtime opts out.
+    py_lib_name = (
+        "strata_py.dll"
+        if sys.platform == "win32"
+        else ("libstrata_py.dylib" if sys.platform == "darwin" else "libstrata_py.so")
+    )
+    py_lib = ROOT / "target" / "debug" / py_lib_name
+    if not py_lib.is_file():
+        print(f"FAIL: missing built strata-py cdylib {py_lib}", flush=True)
+        return False
+    # Confirm unsafe_code = "forbid" is enforced at workspace level and only strata-runtime/strata-py opt out.
     for crate_dir in sorted((ROOT / "crates").iterdir()):
         if not crate_dir.is_dir():
             continue
         toml_text = (crate_dir / "Cargo.toml").read_text(encoding="utf-8")
-        if crate_dir.name == "strata-runtime":
+        if crate_dir.name in ("strata-runtime", "strata-py"):
             continue
         if "workspace = true" not in toml_text:
             print(f"FAIL: crate `{crate_dir.name}` does not inherit workspace lints", flush=True)
@@ -412,7 +429,7 @@ def check_v2_release_binaries() -> bool:
 
 
 def check_ptxas_if_installed(strata_bin: str) -> bool:
-    print(f"\n==> [34/{TOTAL_STEPS}] Real NVIDIA ptxas ELF64 CUBIN check (sm_75/sm_80/sm_90)", flush=True)
+    print(f"\n==> [35/{TOTAL_STEPS}] Real NVIDIA ptxas ELF64 CUBIN check (sm_75/sm_80/sm_90)", flush=True)
     ptxas = shutil.which("ptxas")
     if ptxas:
         for snap_rel, arch in [

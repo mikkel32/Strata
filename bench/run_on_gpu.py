@@ -72,11 +72,17 @@ def main() -> int:
         else:
             print("INFO: ptxas not installed; relied on Strata in-tree PTX verifier.", flush=True)
 
-    print("\n=== [4/5] Live CUDA Runtime Parity Suite ===", flush=True)
+    print("\n=== [4/6] Live CUDA Runtime & C-ABI Bridge Parity Suite ===", flush=True)
     if run(["cargo", "test", "--release", "-p", "strata-runtime", "--", "--nocapture"]) != 0:
         return 1
+    if run(["cargo", "test", "--release", "-p", "strata-py", "--", "--nocapture"]) != 0:
+        return 1
 
-    print("\n=== [5/5] Real LLM-Scale Head-to-Head Arena (`bench/arena.py`) ===", flush=True)
+    print("\n=== [5/6] M19 Python/PyTorch `strata_torch` Custom Op & Autograd Proof ===", flush=True)
+    if run([sys.executable, "python/strata_torch/test_strata_torch.py"]) != 0:
+        return 1
+
+    print("\n=== [6/6] Real LLM-Scale Head-to-Head Arena (`bench/arena.py`) ===", flush=True)
     if run([sys.executable, "bench/arena.py", "--iters", "20"]) != 0:
         return 1
     if run([str(strata_bin), "bench", "bench/suites", "--format", "markdown", "--iters", "10"]) != 0:

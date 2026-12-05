@@ -88,6 +88,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-py"
+version = "0.1.0"
+dependencies = [
+ "strata-ir",
+ "strata-runtime",
+ "strata-syntax",
+ "strata-types",
+]
+
+[[package]]
 name = "strata-roofline"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,207 @@
+"""Low-level zero-copy ctypes FFI binding to Strata's compiled Rust shared library (`strata_py`)."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import pathlib
+import sys
+from typing import Optional
+
+_C_U64 = ctypes.c_uint64
+_C_U32 = ctypes.c_uint32
+_C_I32 = ctypes.c_int32
+_C_F32 = ctypes.c_float
+_C_SIZE = ctypes.c_size_t
+_C_CHAR_P = ctypes.c_char_p
+
+
+class StrataRuntimeError(RuntimeError):
+    """Raised when a native `strata-py` C-ABI call returns a non-zero status code."""
+
+
+def _candidate_lib_paths() -> list[pathlib.Path]:
+    names = {
+        "win32": ["strata_py.dll"],
+        "darwin": ["libstrata_py.dylib"],
+    }.get(sys.platform, ["libstrata_py.so"])
+
+    cands: list[pathlib.Path] = []
+    env_override = os.environ.get("STRATA_PY_LIB")
+    if env_override:
+        cands.append(pathlib.Path(env_override))
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    for profile in ("release", "debug"):
+        for name in names:
+            cands.append(repo_root / "target" / profile / name)
+    return cands
+
+
+def find_library_path() -> pathlib.Path:
+    for p in _candidate_lib_paths():
+        if p.is_file():
+            return p
+    searched = "\n  ".join(str(p) for p in _candidate_lib_paths())
+    raise StrataRuntimeError(
+        "Could not find compiled `strata-py` shared library. Build it with "
+        f"`cargo build --release -p strata-py` (or set STRATA_PY_LIB). Searched:\n  {searched}"
+    )
+
+
+class StrataLib:
+    """Typed ctypes handle over `strata_py.dll` / `libstrata_py.so`."""
+
+    def __init__(self, path: Optional[pathlib.Path] = None) -> None:
+        self.path = path or find_library_path()
+        self.cdll = ctypes.CDLL(str(self.path))
+        self._bind_signatures()
+
+    def _bind_signatures(self) -> None:
+        c = self.cdll
+        c.strata_py_init.argtypes = [_C_I32]
+        c.strata_py_init.restype = _C_I32
+
+        c.strata_py_last_error.argtypes = [ctypes.c_void_p, _C_SIZE]
+        c.strata_py_last_error.restype = _C_I32
+
+        c.strata_py_device_info.argtypes = [ctypes.c_void_p, _C_SIZE]
+        c.strata_py_device_info.restype = _C_I32
+
+        c.strata_py_alloc.argtypes = [_C_SIZE, ctypes.POINTER(_C_U64)]
+        c.strata_py_alloc.restype = _C_I32
+
+        c.strata_py_free.argtypes = [_C_U64]
+        c.strata_py_free.restype = _C_I32
+
+        c.strata_py_htod_bytes.argtypes = [_C_U64, ctypes.c_void_p, _C_SIZE]
+        c.strata_py_htod_bytes.restype = _C_I32
+
+        c.strata_py_dtoh_bytes.argtypes = [ctypes.c_void_p, _C_U64, _C_SIZE]
+        c.strata_py_dtoh_bytes.restype = _C_I32
+
+        c.strata_py_sync.argtypes = []
+        c.strata_py_sync.restype = _C_I32
+
+        c.strata_py_f32_to_half.argtypes = [_C_U64, _C_U64, _C_U32, _C_U64]
+        c.strata_py_f32_to_half.restype = _C_I32
+
+        c.strata_py_pack_t158_twobit.argtypes = [_C_U64, _C_U64, _C_U64, _C_U32, _C_U64]
+        c.strata_py_pack_t158_twobit.restype = _C_I32
+
+        c.strata_py_t158_linear_fwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_t158_linear_fwd.restype = _C_I32
+
+        c.strata_py_t158_linear_bwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_t158_linear_bwd.restype = _C_I32
+
+        c.strata_py_jagged_t158_moe_fwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U64,
+        ]
+        c.strata_py_jagged_t158_moe_fwd.restype = _C_I32
+
+        c.strata_py_flash_attn_fwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_F32,
+            _C_U64,
+        ]
+        c.strata_py_flash_attn_fwd.restype = _C_I32
+
+        c.strata_py_flash_attn_bwd.argtypes = [
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U64,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_U32,
+            _C_F32,
+            _C_U64,
+        ]
+        c.strata_py_flash_attn_bwd.restype = _C_I32
+
+        c.strata_py_compile_str.argtypes = [_C_CHAR_P, _C_SIZE, ctypes.POINTER(_C_U64)]
+        c.strata_py_compile_str.restype = _C_I32
+
+        c.strata_py_run_compiled_f32.argtypes = [
+            _C_U64,
+            _C_CHAR_P,
+            _C_SIZE,
+            ctypes.POINTER(_C_U64),
+            ctypes.POINTER(_C_SIZE),
+            ctypes.POINTER(_C_SIZE),
+            _C_U64,
+            _C_SIZE,
+            _C_U64,
+        ]
+        c.strata_py_run_compiled_f32.restype = _C_I32
+
+        c.strata_py_free_module.argtypes = [_C_U64]
+        c.strata_py_free_module.restype = _C_I32
+
+    def check(self, code: int, op: str) -> None:
+        if code != 0:
+            buf = ctypes.create_string_buffer(2048)
+            self.cdll.strata_py_last_error(buf, len(buf))
+            msg = buf.value.decode("utf-8", errors="replace")
+            raise StrataRuntimeError(f"`{op}` failed (code={code}): {msg}")
+
+    def init(self, device_ordinal: int = 0) -> None:
+        self.check(self.cdll.strata_py_init(device_ordinal), "strata_py_init")
+
+    def device_info(self) -> str:
+        buf = ctypes.create_string_buffer(512)
+        self.check(self.cdll.strata_py_device_info(buf, len(buf)), "strata_py_device_info")
+        return buf.value.decode("utf-8", errors="replace")
+
+
+_SINGLETON: Optional[StrataLib] = None
+
+
+def get_lib() -> StrataLib:
+    global _SINGLETON
+    if _SINGLETON is None:
+        _SINGLETON = StrataLib()
+        _SINGLETON.init(0)
+    return _SINGLETON

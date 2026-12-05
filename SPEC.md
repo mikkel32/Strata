@@ -452,6 +452,18 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Device-Side Task-Graph Persistent Megakernel (`strata_taskgraph_megakernel` in `emit_megakernel.rs`):**
   - Single persistent GPU launch reading 64-byte `TaskDesc` descriptors via atomic work-queue (`atom.global.add.u32`) and hardware GPU-scope acquire-release dependency scoreboard (`ld.acquire.gpu.global.u32`, `st.release.gpu.global.u32`, `fence.acq_rel.gpu`) with `0` host sync across dependent `MatMul`, `Add`/`Sub`/`Mul`/`Relu`/`Silu`/`Tanh`/`ScaleAdd`, and `AdamW` tasks (`0` spills across `sm_75`/`sm_80`/`sm_90`).
 
+---
+
+## 24. Strata 4.0 Extensions — Milestone 19 (`strata-py` Native Zero-Copy PyTorch Extension)
+
+- **Pure-Rust C-ABI Shared Library (`crates/strata-py`, `crate-type = ["cdylib", "rlib"]`):**
+  - Builds cleanly in standard `cargo build --release` without external Python C++ toolchains; isolates `unsafe` FFI strictly inside `strata-py` (all compiler crates keep `#![forbid(unsafe_code)]`).
+  - Attaches to caller's active CUDA context via `CudaSession::attach_or_new` (`cuCtxGetCurrent`) without destroying PyTorch's context, and borrows caller GPU pointers (`tensor.data_ptr()`) zero-copy via `CudaSession::borrow_device_ptr` on caller's `CUstream`.
+  - Exports `strata_py_init`, `strata_py_last_error`, `strata_py_device_info`, `strata_py_f32_to_half`, `strata_py_pack_t158_twobit`, `strata_py_t158_linear_fwd`, `strata_py_t158_linear_bwd`, `strata_py_jagged_t158_moe_fwd`, `strata_py_flash_attn_fwd`, `strata_py_flash_attn_bwd`, `strata_py_compile_str`, `strata_py_run_compiled_f32`, and `strata_py_free_module`.
+- **Drop-In Python/PyTorch Package (`python/strata_torch/`):**
+  - Provides zero-copy `ctypes` CUDA bindings (`CudaBuffer`, `CompiledStrataModule`, `compile`, `*_ptrs`) plus `torch.library.custom_op` registrations (`strata::t158_linear`, `strata::jagged_t158_moe`, `strata::flash_attention`) with `@register_fake` (meta-tensor shape inference for `torch.compile`) and `@register_autograd` (exact STE and LSE-recomputed FlashAttention-2 backward passes).
+
+
 
 
 

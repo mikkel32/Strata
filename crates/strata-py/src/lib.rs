@@ -1,0 +1,664 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
+//! Milestone 19 — `strata-py` Zero-Copy C-ABI CUDA Bridge for PyTorch (`torch.library.custom_op`)
+//! and Standalone Python `ctypes`.
+//!
+//! Exposes a clean, pure-Rust C-ABI shared library (`strata_py.dll` / `libstrata_py.so`) that
+//! attaches directly to the caller's active CUDA context (or creates one if none exists) and
+//! launches Strata's compiled PTX kernels (`Jagged t1.58 MMA MoE`, SRAM-tiled `FlashAttention-2`
+//! fwd/bwd, `TwoBitFast` ternary quantization & Tensor Core linear fwd/bwd, and arbitrary
+//! M18-fused `.str` programs) **zero-copy** on raw caller `CUdeviceptr` (`u64`) and `CUstream`.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::{CStr, c_char, c_void};
+use std::mem::ManuallyDrop;
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+use strata_ir::{Module, lower_program};
+use strata_runtime::executor::run_compiled_f32_zero_copy;
+use strata_runtime::gpu_ops::GpuKernelLib;
+use strata_runtime::{CompiledFusedModule, CuStream, CudaSession};
+use strata_syntax::parse_with_imports;
+use strata_types::check_program;
+
+struct CompiledStrModule {
+    module: Module,
+    fused: CompiledFusedModule,
+}
+
+struct StrataPyState {
+    modules: ManuallyDrop<HashMap<u64, CompiledStrModule>>,
+    next_handle: u64,
+    kernels: ManuallyDrop<GpuKernelLib<'static>>,
+    session_ptr: *mut CudaSession,
+}
+
+impl StrataPyState {
+    fn session(&self) -> &CudaSession {
+        // SAFETY: `session_ptr` was allocated via `Box::into_raw` and lives until `Drop` frees it
+        // AFTER `modules` and `kernels` are dropped.
+        unsafe { &*self.session_ptr }
+    }
+}
+
+impl Drop for StrataPyState {
+    fn drop(&mut self) {
+        // SAFETY: Drop dependents (`modules`, `kernels`) strictly BEFORE freeing `session_ptr`.
+        unsafe {
+            ManuallyDrop::drop(&mut self.modules);
+            ManuallyDrop::drop(&mut self.kernels);
+            if !self.session_ptr.is_null() {
+                drop(Box::from_raw(self.session_ptr));
+                self.session_ptr = ptr::null_mut();
+            }
+        }
+    }
+}
+
+thread_local! {
+    static PY_STATE: RefCell<Option<StrataPyState>> = const { RefCell::new(None) };
+    static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+fn set_error(msg: impl Into<String>) -> i32 {
+    LAST_ERROR.with(|e| {
+        *e.borrow_mut() = msg.into();
+    });
+    -1
+}
+
+fn clear_error() {
+    LAST_ERROR.with(|e| e.borrow_mut().clear());
+}
+
+fn raw_stream(stream_u64: u64) -> CuStream {
+    ptr::without_provenance_mut::<c_void>(stream_u64 as usize)
+}
+
+fn with_state<F>(f: F) -> i32
+where
+    F: FnOnce(&mut StrataPyState) -> Result<(), String>,
+{
+    clear_error();
+    PY_STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            match init_state_internal(0) {
+                Ok(st) => *guard = Some(st),
+                Err(msg) => return set_error(msg),
+            }
+        }
+        let Some(state) = guard.as_mut() else {
+            return set_error("strata-py runtime state unavailable");
+        };
+        match f(state) {
+            Ok(()) => 0,
+            Err(msg) => set_error(msg),
+        }
+    })
+}
+
+fn init_state_internal(device_ordinal: i32) -> Result<StrataPyState, String> {
+    let session =
+        CudaSession::attach_or_new(device_ordinal).map_err(|e| format!("CUDA init failed: {e}"))?;
+    let session_ptr = Box::into_raw(Box::new(session));
+    // SAFETY: `session_ptr` stays pinned at a stable heap address until `StrataPyState::drop`.
+    let session_ref: &'static CudaSession = unsafe { &*session_ptr };
+    let kernels = match GpuKernelLib::load(session_ref) {
+        Ok(k) => k,
+        Err(e) => {
+            // SAFETY: `kernels` creation failed; free `session_ptr` immediately.
+            unsafe { drop(Box::from_raw(session_ptr)) };
+            return Err(format!("PTX kernel suite load failed: {e}"));
+        }
+    };
+    Ok(StrataPyState {
+        modules: ManuallyDrop::new(HashMap::new()),
+        next_handle: 1,
+        kernels: ManuallyDrop::new(kernels),
+        session_ptr,
+    })
+}
+
+fn default_std_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        for anc in cwd.ancestors() {
+            if anc.join("std").is_dir() {
+                roots.push(anc.to_path_buf());
+                break;
+            }
+        }
+    }
+    roots
+}
+
+/// Initialize (or attach to caller's active) CUDA context on `device_ordinal` and JIT-load
+/// Strata's pure-Rust PTX runtime kernel suite. Returns `0` on success, `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn strata_py_init(device_ordinal: i32) -> i32 {
+    clear_error();
+    PY_STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_some() {
+            return 0;
+        }
+        match init_state_internal(device_ordinal) {
+            Ok(st) => {
+                *guard = Some(st);
+                0
+            }
+            Err(msg) => set_error(msg),
+        }
+    })
+}
+
+/// Copy the most recent error message (NUL-terminated UTF-8) into `out_buf` (`buf_len` bytes).
+/// Returns byte length copied (excluding NUL).
+///
+/// # Safety
+/// If `buf_len > 0`, `out_buf` must be valid for `buf_len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_last_error(out_buf: *mut c_char, buf_len: usize) -> i32 {
+    LAST_ERROR.with(|e| {
+        let msg = e.borrow();
+        if out_buf.is_null() || buf_len == 0 {
+            return msg.len() as i32;
+        }
+        let bytes = msg.as_bytes();
+        let n = bytes.len().min(buf_len - 1);
+        // SAFETY: Caller guarantees `out_buf` has `buf_len` writable bytes and `n < buf_len`.
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf.cast::<u8>(), n);
+            *out_buf.add(n) = 0;
+        }
+        n as i32
+    })
+}
+
+/// Write the active GPU device summary (NUL-terminated UTF-8) into `out_buf`.
+///
+/// # Safety
+/// If `buf_len > 0`, `out_buf` must be valid for `buf_len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_device_info(out_buf: *mut c_char, buf_len: usize) -> i32 {
+    with_state(|st| {
+        let desc = st.session().device.to_string();
+        if out_buf.is_null() || buf_len == 0 {
+            return Err("null output buffer for device info".to_owned());
+        }
+        let bytes = desc.as_bytes();
+        let n = bytes.len().min(buf_len - 1);
+        // SAFETY: Caller guarantees `out_buf` has `buf_len` writable bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf.cast::<u8>(), n);
+            *out_buf.add(n) = 0;
+        }
+        Ok(())
+    })
+}
+
+/// Allocate `bytes` of raw CUDA device memory (`CUdeviceptr`) for standalone `ctypes` callers.
+///
+/// # Safety
+/// `out_ptr` must be a valid non-null pointer to a `u64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_alloc(bytes: usize, out_ptr: *mut u64) -> i32 {
+    if out_ptr.is_null() {
+        return set_error("out_ptr is null");
+    }
+    with_state(|st| {
+        let ptr_dev = st
+            .session()
+            .raw_alloc_bytes(bytes)
+            .map_err(|e| e.to_string())?;
+        // SAFETY: `out_ptr` checked non-null above.
+        unsafe { *out_ptr = ptr_dev };
+        Ok(())
+    })
+}
+
+/// Free a raw `CUdeviceptr` allocated by `strata_py_alloc`.
+///
+/// # Safety
+/// `ptr` must have been returned by `strata_py_alloc` and not previously freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_free(ptr_dev: u64) -> i32 {
+    with_state(|st| {
+        // SAFETY: Caller guarantees ownership of `ptr_dev`.
+        unsafe { st.session().raw_free_ptr(ptr_dev) }.map_err(|e| e.to_string())
+    })
+}
+
+/// Copy `bytes` from host pointer `src` to GPU `CUdeviceptr` `dst`.
+///
+/// # Safety
+/// `src` must be valid for `bytes` readable host bytes and `dst` for `bytes` GPU bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_htod_bytes(dst: u64, src: *const u8, bytes: usize) -> i32 {
+    if bytes > 0 && src.is_null() {
+        return set_error("src host pointer is null");
+    }
+    with_state(|st| {
+        // SAFETY: Caller guarantees `src` is valid for `bytes` bytes.
+        let slice = if bytes == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(src, bytes) }
+        };
+        // SAFETY: Caller guarantees `dst` holds `bytes` GPU bytes.
+        unsafe { st.session().raw_htod_bytes(dst, slice) }.map_err(|e| e.to_string())
+    })
+}
+
+/// Copy `bytes` from GPU `CUdeviceptr` `src` to host pointer `dst`.
+///
+/// # Safety
+/// `dst` must be valid for `bytes` writable host bytes and `src` for `bytes` GPU bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_dtoh_bytes(dst: *mut u8, src: u64, bytes: usize) -> i32 {
+    if bytes > 0 && dst.is_null() {
+        return set_error("dst host pointer is null");
+    }
+    with_state(|st| {
+        // SAFETY: Caller guarantees `dst` is valid for `bytes` writable bytes.
+        let slice = if bytes == 0 {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(dst, bytes) }
+        };
+        // SAFETY: Caller guarantees `src` holds `bytes` GPU bytes.
+        unsafe { st.session().raw_dtoh_bytes(slice, src) }.map_err(|e| e.to_string())
+    })
+}
+
+/// Synchronize the active CUDA context (`cuCtxSynchronize`).
+#[unsafe(no_mangle)]
+pub extern "C" fn strata_py_sync() -> i32 {
+    with_state(|st| st.session().synchronize().map_err(|e| e.to_string()))
+}
+
+/// Convert `n` FP32 elements (`src_f32`) to target half (`FP16` on `sm_75`, `BF16` on `sm_80+`)
+/// into `dst_half` on caller `stream` (zero-copy).
+///
+/// # Safety
+/// `src_f32` (`n*4` B) and `dst_half` (`n*2` B) must be valid GPU allocations; `stream` valid or 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_f32_to_half(
+    src_f32: u64,
+    dst_half: u64,
+    n: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b_src = unsafe { s.borrow_device_ptr(src_f32, (n as usize) * 4) };
+        let b_dst = unsafe { s.borrow_device_ptr(dst_half, (n as usize) * 2) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.f32_to_half(&b_src, &b_dst, n);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Pack `num_elems` FP32 master weights into Strata's `TwoBitFast` 2-bit ternary layout
+/// (`ceil(num_elems / 4)` bytes, 4 trits/byte) + FP32 STE trits (`dst_ste_f32`) directly on GPU
+/// on caller `stream` (zero-copy).
+///
+/// # Safety
+/// `src_f32` (`num_elems*4` B), `dst_twobit` (`ceil(num_elems/4)` B), and `dst_ste_f32`
+/// (`num_elems*4` B) must be valid GPU allocations; `stream` valid or 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_pack_t158_twobit(
+    src_f32: u64,
+    dst_twobit: u64,
+    dst_ste_f32: u64,
+    num_elems: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b_src = unsafe { s.borrow_device_ptr(src_f32, (num_elems as usize) * 4) };
+        let b_u8 = unsafe { s.borrow_device_ptr(dst_twobit, (num_elems as usize).div_ceil(4)) };
+        let b_ste = unsafe { s.borrow_device_ptr(dst_ste_f32, (num_elems as usize) * 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .quantize_t158_twobit(&b_src, &b_u8, &b_ste, num_elems);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute Strata's M9 `TwoBitFast` (`lop3.b32` + `ldmatrix.x4` + `mma.sync`) `t1.58` Tensor Core
+/// Linear Forward (`[M, K] half @ [K/4, N] t1.58 -> [M, N] f32`) zero-copy on caller `stream`.
+///
+/// # Safety
+/// Device pointers must be valid for their declared matrix sizes and `stream` must be valid or 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_t158_linear_fwd(
+    x_half: u64,
+    w_twobit: u64,
+    out_f32: u64,
+    m: u32,
+    k: u32,
+    n: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x_half, (m as usize) * (k as usize) * 2) };
+        let bw = unsafe { s.borrow_device_ptr(w_twobit, ((k / 4) as usize) * (n as usize)) };
+        let bo = unsafe { s.borrow_device_ptr(out_f32, (m as usize) * (n as usize) * 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.t158_twobit_tc(&bx, &bw, &bo, m, k, n);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute `t1.58` STE Linear Backward (`dX = dOut @ W_q^T`, `dW = X^T @ dOut`) zero-copy on caller `stream`.
+///
+/// # Safety
+/// Device pointers must be valid f32 buffers for `[M,N]`, `[M,K]`, `[K,N]`, `[M,K]`, `[K,N]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_t158_linear_bwd(
+    dout_f32: u64,
+    x_f32: u64,
+    wq_f32: u64,
+    dx_f32: u64,
+    dw_f32: u64,
+    m: u32,
+    k: u32,
+    n: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdo = unsafe { s.borrow_device_ptr(dout_f32, (m as usize) * (n as usize) * 4) };
+        let bx = unsafe { s.borrow_device_ptr(x_f32, (m as usize) * (k as usize) * 4) };
+        let bw = unsafe { s.borrow_device_ptr(wq_f32, (k as usize) * (n as usize) * 4) };
+        let bdx = unsafe { s.borrow_device_ptr(dx_f32, (m as usize) * (k as usize) * 4) };
+        let bdw = unsafe { s.borrow_device_ptr(dw_f32, (k as usize) * (n as usize) * 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        // dX [M, K] = dOut [M, N] @ W_q^T [N, K] (flags=2 -> trans_b)
+        let r1 = st.kernels.gemm_ext_f32(&bdo, &bw, &bdx, 0, m, n, k, 2);
+        // dW [K, N] = X^T [K, M] @ dOut [M, N] (flags=1 -> trans_a)
+        let r2 = r1.and_then(|()| st.kernels.gemm_ext_f32(&bx, &bdo, &bdw, 0, k, m, n, 1));
+        st.kernels.set_active_stream(prev);
+        r2.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute Strata's M14 Crown Jewel zero-padding CSR `Jagged + t1.58 TwoBitFast + mma.sync` MoE
+/// kernel zero-copy on caller `stream`!
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations sized for `total_routed`, `num_experts+1`,
+/// `num_experts * (d_in/4) * d_out`, and `total_routed * d_out * 4`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_jagged_t158_moe_fwd(
+    x_half: u64,
+    offsets_u32: u64,
+    w_twobit: u64,
+    out_f32: u64,
+    total_routed: u32,
+    d_in: u32,
+    d_out: u32,
+    max_expert_tokens: u32,
+    num_experts: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx =
+            unsafe { s.borrow_device_ptr(x_half, (total_routed as usize) * (d_in as usize) * 2) };
+        let boff = unsafe { s.borrow_device_ptr(offsets_u32, ((num_experts + 1) as usize) * 4) };
+        let bw = unsafe {
+            s.borrow_device_ptr(
+                w_twobit,
+                (num_experts as usize) * ((d_in / 4) as usize) * (d_out as usize),
+            )
+        };
+        let bo =
+            unsafe { s.borrow_device_ptr(out_f32, (total_routed as usize) * (d_out as usize) * 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.jagged_t158_tc_async(
+            &bx,
+            &boff,
+            &bw,
+            &bo,
+            d_in,
+            d_out,
+            max_expert_tokens,
+            num_experts,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute Strata's M14 SRAM-Tiled FlashAttention-2 Forward (`0 O(T^2)` HBM, saves `O(T)` `lse`)
+/// zero-copy on caller `stream`!
+///
+/// # Safety
+/// `q`, `k`, `v`, `out` must be valid `[B, H, T, D]` f32 GPU pointers; `lse` valid `[B, H, T]` f32.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_flash_attn_fwd(
+    q: u64,
+    k: u64,
+    v: u64,
+    out: u64,
+    lse: u64,
+    batch: u32,
+    seq: u32,
+    heads: u32,
+    hdim: u32,
+    scale: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let qkv_bytes = (batch as usize) * (heads as usize) * (seq as usize) * (hdim as usize) * 4;
+        let lse_bytes = (batch as usize) * (heads as usize) * (seq as usize) * 4;
+        let bq = unsafe { s.borrow_device_ptr(q, qkv_bytes) };
+        let bk = unsafe { s.borrow_device_ptr(k, qkv_bytes) };
+        let bv = unsafe { s.borrow_device_ptr(v, qkv_bytes) };
+        let bo = unsafe { s.borrow_device_ptr(out, qkv_bytes) };
+        let bl = unsafe { s.borrow_device_ptr(lse, lse_bytes) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .flash_attn_fwd_async(&bq, &bk, &bv, &bo, &bl, batch, seq, heads, hdim, scale);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Execute Strata's M14 SRAM-Tiled FlashAttention-2 LSE-Recomputed Backward (`0 O(T^2)` HBM)
+/// zero-copy on caller `stream`!
+///
+/// # Safety
+/// All tensor pointers must be valid `[B, H, T, D]` (and `lse` `[B, H, T]`) f32 GPU buffers;
+/// `dk` and `dv` must be zero-initialized before launch (or zeroed by caller).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_flash_attn_bwd(
+    q: u64,
+    k: u64,
+    v: u64,
+    out: u64,
+    dout: u64,
+    lse: u64,
+    dq: u64,
+    dk: u64,
+    dv: u64,
+    batch: u32,
+    seq: u32,
+    heads: u32,
+    hdim: u32,
+    scale: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let qkv_bytes = (batch as usize) * (heads as usize) * (seq as usize) * (hdim as usize) * 4;
+        let lse_bytes = (batch as usize) * (heads as usize) * (seq as usize) * 4;
+        let qkv_elems = (batch as usize) * (heads as usize) * (seq as usize) * (hdim as usize);
+        let bq = unsafe { s.borrow_device_ptr(q, qkv_bytes) };
+        let bk = unsafe { s.borrow_device_ptr(k, qkv_bytes) };
+        let bv = unsafe { s.borrow_device_ptr(v, qkv_bytes) };
+        let bo = unsafe { s.borrow_device_ptr(out, qkv_bytes) };
+        let bdo = unsafe { s.borrow_device_ptr(dout, qkv_bytes) };
+        let bl = unsafe { s.borrow_device_ptr(lse, lse_bytes) };
+        let bdq = unsafe { s.borrow_device_ptr(dq, qkv_bytes) };
+        let bdk = unsafe { s.borrow_device_ptr(dk, qkv_bytes) };
+        let bdv = unsafe { s.borrow_device_ptr(dv, qkv_bytes) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        // Zero dk & dv asynchronously on `stream` before atomic accumulation in flash_attn_bwd.
+        let r0 = st
+            .kernels
+            .fill_f32(&bdk, 0.0, qkv_elems as u32)
+            .and_then(|()| st.kernels.fill_f32(&bdv, 0.0, qkv_elems as u32))
+            .and_then(|()| {
+                st.kernels.flash_attn_bwd_async(
+                    &bq, &bk, &bv, &bo, &bdo, &bl, &bdq, &bdk, &bdv, batch, seq, heads, hdim, scale,
+                )
+            });
+        st.kernels.set_active_stream(prev);
+        r0.map_err(|e| e.to_string())
+    })
+}
+
+/// Compile arbitrary Strata `.str` source code (parse -> typecheck -> lower -> verify -> M18
+/// arbitrary-DAG PTX fusion -> JIT-load) and write an opaque module handle to `out_handle`.
+///
+/// # Safety
+/// `src_utf8` must be valid for `src_len` readable UTF-8 bytes and `out_handle` non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_compile_str(
+    src_utf8: *const c_char,
+    src_len: usize,
+    out_handle: *mut u64,
+) -> i32 {
+    if src_utf8.is_null() || out_handle.is_null() {
+        return set_error("src_utf8 or out_handle is null");
+    }
+    // SAFETY: Caller guarantees `src_utf8` is valid for `src_len` bytes.
+    let raw_bytes = unsafe { std::slice::from_raw_parts(src_utf8.cast::<u8>(), src_len) };
+    let Ok(src_str) = std::str::from_utf8(raw_bytes) else {
+        return set_error("Strata source is not valid UTF-8");
+    };
+    with_state(|st| {
+        let roots = default_std_roots();
+        let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+        let ast = parse_with_imports(src_str, &root_refs).map_err(|diags| {
+            diags
+                .iter()
+                .map(|d| d.render("<strata_py>", src_str, false))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let typed = check_program(&ast).map_err(|diags| {
+            diags
+                .iter()
+                .map(|d| d.render("<strata_py>", src_str, false))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let module = lower_program(&typed).map_err(|e| format!("IR lowering failed: {e}"))?;
+        let fused = CompiledFusedModule::compile(st.session(), &module, st.kernels.target)
+            .map_err(|e| format!("GPU fusion compile failed: {e}"))?;
+        let handle = st.next_handle;
+        st.next_handle += 1;
+        st.modules
+            .insert(handle, CompiledStrModule { module, fused });
+        // SAFETY: `out_handle` checked non-null above.
+        unsafe { *out_handle = handle };
+        Ok(())
+    })
+}
+
+/// Execute a compiled `.str` function (`handle`) zero-copy on raw GPU f32 `CUdeviceptr` inputs
+/// and write the f32 output directly into `out_ptr` on caller `stream`.
+///
+/// # Safety
+/// `fn_name` must be a valid NUL-terminated C string; `in_ptrs` and `in_ranks` must hold
+/// `num_inputs` entries; `in_shapes_flat` must hold `sum(in_ranks)` entries; all device pointers
+/// must be valid GPU allocations on the active context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_run_compiled_f32(
+    handle: u64,
+    fn_name: *const c_char,
+    num_inputs: usize,
+    in_ptrs: *const u64,
+    in_ranks: *const usize,
+    in_shapes_flat: *const usize,
+    out_ptr: u64,
+    out_len: usize,
+    stream: u64,
+) -> i32 {
+    if fn_name.is_null() {
+        return set_error("fn_name is null");
+    }
+    let Ok(name_str) = (unsafe { CStr::from_ptr(fn_name) }).to_str() else {
+        return set_error("fn_name is not valid UTF-8");
+    };
+    if num_inputs > 0 && (in_ptrs.is_null() || in_ranks.is_null() || in_shapes_flat.is_null()) {
+        return set_error("input pointer/shape arrays are null");
+    }
+    let mut inputs = Vec::with_capacity(num_inputs);
+    if num_inputs > 0 {
+        let ptrs = unsafe { std::slice::from_raw_parts(in_ptrs, num_inputs) };
+        let ranks = unsafe { std::slice::from_raw_parts(in_ranks, num_inputs) };
+        let total_dims: usize = ranks.iter().sum();
+        let flat = unsafe { std::slice::from_raw_parts(in_shapes_flat, total_dims) };
+        let mut cursor = 0_usize;
+        for (&p, &r) in ptrs.iter().zip(ranks) {
+            let shape = flat[cursor..cursor + r].to_vec();
+            cursor += r;
+            inputs.push((p, shape));
+        }
+    }
+    with_state(|st| {
+        let compiled = st
+            .modules
+            .get(&handle)
+            .ok_or_else(|| format!("unknown compiled module handle {handle}"))?;
+        // SAFETY: Caller guarantees all GPU pointers & `stream` are valid.
+        unsafe {
+            run_compiled_f32_zero_copy(
+                &st.kernels,
+                Some(&compiled.fused),
+                &compiled.module,
+                name_str,
+                &inputs,
+                out_ptr,
+                out_len,
+                raw_stream(stream),
+            )
+        }
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+}
+
+/// Free a previously compiled `.str` module handle returned by `strata_py_compile_str`.
+#[unsafe(no_mangle)]
+pub extern "C" fn strata_py_free_module(handle: u64) -> i32 {
+    with_state(|st| {
+        st.modules
+            .remove(&handle)
+            .ok_or_else(|| format!("unknown module handle {handle}"))?;
+        Ok(())
+    })
+}

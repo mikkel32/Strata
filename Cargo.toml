@@ -10,6 +10,7 @@ members = [
     "crates/strata-codegen-cpu",
     "crates/strata-codegen-ptx",
     "crates/strata-runtime",
+    "crates/strata-py",
     "crates/strata-lsp",
     "crates/strata-cli",
 ]
@@ -30,6 +31,7 @@ strata-opt = { path = "crates/strata-opt" }
 strata-codegen-cpu = { path = "crates/strata-codegen-cpu" }
 strata-codegen-ptx = { path = "crates/strata-codegen-ptx" }
 strata-runtime = { path = "crates/strata-runtime" }
+strata-py = { path = "crates/strata-py" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

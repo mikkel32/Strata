@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "strata-torch"
+version = "0.4.0"
+description = "Zero-copy CUDA & PyTorch torch.library.custom_op bridge for the Strata compiler"
+readme = "../../README.md"
+requires-python = ">=3.10"
+license = { text = "MIT OR Apache-2.0" }
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+torch = ["torch>=2.4"]
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["strata_torch*"]

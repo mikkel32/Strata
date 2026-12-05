@@ -109,6 +109,70 @@ pub fn run_function_gpu_with_mode(
     })
 }
 
+/// Zero-copy execution of any compiled `TensorIR` function directly on externally-owned GPU
+/// `CUdeviceptr` inputs (e.g., PyTorch CUDA tensors) on caller's `CUstream`, writing the f32
+/// output tensor into `out_ptr` via asynchronous DtoD copy with zero host transfers.
+///
+/// # Safety
+/// Every `(ptr, shape)` in `inputs` and `out_ptr` (`out_len * 4` bytes) must point to valid,
+/// live GPU memory on `kernels.session`'s CUDA context, and `stream` must be null or a valid
+/// `CUstream` on that context.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn run_compiled_f32_zero_copy(
+    kernels: &GpuKernelLib<'_>,
+    fused: Option<&CompiledFusedModule>,
+    module: &Module,
+    fn_name: &str,
+    inputs: &[(crate::CuDevicePtr, Vec<usize>)],
+    out_ptr: crate::CuDevicePtr,
+    out_len: usize,
+    stream: crate::CuStream,
+) -> Result<u64, RuntimeError> {
+    let mut gpu_args = Vec::with_capacity(inputs.len());
+    for (ptr, shape) in inputs {
+        let len: usize = shape.iter().product();
+        // SAFETY: Caller guarantees `ptr` is valid for `len * 4` bytes for the duration of this call.
+        let borrowed = unsafe { kernels.session.borrow_device_ptr(*ptr, len * 4) };
+        gpu_args.push(GpuVal::F32 {
+            shape: shape.clone(),
+            tier: MemoryTier::Hbm,
+            logical_dtype: DType::F32,
+            buf: Rc::new(borrowed),
+        });
+    }
+    let prev_stream = kernels.active_stream();
+    kernels.set_active_stream(stream);
+    let mut launches = 0_u64;
+    let res = eval_function_gpu_vals_ex(
+        kernels,
+        fused,
+        None,
+        module,
+        fn_name,
+        &gpu_args,
+        None,
+        &mut launches,
+    );
+    let copy_res = res.and_then(|out_val| {
+        let (out_shape, _, _, out_buf) = out_val.as_b32_buf()?;
+        let got_len: usize = out_shape.iter().product();
+        if got_len != out_len {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "compiled output length mismatch: function returned {got_len} elems, caller allocated {out_len}"
+            )));
+        }
+        // SAFETY: Caller guarantees `out_ptr` holds `out_len * 4` bytes and `stream` is valid.
+        unsafe {
+            kernels
+                .session
+                .copy_dtod_async(out_ptr, out_buf.as_device_ptr(), out_len * 4, stream)?;
+        }
+        Ok(launches)
+    });
+    kernels.set_active_stream(prev_stream);
+    copy_res
+}
+
 /// Extended GPU function evaluator supporting M18 compiled fused subgraphs and capture-safe
 /// `BufferArena` allocation/replay for hardware CUDA Graphs.
 #[allow(clippy::too_many_arguments)]

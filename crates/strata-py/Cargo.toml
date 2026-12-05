@@ -1,0 +1,26 @@
+[package]
+name = "strata-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "strata_py"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+strata-syntax.workspace = true
+strata-types.workspace = true
+strata-ir.workspace = true
+strata-runtime.workspace = true
+
+[lints.rust]
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "warn"

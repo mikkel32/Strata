@@ -321,6 +321,73 @@ impl CudaSession {
             session: Rc::clone(&self.inner),
             ptr: ptr_dev,
             bytes: alloc_size,
+            owns_mem: true,
+        })
+    }
+
+    /// Wrap an externally-owned GPU `CUdeviceptr` (e.g., PyTorch `tensor.data_ptr()`) as a
+    /// zero-copy borrowed `DeviceBuffer` that does NOT call `cuMemFree` on drop.
+    ///
+    /// # Safety
+    /// `ptr` must remain valid and allocated on this CUDA context for at least `bytes` bytes
+    /// until the returned `DeviceBuffer` (and any clones of its `Rc`) are dropped.
+    pub unsafe fn borrow_device_ptr(&self, ptr: CuDevicePtr, bytes: usize) -> DeviceBuffer {
+        DeviceBuffer {
+            session: Rc::clone(&self.inner),
+            ptr,
+            bytes,
+            owns_mem: false,
+        }
+    }
+
+    /// Raw unmanaged GPU allocation for C-ABI callers (`strata_py_alloc`), freed via `raw_free_ptr`.
+    pub fn raw_alloc_bytes(&self, bytes: usize) -> Result<CuDevicePtr, RuntimeError> {
+        let alloc_size = bytes.max(1);
+        let mut ptr_dev: CuDevicePtr = 0;
+        check_cu("cuMemAlloc", unsafe {
+            (self.inner.api.cu_mem_alloc)(&mut ptr_dev, alloc_size)
+        })?;
+        Ok(ptr_dev)
+    }
+
+    /// Free a raw GPU pointer allocated by `raw_alloc_bytes`.
+    ///
+    /// # Safety
+    /// `ptr` must have been allocated by `raw_alloc_bytes` on this context and not yet freed.
+    pub unsafe fn raw_free_ptr(&self, ptr: CuDevicePtr) -> Result<(), RuntimeError> {
+        if ptr == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemFree", unsafe { (self.inner.api.cu_mem_free)(ptr) })
+    }
+
+    /// Copy raw host bytes to an arbitrary `CUdeviceptr`.
+    ///
+    /// # Safety
+    /// `dst` must be a valid GPU allocation of at least `src.len()` bytes.
+    pub unsafe fn raw_htod_bytes(&self, dst: CuDevicePtr, src: &[u8]) -> Result<(), RuntimeError> {
+        if src.is_empty() {
+            return Ok(());
+        }
+        check_cu("cuMemcpyHtoD", unsafe {
+            (self.inner.api.cu_memcpy_htod)(dst, src.as_ptr().cast::<c_void>(), src.len())
+        })
+    }
+
+    /// Copy raw bytes from an arbitrary `CUdeviceptr` to host memory.
+    ///
+    /// # Safety
+    /// `src` must be a valid GPU allocation of at least `dst.len()` bytes.
+    pub unsafe fn raw_dtoh_bytes(
+        &self,
+        dst: &mut [u8],
+        src: CuDevicePtr,
+    ) -> Result<(), RuntimeError> {
+        if dst.is_empty() {
+            return Ok(());
+        }
+        check_cu("cuMemcpyDtoH", unsafe {
+            (self.inner.api.cu_memcpy_dtoh)(dst.as_mut_ptr().cast::<c_void>(), src, dst.len())
         })
     }
 
@@ -793,12 +860,13 @@ pub struct LaunchTiming {
     pub peak_vram_bytes: u64,
 }
 
-/// RAII GPU VRAM allocation automatically freed on drop.
+/// RAII GPU VRAM allocation automatically freed on drop (unless borrowed zero-copy via `borrow_device_ptr`).
 #[derive(Debug)]
 pub struct DeviceBuffer {
     session: Rc<SessionInner>,
     ptr: CuDevicePtr,
     bytes: usize,
+    owns_mem: bool,
 }
 
 impl DeviceBuffer {
@@ -940,7 +1008,7 @@ impl DeviceBuffer {
 
 impl Drop for DeviceBuffer {
     fn drop(&mut self) {
-        if self.ptr != 0 {
+        if self.owns_mem && self.ptr != 0 {
             let _ = unsafe { (self.session.api.cu_mem_free)(self.ptr) };
             let cur = self
                 .session

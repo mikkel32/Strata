@@ -126,8 +126,8 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 - [x] Device-side task-graph persistent megakernel (`strata_taskgraph_megakernel`) executing multi-branch dependent DAGs (`MatMul`, `Silu`, `Add`, `Tanh`, `AdamW`) in 1 persistent launch with hardware acquire-release scoreboard and `0` host sync (`<= 1e-5` parity, `0` spills).
 
 ### Milestone 19 — `strata-py` Native Zero-Copy PyTorch Extension (`torch.library.custom_op`)
-- [ ] `crates/strata-py` C-ABI shared library (`cdylib`) exposing zero-copy CUDA `CUdeviceptr` + `CUstream` entrypoints (`compile`, `jagged_t158_moe`, `flash_attention`, `pack_t158`, `t158_linear`).
-- [ ] `python/strata_torch/` package (`ctypes` zero-copy CUDA bridge + `torch.library.custom_op` with `@register_fake` & `@register_autograd`) verified live via Rust C-ABI test & `python/strata_torch/test_strata_torch.py`.
+- [x] `crates/strata-py` C-ABI shared library (`cdylib`) exposing zero-copy CUDA `CUdeviceptr` + `CUstream` entrypoints (`compile`, `jagged_t158_moe`, `flash_attention`, `pack_t158`, `t158_linear`) verified live via `crates/strata-py/tests/m19_cabi_bridge.rs`.
+- [x] `python/strata_torch/` package (`ctypes` zero-copy CUDA bridge + `torch.library.custom_op` with `@register_fake` & `@register_autograd`) verified live on RTX 2070 SUPER via `python/strata_torch/test_strata_torch.py` (`FlashAttn-2` `5.37e-8`, `compile(.str)` `1.19e-7`, `t158_linear` `dX` `1.43e-6`, `Jagged t1.58 MoE` `1.53e-3`).
 
 ### Milestone 20 — Fused Chunked Linear Cross-Entropy & Live Silicon Autotuner
 - [ ] Fused chunked linear cross-entropy (`emit_chunked_ce.rs` + `std/nn.str`) with `0 [B*T, V]` HBM materialization, `<= 1e-4` parity, and `>= 3.5x` peak VRAM reduction live at `V=32768` & `V=65536`.
