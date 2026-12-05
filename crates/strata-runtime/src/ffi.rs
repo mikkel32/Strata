@@ -33,6 +33,9 @@ pub const CU_JIT_INPUT_PTX: c_int = 1;
 pub const CU_TARGET_COMPUTE_75: usize = 75;
 pub const CU_TARGET_COMPUTE_80: usize = 80;
 pub const CU_TARGET_COMPUTE_90: usize = 90;
+pub const CU_COMPUTE_ACCELERATED_TARGET_BASE: usize = 0x10000;
+pub const CU_TARGET_COMPUTE_90A: usize = CU_COMPUTE_ACCELERATED_TARGET_BASE + 90;
+pub const CU_TARGET_COMPUTE_100A: usize = CU_COMPUTE_ACCELERATED_TARGET_BASE + 100;
 
 pub type FnCuInit = unsafe extern "system" fn(c_uint) -> CuResult;
 pub type FnCuDeviceGetCount = unsafe extern "system" fn(*mut c_int) -> CuResult;

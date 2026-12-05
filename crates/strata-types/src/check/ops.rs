@@ -19,15 +19,31 @@ impl<'a> FnChecker<'a> {
         match callee.node.as_str() {
             "load_sram" => self.check_tier_transfer(
                 "load_sram",
-                MemoryTier::Hbm,
+                &[MemoryTier::Hbm],
                 MemoryTier::Sram,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "load_tmem" => self.check_tier_transfer(
+                "load_tmem",
+                &[MemoryTier::Sram],
+                MemoryTier::Tmem,
+                generic_args,
+                args,
+                call_span,
+            ),
+            "store_tmem" => self.check_tier_transfer(
+                "store_tmem",
+                &[MemoryTier::Reg],
+                MemoryTier::Tmem,
                 generic_args,
                 args,
                 call_span,
             ),
             "load_reg" => self.check_tier_transfer(
                 "load_reg",
-                MemoryTier::Sram,
+                &[MemoryTier::Sram, MemoryTier::Tmem],
                 MemoryTier::Reg,
                 generic_args,
                 args,
@@ -35,7 +51,7 @@ impl<'a> FnChecker<'a> {
             ),
             "store_sram" => self.check_tier_transfer(
                 "store_sram",
-                MemoryTier::Reg,
+                &[MemoryTier::Reg, MemoryTier::Tmem],
                 MemoryTier::Sram,
                 generic_args,
                 args,
@@ -43,7 +59,7 @@ impl<'a> FnChecker<'a> {
             ),
             "store_hbm" => self.check_tier_transfer(
                 "store_hbm",
-                MemoryTier::Sram,
+                &[MemoryTier::Sram],
                 MemoryTier::Hbm,
                 generic_args,
                 args,
@@ -219,7 +235,7 @@ impl<'a> FnChecker<'a> {
     fn check_tier_transfer(
         &mut self,
         op_name: &str,
-        expected_from: MemoryTier,
+        expected_from: &[MemoryTier],
         to: MemoryTier,
         generic_args: &[GenericArg],
         args: &[Expr],
@@ -228,13 +244,18 @@ impl<'a> FnChecker<'a> {
         self.reject_generic_args(op_name, generic_args);
         self.check_arity(op_name, 1, args, call_span)?;
         let (src, src_ty) = self.require_tensor_expr(&args[0], op_name)?;
-        if src_ty.tier != expected_from {
+        if !expected_from.contains(&src_ty.tier) {
+            let expected_str = expected_from
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("` or `");
             let hint = src_ty.tier.move_hint(to);
             self.diagnostics.push(
                 Diagnostic::error(
                     "E0202",
                     format!(
-                        "illegal memory tier for `{op_name}`: expected `{expected_from}`, found `{}`",
+                        "illegal memory tier for `{op_name}`: expected `{expected_str}`, found `{}`",
                         src_ty.tier
                     ),
                     src.span,
@@ -242,7 +263,7 @@ impl<'a> FnChecker<'a> {
                 .with_label(
                     src.span,
                     format!(
-                        "has tier `{}` (type `{}`), but `{op_name}` requires `{expected_from}`",
+                        "has tier `{}` (type `{}`), but `{op_name}` requires `{expected_str}`",
                         src_ty.tier,
                         src_ty.format_with(self.dim_params)
                     ),
@@ -255,7 +276,7 @@ impl<'a> FnChecker<'a> {
         Some(TypedExpr {
             kind: TypedExprKind::MoveTier {
                 src: Box::new(src),
-                from: expected_from,
+                from: src_ty.tier,
                 to,
             },
             ty: ValueType::Tensor(result_ty),

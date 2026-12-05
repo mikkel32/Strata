@@ -569,6 +569,10 @@ impl Parser {
                 self.bump();
                 Some(Spanned::new(MemoryTierSyntax::Sram, tok.span))
             }
+            TokenKind::Tmem => {
+                self.bump();
+                Some(Spanned::new(MemoryTierSyntax::Tmem, tok.span))
+            }
             TokenKind::Reg => {
                 self.bump();
                 Some(Spanned::new(MemoryTierSyntax::Reg, tok.span))
@@ -578,14 +582,14 @@ impl Parser {
                     Diagnostic::error(
                         "E0101",
                         format!(
-                            "expected memory tier (`HBM`, `SRAM`, `REG`), found {}",
+                            "expected memory tier (`HBM`, `SRAM`, `TMEM`, `REG`), found {}",
                             tok.kind
                         ),
                         tok.span,
                     )
                     .with_label(tok.span, "invalid memory tier")
                     .with_help(
-                        "specify an explicit memory hierarchy tier: `HBM`, `SRAM`, or `REG`",
+                        "specify an explicit memory hierarchy tier: `HBM`, `SRAM`, `TMEM`, or `REG`",
                     ),
                 );
                 None

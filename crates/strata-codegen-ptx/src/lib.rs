@@ -9,6 +9,8 @@ mod emit_runtime_moe;
 mod emit_runtime_nd;
 mod emit_runtime_nn;
 mod emit_runtime_ops;
+mod emit_sm100;
+mod emit_sm90;
 mod emit_special;
 mod emit_t158;
 mod emit_t158_sparse;
@@ -24,11 +26,13 @@ use strata_ir::{
     verify_sched_module, verify_tile_module,
 };
 use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
-use strata_types::ReduceKind;
+use strata_types::{MemoryTier, ReduceKind, ValueType};
 
 pub use emit_fused::emit_fused_plans_ptx;
 pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_megakernel_ptx};
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
+pub use emit_sm90::emit_hopper_sm90a_ptx;
+pub use emit_sm100::emit_blackwell_sm100a_ptx;
 pub use emit_tunable_gemm::emit_tunable_gemm_ptx;
 pub use target::{PtxError, PtxTarget, PtxVerifyError};
 pub use verify::verify_ptx;
@@ -100,8 +104,42 @@ pub fn emit_module_ptx(
     let (opt_mod, _) = optimize_module(module)
         .map_err(|e| PtxError::EmitError(format!("optimization failed: {e}")))?;
 
+    let mut uses_tmem = false;
+    for (_, ty) in opt_mod.types.iter() {
+        let is_tmem = match ty {
+            ValueType::Tensor(t) => t.tier == MemoryTier::Tmem,
+            ValueType::Jagged(j) => j.tier == MemoryTier::Tmem,
+            ValueType::Tuple(elems) => elems.iter().any(|t| t.tier == MemoryTier::Tmem),
+        };
+        if is_tmem {
+            uses_tmem = true;
+            break;
+        }
+    }
+    if uses_tmem && !target.supports_tcgen05_tmem() {
+        return Err(PtxError::EmitError(format!(
+            "module uses Blackwell `TMEM` memory tier which requires `--target sm_100a` (cannot target `{}`)",
+            target.sm_str()
+        )));
+    }
+
     let mut out = emit_header(target);
     let mut emitted_any = false;
+
+    // 0. For Hopper sm_90a and Blackwell sm_100a, emit architecture-native wgmma/TMA or tcgen05/TMEM kernels.
+    match target {
+        PtxTarget::Sm90a => {
+            emit_sm90::emit_hopper_kernels(&mut out);
+            out.push('\n');
+            emitted_any = true;
+        }
+        PtxTarget::Sm100a => {
+            emit_sm100::emit_blackwell_kernels(&mut out);
+            out.push('\n');
+            emitted_any = true;
+        }
+        PtxTarget::Sm75 | PtxTarget::Sm80 | PtxTarget::Sm90 => {}
+    }
 
     // 1. Lower all dense / packed-t1.58 matmul + fused epilogue kernels through TileIR.
     if let Ok(tile_mod) = lower_to_tile_ir(&opt_mod, target.roofline_target(), concrete_dims) {

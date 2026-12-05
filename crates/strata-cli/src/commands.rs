@@ -265,14 +265,16 @@ pub fn cmd_emit_ptx(rest: &[String], color: bool) -> ExitCode {
             }
             "--target" => {
                 let Some(t) = rest.get(idx + 1) else {
-                    eprintln!("error: `--target` requires `sm_80`, `sm_90`, or `sm_75`");
+                    eprintln!(
+                        "error: `--target` requires `sm_75`, `sm_80`, `sm_90`, `sm_90a`, or `sm_100a`"
+                    );
                     return ExitCode::from(2);
                 };
                 match PtxTarget::parse_name(t) {
                     Some(parsed) => target = parsed,
                     None => {
                         eprintln!(
-                            "error: unknown PTX target `{t}` (expected `sm_80`, `sm_90`, or `sm_75`)"
+                            "error: unknown PTX target `{t}` (expected `sm_75`, `sm_80`, `sm_90`, `sm_90a`, or `sm_100a`)"
                         );
                         return ExitCode::from(2);
                     }

@@ -15,8 +15,8 @@ impl GpuTarget {
     pub fn parse_name(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "a100" | "sm_80" => Some(Self::A100),
-            "h100" | "sm_90" => Some(Self::H100),
-            "b200" | "sm_100" => Some(Self::B200),
+            "h100" | "sm_90" | "sm_90a" => Some(Self::H100),
+            "b200" | "sm_100" | "sm_100a" | "blackwell" => Some(Self::B200),
             _ => None,
         }
     }
@@ -34,8 +34,8 @@ impl GpuTarget {
     pub const fn sm_arch(self) -> &'static str {
         match self {
             Self::A100 => "sm_80",
-            Self::H100 => "sm_90",
-            Self::B200 => "sm_100",
+            Self::H100 => "sm_90a",
+            Self::B200 => "sm_100a",
         }
     }
 
@@ -49,8 +49,10 @@ impl GpuTarget {
                 fp32_tflops: 19.5,
                 bf16_tc_tflops: 312.0,
                 fp8_int8_tc_tops: 624.0,
+                fp4_tc_tflops: 624.0,
                 hbm_bw_gb_s: 2039.0,
                 sram_per_sm_bytes: 164 * 1024,
+                tmem_per_sm_bytes: 0,
                 regs_per_sm: 65_536,
                 max_regs_per_thread: 255,
             },
@@ -61,20 +63,24 @@ impl GpuTarget {
                 fp32_tflops: 67.0,
                 bf16_tc_tflops: 989.0,
                 fp8_int8_tc_tops: 1979.0,
+                fp4_tc_tflops: 1979.0,
                 hbm_bw_gb_s: 3350.0,
                 sram_per_sm_bytes: 228 * 1024,
+                tmem_per_sm_bytes: 0,
                 regs_per_sm: 65_536,
                 max_regs_per_thread: 255,
             },
-            // NVIDIA B200 SXM6 datasheet specifications (dense FP4/FP8/BF16 Tensor Cores)
+            // NVIDIA B200 SXM6 datasheet specifications (dense 9 PFLOP/s MXFP4/NVFP4, 256 KiB TMEM/SM)
             Self::B200 => HardwareProfile {
                 target: Self::B200,
                 sm_count: 160,
                 fp32_tflops: 80.0,
                 bf16_tc_tflops: 2250.0,
                 fp8_int8_tc_tops: 4500.0,
+                fp4_tc_tflops: 9000.0,
                 hbm_bw_gb_s: 8000.0,
                 sram_per_sm_bytes: 228 * 1024,
+                tmem_per_sm_bytes: 256 * 1024,
                 regs_per_sm: 65_536,
                 max_regs_per_thread: 255,
             },
@@ -95,8 +101,10 @@ pub struct HardwareProfile {
     pub fp32_tflops: f64,
     pub bf16_tc_tflops: f64,
     pub fp8_int8_tc_tops: f64,
+    pub fp4_tc_tflops: f64,
     pub hbm_bw_gb_s: f64,
     pub sram_per_sm_bytes: u64,
+    pub tmem_per_sm_bytes: u64,
     pub regs_per_sm: u32,
     pub max_regs_per_thread: u32,
 }
@@ -108,7 +116,7 @@ impl HardwareProfile {
         match dtype {
             DType::F32 | DType::I32 => self.fp32_tflops,
             DType::Bf16 | DType::T1_58 | DType::U2 => self.bf16_tc_tflops,
-            DType::Fp4 => self.fp8_int8_tc_tops,
+            DType::Fp4 => self.fp4_tc_tflops,
         }
     }
 

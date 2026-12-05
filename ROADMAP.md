@@ -134,8 +134,8 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
 - [x] Live hardware autotuner (`crates/strata-opt/src/autotune.rs` + `emit_tunable_gemm.rs` + `strata-runtime/src/autotuner.rs` + `strata tune`) pruning spilling configs via real `cuLink*`, benchmarking zero-spill survivors via `cuEventElapsedTime` (`t64x64x32_r4x4_xor`, `63 regs`, `0 B` spill, `149.5 us` / `1.80 TFLOP/s` at `512^3`), persisting to `.strata-cache/schedules.json` with verified cache hit.
 
 ### Milestone 21 — Hopper `sm_90a` (`wgmma` + TMA) & Blackwell `sm_100a` (`tcgen05` + `TMEM` + `mxf4`/`nvf4`)
-- [ ] `TMEM` memory tier + `mxf4`/`nvf4` support in `strata-types`/`strata-ir`/`strata-roofline` (architecture-gated diagnostics).
-- [ ] Hopper `sm_90a` (`emit_sm90.rs`: `wgmma.mma_async` + TMA `cp.async.bulk.tensor.2d` + `mbarrier`) & Blackwell `sm_100a` (`emit_sm100.rs`: `tcgen05.alloc`/`mma`/`ld`/`dealloc` + `mxf4`/`nvf4`) verified in-tree and probed against NVIDIA Driver `610.88` `cuLink*`.
+- [x] `TMEM` memory tier (`load_tmem`/`store_tmem`) + B200 `9000 TFLOP/s` FP4 & `256 KiB/SM` `TMEM` support in `strata-syntax`/`strata-types`/`strata-ir`/`strata-autodiff`/`strata-roofline` with `[E0401]` A100/H100 rejection & `[W0305]` capacity warnings.
+- [x] Hopper `sm_90a` (`emit_sm90.rs`: `wgmma.mma_async` + TMA `cp.async.bulk.tensor.2d` + `mbarrier`, `14,048 B` CUBIN, `58 regs`, `0` spills) & Blackwell `sm_100a` (`emit_sm100.rs`: `tcgen05.alloc`/`mma.kind::f16`/`mma.kind::mxf4nvf4.block_scale`/`ld`/`dealloc`, `16,032 B` CUBIN, `24 regs`, `0` spills) verified both in-tree and by real NVIDIA Driver `610.88` `cuLink*` `ptxas`.
 
 ### Milestone 22 — Differential Compiler Fuzzer, 100M-Param MoE Stress Proof & Final v4.0 Gate
 - [ ] Seeded differential compiler fuzzer (`>= 200` random `.str` DAGs across parse -> autodiff -> fusion -> CUBIN -> CPU vs live GPU parity) with all discovered bugs fixed.

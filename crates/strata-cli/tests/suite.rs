@@ -63,7 +63,7 @@ fn ui_diagnostic_illegal_memory_tier_hbm_to_reg() {
     let err = compile_source(fixture, &src, false).expect_err("must fail HBM->REG skip");
     assert!(err.contains("E0202"), "missing E0202:\n{err}");
     assert!(
-        err.contains("expected `SRAM`, found `HBM`"),
+        err.contains("expected `SRAM` or `TMEM`, found `HBM`"),
         "missing tier contrast:\n{err}"
     );
     assert!(err.contains("load_sram"), "missing staging hint:\n{err}");

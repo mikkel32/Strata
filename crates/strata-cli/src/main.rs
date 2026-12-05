@@ -48,7 +48,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.3.0 (Strata 3.0 — Real ptxas CUBINs, Crown Jewel MoE, FlashAttn-2 & Streaming KV-Cache)
+strata 0.4.0 (Strata 4.0 — DAG Fusion, CUDA Graphs, PyTorch Bridge, Chunked CE, Autotuner, Hopper/Blackwell)
 
 USAGE:
     strata check <file.str>                                           Parse, check, and verify TensorIR
@@ -57,7 +57,7 @@ USAGE:
     strata grad <file.str> [--fn <name>] [--vram-cap N]               Emit verified VJP TensorIR + remat report
     strata roofline <file.str> [--fn <name>] --target a100|h100|b200 [--dims M=...,K=...,N=...]
     strata opt <file.str> [--tile|--sched] [--target a100|h100|b200] [--dims ...]
-    strata emit-ptx <file.str> --target sm_80|sm_90|sm_75 [--verify-cubin] [--dims ...]
+    strata emit-ptx <file.str> --target sm_75|sm_80|sm_90|sm_90a|sm_100a [--verify-cubin] [--dims ...]
     strata bench [suite_dir|--arena] [--format markdown|json] [--target ...]
     strata run <file.str> [--fn <name>] [--device auto|cpu|cuda]      Execute on GPU or CPU oracle
                           [--train-fn <fn>] [--vram-cap B] [--data <corpus>] [--steps N] [--save-checkpoint <ckpt>]

@@ -473,6 +473,16 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Live Hardware Autotuner & Persistent Schedule Cache (`crates/strata-opt/src/autotune.rs`, `emit_tunable_gemm.rs`, `strata-runtime/src/autotuner.rs`, `strata tune`):**
   - Emits parameterized register-tiled GEMM PTX (`TuneCandidate`), compiles each schedule via real NVIDIA `cuLink*` with optional `CU_JIT_MAX_REGISTERS`, parses real `ptxas` register/spill logs, prunes any schedule with local-memory/stack spills, verifies numerical parity on silicon, benchmarks survivors via hardware `cuEventElapsedTime`, and persists winning schedules to `.strata-cache/schedules.json`.
 
+### Milestone 21 — Hopper `sm_90a` (`wgmma` + TMA) & Blackwell `sm_100a` (`tcgen05` + `TMEM` + `mxf4`/`nvf4`)
+- **Blackwell `TMEM` Memory Tier (`crates/strata-syntax`, `crates/strata-types`, `crates/strata-roofline`):**
+  - First-class `TMEM` tier keyword with legal hops `HBM <-> SRAM <-> {REG, TMEM}` and `TMEM <-> REG` (`load_tmem`: `SRAM -> TMEM`, `store_tmem`: `REG -> TMEM`, `load_reg`: `SRAM | TMEM -> REG`, `store_sram`: `REG | TMEM -> SRAM`). Direct `HBM -> TMEM` is rejected at typecheck.
+  - Architecture-gated roofline (`crates/strata-roofline`): B200 SXM6 exposes `256 KiB/SM` `TMEM` and `9000.0 TFLOP/s` native FP4 Tensor Core peak (`4x` BF16 `2250.0 TFLOP/s`). Using `TMEM` on A100/H100 emits `[E0401]` (`RooflineError::UnsupportedMemoryTier`); exceeding `256 KiB/SM` on B200 emits `[W0305]`.
+- **Hopper `sm_90a` & Blackwell `sm_100a` Direct PTX Emission & Real `ptxas` ELF64 CUBINs:**
+  - `crates/strata-codegen-ptx/src/emit_sm90.rs` (PTX `8.5`, `.target sm_90a`): `strata_hopper_wgmma_tma_gemm` (`cp.async.bulk.tensor.2d` + `mbarrier.arrive.expect_tx` + `wgmma.fence.sync.aligned` + `wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16` + `wgmma.commit_group`/`wait_group`) and `strata_hopper_t158_wgmma_gemm` (zero-`div`/`rem` `lop3.b32` `t1.58` unpack -> `wgmma`). Verified by real NVIDIA Driver `610.88` `ptxas` (`CU_TARGET_COMPUTE_90A`): `14,048 B` ELF64 CUBIN, `58 regs`, `0 stack`, `0 spills`.
+  - `crates/strata-codegen-ptx/src/emit_sm100.rs` (PTX `8.7`, `.target sm_100a`): `strata_blackwell_tcgen05_bf16_gemm` (`tcgen05.alloc` -> `tcgen05.mma.cta_group::1.kind::f16` -> `tcgen05.commit` -> `mbarrier.try_wait.parity` -> `tcgen05.ld` -> `tcgen05.wait::ld` -> `tcgen05.dealloc`) and `strata_blackwell_tcgen05_mxf4_gemm` (`tcgen05.mma.cta_group::1.kind::mxf4nvf4.block_scale.scale_vec::2X` with TMEM scale descriptors). Verified by real NVIDIA Driver `610.88` `ptxas` (`CU_TARGET_COMPUTE_100A`): `16,032 B` ELF64 CUBIN, `24 regs`, `0 stack`, `0 spills`.
+  - `crates/strata-codegen-ptx/src/verify.rs` enforces SM target legality, non-predication of `wgmma`/`tcgen05`, `wgmma.fence` -> `mma_async` -> `commit_group` -> `wait_group` ordering, and paired `tcgen05.alloc` / `tcgen05.dealloc` lifecycle (catching TMEM leaks).
+
+
 
 
 

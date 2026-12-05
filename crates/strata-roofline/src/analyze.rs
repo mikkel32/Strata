@@ -11,7 +11,15 @@ use crate::hardware::{GpuTarget, HardwareProfile};
 pub enum RooflineError {
     VerificationFailed(String),
     FunctionNotFound(String),
-    UnresolvedDimension { function: String, dim: String },
+    UnresolvedDimension {
+        function: String,
+        dim: String,
+    },
+    UnsupportedMemoryTier {
+        function: String,
+        tier: MemoryTier,
+        target: GpuTarget,
+    },
 }
 
 impl fmt::Display for RooflineError {
@@ -22,6 +30,15 @@ impl fmt::Display for RooflineError {
             Self::UnresolvedDimension { function, dim } => write!(
                 f,
                 "cannot compute roofline for `@{function}`: symbolic dimension `{dim}` requires `--dims {dim}=<N>`"
+            ),
+            Self::UnsupportedMemoryTier {
+                function,
+                tier,
+                target,
+            } => write!(
+                f,
+                "[E0401] function `@{function}` uses memory tier `{tier}` which is unsupported on {target} ({}): `TMEM` requires NVIDIA Blackwell (`b200` / `sm_100a`)",
+                target.sm_arch()
             ),
         }
     }
@@ -58,6 +75,7 @@ pub struct RooflineReport {
     pub hbm_bytes_written: u64,
     pub hbm_bytes_total: u64,
     pub sram_working_set_bytes: u64,
+    pub tmem_working_set_bytes: u64,
     pub estimated_regs_per_thread: u32,
     pub arithmetic_intensity: f64,
     pub ridge_point: f64,
@@ -93,6 +111,13 @@ impl fmt::Display for RooflineReport {
             "  SRAM Working Set    : {} B",
             self.sram_working_set_bytes
         )?;
+        if self.tmem_working_set_bytes > 0 {
+            writeln!(
+                f,
+                "  TMEM Working Set    : {} B",
+                self.tmem_working_set_bytes
+            )?;
+        }
         writeln!(
             f,
             "  Est. Regs / Thread  : {}",
@@ -154,6 +179,28 @@ pub fn analyze_function(
             &mut acc,
             &mut warnings,
         )?;
+    }
+
+    if acc.uses_tmem && profile.tmem_per_sm_bytes == 0 {
+        return Err(RooflineError::UnsupportedMemoryTier {
+            function: func.name.clone(),
+            tier: MemoryTier::Tmem,
+            target,
+        });
+    }
+    if acc.tmem_bytes > profile.tmem_per_sm_bytes && profile.tmem_per_sm_bytes > 0 {
+        warnings.push(
+            Diagnostic::warning(
+                "W0305",
+                format!(
+                    "TMEM working set ({} B) exceeds {} per-SM Tensor Memory capacity ({} B)",
+                    acc.tmem_bytes, target, profile.tmem_per_sm_bytes
+                ),
+                func.span,
+            )
+            .with_label(func.span, "Blackwell TMEM columns exceed 256 KiB/SM limit")
+            .with_help("tile `tcgen05` accumulator columns to <= 512 columns (256 KiB/SM)"),
+        );
     }
 
     let compute_dtype = acc.primary_compute_dtype.unwrap_or(DType::F32);
@@ -238,6 +285,7 @@ pub fn analyze_function(
         hbm_bytes_written: acc.hbm_written,
         hbm_bytes_total: hbm_total,
         sram_working_set_bytes: acc.sram_bytes,
+        tmem_working_set_bytes: acc.tmem_bytes,
         estimated_regs_per_thread: est_regs_per_thread,
         arithmetic_intensity: ai,
         ridge_point: ridge,
@@ -353,6 +401,8 @@ struct MetricsAcc {
     hbm_read: u64,
     hbm_written: u64,
     sram_bytes: u64,
+    tmem_bytes: u64,
+    uses_tmem: bool,
     peak_reg_bytes: u64,
     primary_compute_dtype: Option<DType>,
 }
@@ -375,11 +425,15 @@ fn walk_insts(
             .get(inst.result)
             .and_then(|v| module.type_of(v.ty));
 
-        if let Some(ty) = res_ty
-            && ty.tier == MemoryTier::Reg
-        {
-            let bytes = tensor_bytes(ty, dim_env, func)?;
-            acc.peak_reg_bytes = acc.peak_reg_bytes.max(bytes);
+        if let Some(ty) = res_ty {
+            if ty.tier == MemoryTier::Reg {
+                let bytes = tensor_bytes(ty, dim_env, func)?;
+                acc.peak_reg_bytes = acc.peak_reg_bytes.max(bytes);
+            } else if ty.tier == MemoryTier::Tmem {
+                acc.uses_tmem = true;
+                let bytes = tensor_bytes(ty, dim_env, func)?;
+                acc.tmem_bytes = acc.tmem_bytes.max(bytes);
+            }
         }
 
         match &inst.op {
@@ -401,6 +455,17 @@ fn walk_insts(
                         (MemoryTier::Reg, MemoryTier::Sram)
                         | (MemoryTier::Sram, MemoryTier::Reg) => {
                             acc.sram_bytes = acc.sram_bytes.max(bytes);
+                        }
+                        (MemoryTier::Sram, MemoryTier::Tmem)
+                        | (MemoryTier::Tmem, MemoryTier::Sram) => {
+                            acc.uses_tmem = true;
+                            acc.sram_bytes = acc.sram_bytes.max(bytes);
+                            acc.tmem_bytes = acc.tmem_bytes.max(bytes);
+                        }
+                        (MemoryTier::Reg, MemoryTier::Tmem)
+                        | (MemoryTier::Tmem, MemoryTier::Reg) => {
+                            acc.uses_tmem = true;
+                            acc.tmem_bytes = acc.tmem_bytes.max(bytes);
                         }
                         _ => {}
                     }
@@ -427,7 +492,15 @@ fn walk_insts(
                 let lhs_ty = val_tensor_ty(module, func, *lhs);
                 let rhs_ty = val_tensor_ty(module, func, *rhs);
                 if let (Some(l), Some(r)) = (lhs_ty, rhs_ty) {
-                    acc.primary_compute_dtype = Some(l.dtype);
+                    let effective_dtype = if unpacked_source_dtype(module, func, *lhs)
+                        == Some(DType::Fp4)
+                        && unpacked_source_dtype(module, func, *rhs) == Some(DType::Fp4)
+                    {
+                        DType::Fp4
+                    } else {
+                        l.dtype
+                    };
+                    acc.primary_compute_dtype = Some(effective_dtype);
                     let rank = l.shape.rank();
                     let mut batch: u64 = 1;
                     for d in &l.shape.dims()[..rank - 2] {
@@ -586,6 +659,18 @@ fn is_from_unpack(func: &Function, vid: ValueId) -> bool {
         func.insts.get(iid).map(|i| &i.op),
         Some(Op::UnpackT158 { .. } | Op::UnpackSubByte { .. })
     )
+}
+
+fn unpacked_source_dtype(module: &Module, func: &Function, vid: ValueId) -> Option<DType> {
+    let vdef = func.values.get(vid)?;
+    let strata_ir::ValueOrigin::Inst(iid) = vdef.origin else {
+        return None;
+    };
+    match &func.insts.get(iid)?.op {
+        Op::UnpackT158 { .. } => Some(DType::T1_58),
+        Op::UnpackSubByte { input, .. } => Some(val_tensor_ty(module, func, *input)?.dtype),
+        _ => None,
+    }
 }
 
 fn val_tensor_ty<'m>(module: &'m Module, func: &Function, vid: ValueId) -> Option<&'m TensorType> {

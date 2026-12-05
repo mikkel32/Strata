@@ -57,6 +57,7 @@ pub enum DTypeSyntax {
 pub enum MemoryTierSyntax {
     Hbm,
     Sram,
+    Tmem,
     Reg,
 }
 

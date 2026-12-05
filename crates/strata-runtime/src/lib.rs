@@ -32,8 +32,9 @@ use crate::ffi::{
     CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, CU_JIT_ERROR_LOG_BUFFER,
     CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_INFO_LOG_BUFFER, CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
     CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_MAX_REGISTERS, CU_JIT_TARGET,
-    CU_TARGET_COMPUTE_75, CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90, CUDA_SUCCESS, CuContext,
-    CuDevice, CuEvent, CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
+    CU_TARGET_COMPUTE_75, CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90, CU_TARGET_COMPUTE_90A,
+    CU_TARGET_COMPUTE_100A, CUDA_SUCCESS, CuContext, CuDevice, CuEvent, CuLinkState, CuModule,
+    CuResult, CudaApi, to_c_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -500,6 +501,8 @@ impl CudaSession {
             PtxTarget::Sm75 => CU_TARGET_COMPUTE_75,
             PtxTarget::Sm80 => CU_TARGET_COMPUTE_80,
             PtxTarget::Sm90 => CU_TARGET_COMPUTE_90,
+            PtxTarget::Sm90a => CU_TARGET_COMPUTE_90A,
+            PtxTarget::Sm100a => CU_TARGET_COMPUTE_100A,
         };
         let mut info_log = vec![0_u8; 32768];
         let mut error_log = vec![0_u8; 16384];

@@ -427,6 +427,7 @@ fn fmt_tier(t: MemoryTierSyntax) -> &'static str {
     match t {
         MemoryTierSyntax::Hbm => "HBM",
         MemoryTierSyntax::Sram => "SRAM",
+        MemoryTierSyntax::Tmem => "TMEM",
         MemoryTierSyntax::Reg => "REG",
     }
 }

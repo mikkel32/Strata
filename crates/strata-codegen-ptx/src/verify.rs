@@ -64,6 +64,10 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
     let mut shared_bytes: u64 = 0;
     let mut pending_cp_async = false;
     let mut pending_wait = false;
+    let mut wgmma_fenced = false;
+    let mut pending_wgmma_commit = false;
+    let mut pending_wgmma_wait = false;
+    let mut tmem_allocated = false;
 
     for (idx, raw_line) in ptx.lines().enumerate() {
         let lineno = idx + 1;
@@ -130,6 +134,10 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
                 shared_bytes = 0;
                 pending_cp_async = false;
                 pending_wait = false;
+                wgmma_fenced = false;
+                pending_wgmma_commit = false;
+                pending_wgmma_wait = false;
+                tmem_allocated = false;
             }
             continue;
         }
@@ -149,6 +157,19 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
                             target.sm_str(),
                             target.max_sram_per_sm_bytes()
                         ),
+                    });
+                }
+                if tmem_allocated {
+                    errors.push(PtxVerifyError {
+                        line: lineno,
+                        message: "leaked Blackwell TMEM allocation: `tcgen05.alloc` without matching `tcgen05.dealloc` before kernel exit".to_owned(),
+                    });
+                }
+                if pending_wgmma_commit || pending_wgmma_wait {
+                    errors.push(PtxVerifyError {
+                        line: lineno,
+                        message: "uncommitted or unawaited `wgmma.mma_async` group at kernel exit"
+                            .to_owned(),
                     });
                 }
                 in_entry = false;
@@ -275,6 +296,91 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
                 message: "`ld.shared` reads SRAM while an uncommitted `cp.async` group is pending"
                     .to_owned(),
             });
+        } else if opcode.starts_with("cp.async.bulk.tensor") {
+            if !target.supports_wgmma_tma() {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!(
+                        "TMA `{opcode}` requires Hopper `sm_90a`+ (illegal on `{}`)",
+                        target.sm_str()
+                    ),
+                });
+            }
+        } else if opcode.starts_with("wgmma.") {
+            if !target.supports_wgmma_tma() {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!(
+                        "`{opcode}` requires Hopper `sm_90a`+ (illegal on `{}`)",
+                        target.sm_str()
+                    ),
+                });
+            }
+            if is_predicated {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!("predicated `{opcode}` is illegal across warpgroup"),
+                });
+            }
+            if opcode == "wgmma.fence.sync.aligned" {
+                wgmma_fenced = true;
+            } else if opcode.starts_with("wgmma.mma_async") {
+                if !wgmma_fenced {
+                    errors.push(PtxVerifyError {
+                        line: lineno,
+                        message:
+                            "`wgmma.mma_async` issued without preceding `wgmma.fence.sync.aligned`"
+                                .to_owned(),
+                    });
+                }
+                pending_wgmma_commit = true;
+                pending_wgmma_wait = true;
+            } else if opcode == "wgmma.commit_group.sync.aligned" {
+                pending_wgmma_commit = false;
+            } else if opcode == "wgmma.wait_group.sync.aligned" {
+                if pending_wgmma_commit {
+                    errors.push(PtxVerifyError {
+                        line: lineno,
+                        message: "`wgmma.wait_group` issued before `wgmma.commit_group`".to_owned(),
+                    });
+                }
+                pending_wgmma_wait = false;
+            }
+        } else if opcode.starts_with("tcgen05.") {
+            if !target.supports_tcgen05_tmem() {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!(
+                        "Blackwell 5th-gen Tensor Core `{opcode}` requires `sm_100a` (illegal on `{}`)",
+                        target.sm_str()
+                    ),
+                });
+            }
+            if is_predicated {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!("predicated `{opcode}` is illegal"),
+                });
+            }
+            if opcode.starts_with("tcgen05.alloc") {
+                tmem_allocated = true;
+            } else if opcode.starts_with("tcgen05.dealloc") {
+                if !tmem_allocated {
+                    errors.push(PtxVerifyError {
+                        line: lineno,
+                        message: "`tcgen05.dealloc` issued with no active `tcgen05.alloc`"
+                            .to_owned(),
+                    });
+                }
+                tmem_allocated = false;
+            } else if (opcode.starts_with("tcgen05.mma") || opcode.starts_with("tcgen05.ld"))
+                && !tmem_allocated
+            {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!("`{opcode}` requires prior `tcgen05.alloc` TMEM allocation"),
+                });
+            }
         } else if opcode.contains(".bf16") && !target.supports_cp_async() {
             errors.push(PtxVerifyError {
                 line: lineno,
@@ -361,6 +467,16 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
                 && !opcode.starts_with("bar.")
                 && !opcode.starts_with("cp.async")
                 && !opcode.starts_with("membar")
+                && !opcode.starts_with("fence.")
+                && !opcode.starts_with("mbarrier.init")
+                && !opcode.starts_with("wgmma.fence")
+                && !opcode.starts_with("wgmma.commit_group")
+                && !opcode.starts_with("wgmma.wait_group")
+                && !opcode.starts_with("tcgen05.alloc")
+                && !opcode.starts_with("tcgen05.mma")
+                && !opcode.starts_with("tcgen05.commit")
+                && !opcode.starts_with("tcgen05.dealloc")
+                && !opcode.starts_with("tcgen05.wait")
                 && opcode != "ret";
 
             let src_start = if has_dest { 1 } else { 0 };
@@ -619,7 +735,8 @@ fn parse_shared_bytes(line: &str) -> Option<u64> {
     } else if trimmed.contains(" .f32 ") || trimmed.contains(" .u32 ") || trimmed.contains(" .b32 ")
     {
         4
-    } else if trimmed.contains(" .u64 ") || trimmed.contains(" .f64 ") {
+    } else if trimmed.contains(" .u64 ") || trimmed.contains(" .f64 ") || trimmed.contains(" .b64 ")
+    {
         8
     } else {
         return None;

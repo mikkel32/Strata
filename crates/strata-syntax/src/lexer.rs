@@ -339,6 +339,7 @@ impl<'src> Lexer<'src> {
             "i32" => TokenKind::I32,
             "HBM" => TokenKind::Hbm,
             "SRAM" => TokenKind::Sram,
+            "TMEM" => TokenKind::Tmem,
             "REG" => TokenKind::Reg,
             "fp8" => TokenKind::FutureDType(FutureDType::Fp8),
             "tile" => TokenKind::FutureKeyword(FutureKeyword::Tile),

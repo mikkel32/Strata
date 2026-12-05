@@ -83,7 +83,7 @@
       "patterns": [
         {
           "name": "storage.modifier.memory-tier.strata",
-          "match": "\\b(?:HBM|SRAM|REG)\\b"
+          "match": "\\b(?:HBM|SRAM|TMEM|REG)\\b"
         }
       ]
     },
@@ -103,7 +103,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.strata",
-          "match": "\\b(?:load_sram|load_reg|store_sram|store_hbm|matmul|unpack|pack_t158|pack_t158_fast|pack_t158_sparse|pack_u2|pack_fp4|cast|add|sub|mul|div|neg|exp|log|rsqrt|sin|cos|tanh|relu|silu|gelu|reduce_sum|reduce_mean|reduce_max|broadcast|reshape|transpose|slice|concat|gather|scatter_add|route_topk|jagged_gather|grouped_matmul|jagged_scatter_add|tensor|fill)\\b"
+          "match": "\\b(?:load_sram|load_tmem|load_reg|store_tmem|store_sram|store_hbm|matmul|unpack|pack_t158|pack_t158_fast|pack_t158_sparse|pack_u2|pack_fp4|cast|add|sub|mul|div|neg|exp|log|rsqrt|sin|cos|tanh|relu|silu|gelu|reduce_sum|reduce_mean|reduce_max|broadcast|reshape|transpose|slice|concat|gather|scatter_add|route_topk|jagged_gather|grouped_matmul|jagged_scatter_add|tensor|fill)\\b"
         }
       ]
     },

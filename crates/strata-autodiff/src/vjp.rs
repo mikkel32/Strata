@@ -429,14 +429,15 @@ impl<'a> VjpContext<'a> {
                     span,
                 )?
             }
-            MemoryTier::Sram => {
+            MemoryTier::Sram | MemoryTier::Tmem => {
+                let tier = ty.tier;
                 let reg_ty = ty.with_tier(MemoryTier::Reg);
                 let reg_tid = self.mb.intern_type(reg_ty)?;
-                let sram_tid = self.mb.intern_type(ty)?;
+                let tier_tid = self.mb.intern_type(ty)?;
                 let a = self.fb.emit(
                     Op::MoveTier {
                         src: existing,
-                        from: MemoryTier::Sram,
+                        from: tier,
                         to: MemoryTier::Reg,
                     },
                     reg_tid,
@@ -445,7 +446,7 @@ impl<'a> VjpContext<'a> {
                 let b = self.fb.emit(
                     Op::MoveTier {
                         src: grad_matched,
-                        from: MemoryTier::Sram,
+                        from: tier,
                         to: MemoryTier::Reg,
                     },
                     reg_tid,
@@ -464,9 +465,9 @@ impl<'a> VjpContext<'a> {
                     Op::MoveTier {
                         src: sum,
                         from: MemoryTier::Reg,
-                        to: MemoryTier::Sram,
+                        to: tier,
                     },
-                    sram_tid,
+                    tier_tid,
                     span,
                 )?
             }
@@ -567,7 +568,8 @@ impl<'a> VjpContext<'a> {
                     span,
                 )?)
             }
-            MemoryTier::Sram => {
+            MemoryTier::Sram | MemoryTier::Tmem => {
+                let tier = cur.tier;
                 let r_in = self.mb.intern_type(cur.with_tier(MemoryTier::Reg))?;
                 let r_out = self
                     .mb
@@ -576,7 +578,7 @@ impl<'a> VjpContext<'a> {
                 let reg = self.fb.emit(
                     Op::MoveTier {
                         src: val,
-                        from: MemoryTier::Sram,
+                        from: tier,
                         to: MemoryTier::Reg,
                     },
                     r_in,
@@ -594,7 +596,7 @@ impl<'a> VjpContext<'a> {
                     Op::MoveTier {
                         src: casted,
                         from: MemoryTier::Reg,
-                        to: MemoryTier::Sram,
+                        to: tier,
                     },
                     s_out,
                     span,

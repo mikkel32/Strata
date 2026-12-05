@@ -65,6 +65,7 @@ pub enum TokenKind {
     // Active memory tiers
     Hbm,
     Sram,
+    Tmem,
     Reg,
 
     // Future-phase reserved constructs
@@ -127,6 +128,7 @@ impl fmt::Display for TokenKind {
             Self::I32 => f.write_str("`i32`"),
             Self::Hbm => f.write_str("`HBM`"),
             Self::Sram => f.write_str("`SRAM`"),
+            Self::Tmem => f.write_str("`TMEM`"),
             Self::Reg => f.write_str("`REG`"),
             Self::FutureDType(dt) => write!(f, "`{}`", dt.as_str()),
             Self::FutureKeyword(kw) => write!(f, "`{}`", kw.as_str()),
