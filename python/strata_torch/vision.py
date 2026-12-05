@@ -132,16 +132,13 @@ class StrataVarlenRoPEAttention(nn.Module):
         tot = int(x.shape[0])
         if use_half_linear and x.is_cuda:
             hd = _tc_half_dtype(x.device)
-            qkv = F.linear(
-                x.to(hd),
-                self.qkv.weight.to(hd),
-                self.qkv.bias.to(hd) if self.qkv.bias is not None else None,
-            )
-            q, k, v = qkv.view(tot, 3, self.num_heads, 64).unbind(dim=1)
-            attn_out = varlen_vit_attention_rope(
-                q, k, v, cu_seqlens, tile_map, coords, inv_freq
-            ).reshape(tot, self.embed_dim)
-            return F.linear(attn_out.to(hd), self.proj.weight.to(hd)).float()
+            with torch.amp.autocast("cuda", dtype=hd):
+                qkv = self.qkv(x)
+                q, k, v = qkv.view(tot, 3, self.num_heads, 64).unbind(dim=1)
+                attn_out = varlen_vit_attention_rope(
+                    q, k, v, cu_seqlens, tile_map, coords, inv_freq
+                ).reshape(tot, self.embed_dim)
+                return self.proj(attn_out)
         qkv = self.qkv(x)
         q, k, v = qkv.view(tot, 3, self.num_heads, 64).unbind(dim=1)
         attn_out = varlen_vit_attention_rope(
@@ -196,20 +193,30 @@ class StrataViTBlock(nn.Module):
         use_half_linear: bool = True,
     ) -> torch.Tensor:
         dp = self.drop_path if self.training else 0.0
+        if use_half_linear and x.is_cuda:
+            hd = _tc_half_dtype(x.device)
+            x_h = x.to(hd) if x.dtype != hd else x
+            h = vit_layernorm(x_h, self.norm1_w, self.norm1_b, 1e-6)
+            a = self.attn(h, cu_seqlens, tile_map, coords, inv_freq, use_half_linear=True)
+            x_h = vit_layerscale_droppath_res(
+                a, x_h, self.ls1, self.attn.proj_bias, tok_to_crop, dp, seed_lo, self.layer_idx * 2 + 1
+            )
+            h2 = vit_layernorm(x_h, self.norm2_w, self.norm2_b, 1e-6)
+            with torch.amp.autocast("cuda", dtype=hd):
+                m1 = self.fc1(h2)
+                m1 = vit_gelu_bias(m1, self.fc1_bias)
+                m2 = self.fc2(m1)
+            return vit_layerscale_droppath_res(
+                m2, x_h, self.ls2, self.fc2_bias, tok_to_crop, dp, seed_lo, self.layer_idx * 2 + 2
+            )
         h = vit_layernorm(x, self.norm1_w, self.norm1_b, 1e-6)
-        a = self.attn(h, cu_seqlens, tile_map, coords, inv_freq, use_half_linear=use_half_linear)
+        a = self.attn(h, cu_seqlens, tile_map, coords, inv_freq, use_half_linear=False)
         x = vit_layerscale_droppath_res(
             a, x, self.ls1, self.attn.proj_bias, tok_to_crop, dp, seed_lo, self.layer_idx * 2 + 1
         )
         h2 = vit_layernorm(x, self.norm2_w, self.norm2_b, 1e-6)
-        if use_half_linear and h2.is_cuda:
-            hd = _tc_half_dtype(h2.device)
-            m1 = F.linear(h2.to(hd), self.fc1.weight.to(hd)).float()
-            m1 = vit_gelu_bias(m1, self.fc1_bias)
-            m2 = F.linear(m1.to(hd), self.fc2.weight.to(hd)).float()
-        else:
-            m1 = vit_gelu_bias(self.fc1(h2), self.fc1_bias)
-            m2 = self.fc2(m1)
+        m1 = vit_gelu_bias(self.fc1(h2), self.fc1_bias)
+        m2 = self.fc2(m1)
         return vit_layerscale_droppath_res(
             m2, x, self.ls2, self.fc2_bias, tok_to_crop, dp, seed_lo, self.layer_idx * 2 + 2
         )
@@ -344,18 +351,19 @@ class StrataDINOHead(nn.Module):
         self.b2 = nn.Parameter(torch.zeros((hidden_dim,), dtype=torch.float32))
         self.fc3 = nn.Linear(hidden_dim, bottleneck_dim, bias=True)
         self.prototypes = nn.Parameter(torch.empty((num_prototypes, bottleneck_dim), dtype=torch.float32))
-        nn.init.trunc_normal_(self.fc1.weight, std=0.02)
-        nn.init.trunc_normal_(self.fc2.weight, std=0.02)
-        nn.init.trunc_normal_(self.fc3.weight, std=0.02)
+        nn.init.trunc_normal_(self.fc1.weight, std=1.0 / math.sqrt(in_dim))
+        nn.init.trunc_normal_(self.fc2.weight, std=1.0 / math.sqrt(hidden_dim))
+        nn.init.trunc_normal_(self.fc3.weight, std=1.0 / math.sqrt(hidden_dim))
         nn.init.zeros_(self.fc3.bias)
-        nn.init.trunc_normal_(self.prototypes, std=0.02)
+        nn.init.trunc_normal_(self.prototypes, std=1.0 / math.sqrt(bottleneck_dim))
 
     def forward_feat(self, x: torch.Tensor, use_half_linear: bool = True) -> torch.Tensor:
         if use_half_linear and x.is_cuda:
             hd = _tc_half_dtype(x.device)
-            h = vit_gelu_bias(F.linear(x.to(hd), self.fc1.weight.to(hd)).float(), self.b1)
-            h = vit_gelu_bias(F.linear(h.to(hd), self.fc2.weight.to(hd)).float(), self.b2)
-            return F.linear(h.to(hd), self.fc3.weight.to(hd), self.fc3.bias.to(hd)).float()
+            with torch.amp.autocast("cuda", dtype=hd):
+                h = vit_gelu_bias(self.fc1(x), self.b1)
+                h = vit_gelu_bias(self.fc2(h), self.b2)
+                return self.fc3(h).float()
         h = vit_gelu_bias(self.fc1(x), self.b1)
         h = vit_gelu_bias(self.fc2(h), self.b2)
         return self.fc3(h)
@@ -717,19 +725,23 @@ def compress_gram_teacher(
     comp_bytes = 0
     if mode == "fp16":
         hd = _tc_half_dtype(next(gram_t.parameters()).device)
-        for p in gram_t.parameters():
-            p.data = p.data.to(hd).float()
+        # Keep frozen Gram Teacher weights genuinely in half (2x lower VRAM, 0 runtime casts!)
+        for name, p in gram_t.named_parameters():
+            if p.ndim >= 2:
+                p.data = p.data.to(hd)
             comp_bytes += p.numel() * 2
     elif mode == "bitcos_ternary":
+        hd = _tc_half_dtype(next(gram_t.parameters()).device)
         # Absmean ternary quantization (~1.5 bpw via BitcosSparse) on 2D Transformer linear weights
         for name, p in gram_t.named_parameters():
             if p.ndim == 2 and ("qkv" in name or "proj" in name or "fc1" in name or "fc2" in name):
                 gamma = p.abs().mean().clamp_min(1e-6)
                 q = (p / gamma).round().clamp(-1.0, 1.0)
-                p.data.copy_(q * gamma)
-                # Exact BitcosSparse footprint: ~1.515 bpw -> bytes = numel * 1.515 / 8
+                p.data = (q * gamma).to(hd)
                 comp_bytes += int(p.numel() * 1.515 / 8.0)
             else:
+                if p.ndim >= 2:
+                    p.data = p.data.to(hd)
                 comp_bytes += p.numel() * 2
     else:
         raise StrataRuntimeError(f"unsupported gram compression mode `{mode}`")
@@ -929,6 +941,7 @@ class StrataDINOv3Trainer:
         num_prototypes: int = 65536,
         chunk_size: int = 2048,
         drop_path_rate: float = 0.0,
+        init_layerscale: float = 1e-4,
         lr: float = 1e-4,
         weight_decay: float = 0.04,
         ema_momentum: float = 0.996,
@@ -951,6 +964,7 @@ class StrataDINOv3Trainer:
             patch_size=patch_size,
             num_registers=num_registers,
             drop_path_rate=drop_path_rate,
+            init_layerscale=init_layerscale,
             use_checkpoint=use_checkpoint,
         ).to(self.device)
         self.student_dino_head = StrataDINOHead(
@@ -1163,15 +1177,18 @@ class StrataDINOv3Trainer:
             "s_ibot_idx": sample_s_ibot_idx.contiguous().clone(),
             "t_ibot_idx": sample_t_ibot_idx.contiguous().clone(),
         }
-        # Save weights/states before warmup so capture leaves training state untouched!
-        saved_bb = copy.deepcopy(self.student_backbone.state_dict())
-        saved_dh = copy.deepcopy(self.student_dino_head.state_dict())
-        saved_ih = copy.deepcopy(self.student_ibot_head.state_dict())
-        saved_tbb = copy.deepcopy(self.teacher_backbone.state_dict())
-        saved_tdh = copy.deepcopy(self.teacher_dino_head.state_dict())
-        saved_tih = copy.deepcopy(self.teacher_ibot_head.state_dict())
-        saved_m = [t.clone() for t in self.optimizer._m_states]
-        saved_v = [t.clone() for t in self.optimizer._v_states]
+        # Save weights/states on CPU (ZERO GPU VRAM overhead during CUDA Graph capture!)
+        def _cpu_sd(mod: nn.Module) -> dict[str, torch.Tensor]:
+            return {k: v.detach().cpu().clone() for k, v in mod.state_dict().items()}
+
+        saved_bb = _cpu_sd(self.student_backbone)
+        saved_dh = _cpu_sd(self.student_dino_head)
+        saved_ih = _cpu_sd(self.student_ibot_head)
+        saved_tbb = _cpu_sd(self.teacher_backbone)
+        saved_tdh = _cpu_sd(self.teacher_dino_head)
+        saved_tih = _cpu_sd(self.teacher_ibot_head)
+        saved_m = [t.detach().cpu().clone() for t in self.optimizer._m_states]
+        saved_v = [t.detach().cpu().clone() for t in self.optimizer._v_states]
         saved_step = self.optimizer.step_count
 
         s_stream = torch.cuda.Stream(device=self.device)
@@ -1190,6 +1207,7 @@ class StrataDINOv3Trainer:
                     layout,
                 )
         torch.cuda.current_stream(self.device).wait_stream(s_stream)
+        torch.cuda.empty_cache()
 
         g = torch.cuda.CUDAGraph()
         with torch.cuda.graph(g, stream=s_stream):
@@ -1206,7 +1224,7 @@ class StrataDINOv3Trainer:
         torch.cuda.synchronize(self.device)
         self._graph = g
 
-        # Restore exact pre-capture weights & optimizer moments!
+        # Restore exact pre-capture weights & optimizer moments from CPU!
         self.student_backbone.load_state_dict(saved_bb)
         self.student_dino_head.load_state_dict(saved_dh)
         self.student_ibot_head.load_state_dict(saved_ih)
@@ -1214,11 +1232,12 @@ class StrataDINOv3Trainer:
         self.teacher_dino_head.load_state_dict(saved_tdh)
         self.teacher_ibot_head.load_state_dict(saved_tih)
         for cur, orig in zip(self.optimizer._m_states, saved_m):
-            cur.copy_(orig)
+            cur.copy_(orig, non_blocking=True)
         for cur, orig in zip(self.optimizer._v_states, saved_v):
-            cur.copy_(orig)
+            cur.copy_(orig, non_blocking=True)
         self.optimizer.zero_grad()
         self.optimizer.step_count = saved_step
+        torch.cuda.synchronize(self.device)
 
     def step_graph(
         self,

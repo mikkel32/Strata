@@ -1,0 +1,43 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "vram_gib": 8.0,
+  "config": {
+    "batch": 8,
+    "depth": 12,
+    "embed_dim": 768,
+    "num_heads": 12,
+    "num_prototypes": 65536,
+    "steps": 5,
+    "warmup": 2,
+    "no_graph": false
+  },
+  "strata": {
+    "params_m": 131.82,
+    "step_ms": 258.78,
+    "images_per_sec": 30.91,
+    "crops_per_sec": 309.1,
+    "peak_vram_mib": 5042.2,
+    "last_loss": 22.9855
+  },
+  "pytorch": {
+    "params_m": 131.82,
+    "step_ms": 413.39,
+    "images_per_sec": 19.35,
+    "crops_per_sec": 193.5,
+    "peak_vram_mib": 5985.3,
+    "last_loss": 23.8414
+  },
+  "speedup_vs_pytorch": 1.6,
+  "vram_saved_mib": 943.1,
+  "vram_reduction_x": 1.19,
+  "highres_512px_gram": {
+    "batch": 16,
+    "patches_per_img": 1024,
+    "strata_ms": 14.307,
+    "pytorch_ms": 19.336,
+    "speedup": 1.35,
+    "strata_vram_mib": 96.1,
+    "pytorch_vram_mib": 432.1,
+    "vram_reduction_x": 4.5
+  }
+}

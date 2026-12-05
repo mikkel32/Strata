@@ -327,12 +327,22 @@ def varlen_vit_attention_rope(
 
 
 # ---------------------------------------------------------------------------
-# 3. Fused ViT Epilogues (LayerNorm, Bias+LayerScale+Philox DropPath+Residual, Bias+GELU)
+# 3. Fused ViT Epilogues (Native f32/half LayerNorm, Bias+LayerScale+Philox DropPath+Res, Bias+GELU)
 # ---------------------------------------------------------------------------
+def _prepare_epilogue_tensor(x: torch.Tensor) -> tuple[torch.Tensor, int]:
+    """Return `(x_native, is_half)` matching the GPU target's native half (`f16` sm_75, `bf16` sm_80+)."""
+    hd = _tc_half_dtype(x.device)
+    if x.dtype == hd:
+        return x.contiguous(), 1
+    if x.dtype == torch.float32:
+        return x.contiguous(), 0
+    return x.contiguous().to(hd), 1
+
+
 class _VitLayerNormFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor, eps: float):  # type: ignore[override]
-        xc = x.contiguous().float()
+        xc, is_half = _prepare_epilogue_tensor(x)
         gc = gamma.contiguous().float()
         bc = beta.contiguous().float()
         n, d = int(xc.shape[0]), int(xc.shape[1])
@@ -343,18 +353,21 @@ class _VitLayerNormFn(torch.autograd.Function):
         lib.check(
             lib.cdll.strata_py_vit_layernorm_fwd(
                 xc.data_ptr(), gc.data_ptr(), bc.data_ptr(), y.data_ptr(),
-                mean.data_ptr(), rstd.data_ptr(), n, d, float(eps), _cur_stream(xc),
+                mean.data_ptr(), rstd.data_ptr(), n, d, float(eps), is_half, _cur_stream(xc),
             ),
             "strata_py_vit_layernorm_fwd",
         )
         ctx.save_for_backward(xc, gc, mean, rstd)
+        ctx.is_half = is_half
         ctx.in_dtype = x.dtype
-        return y.to(x.dtype)
+        return y if y.dtype == x.dtype else y.to(x.dtype)
 
     @staticmethod
     def backward(ctx, grad_y: torch.Tensor):  # type: ignore[override]
         xc, gc, mean, rstd = ctx.saved_tensors
-        dyc = grad_y.contiguous().float()
+        dyc = grad_y.contiguous()
+        if dyc.dtype != xc.dtype:
+            dyc = dyc.to(xc.dtype)
         n, d = int(xc.shape[0]), int(xc.shape[1])
         dx = torch.empty_like(xc)
         dg = torch.empty_like(gc)
@@ -363,11 +376,11 @@ class _VitLayerNormFn(torch.autograd.Function):
         lib.check(
             lib.cdll.strata_py_vit_layernorm_bwd(
                 dyc.data_ptr(), xc.data_ptr(), gc.data_ptr(), mean.data_ptr(), rstd.data_ptr(),
-                dx.data_ptr(), dg.data_ptr(), db.data_ptr(), n, d, _cur_stream(xc),
+                dx.data_ptr(), dg.data_ptr(), db.data_ptr(), n, d, ctx.is_half, _cur_stream(xc),
             ),
             "strata_py_vit_layernorm_bwd",
         )
-        return dx.to(ctx.in_dtype), dg, db, None
+        return (dx if dx.dtype == ctx.in_dtype else dx.to(ctx.in_dtype)), dg, db, None
 
 
 def vit_layernorm(
@@ -389,8 +402,10 @@ class _VitLayerScaleDropPathResFn(torch.autograd.Function):
         seed_lo: int,
         seed_hi: int,
     ) -> torch.Tensor:
-        xc = x.contiguous().float()
-        rc = residual.contiguous().float()
+        xc, is_half = _prepare_epilogue_tensor(x)
+        rc = residual.contiguous()
+        if rc.dtype != xc.dtype:
+            rc = rc.to(xc.dtype)
         bc = bias.contiguous().float() if bias is not None else None
         gc = gamma.contiguous().float()
         t2s = tok_to_sample.contiguous().to(torch.int32) if tok_to_sample is not None else None
@@ -410,6 +425,7 @@ class _VitLayerScaleDropPathResFn(torch.autograd.Function):
                 float(drop_prob),
                 int(seed_lo) & 0xFFFFFFFF,
                 int(seed_hi) & 0xFFFFFFFF,
+                is_half,
                 _cur_stream(xc),
             ),
             "strata_py_vit_layerscale_droppath_res_fwd",
@@ -420,8 +436,9 @@ class _VitLayerScaleDropPathResFn(torch.autograd.Function):
         ctx.drop_prob = float(drop_prob)
         ctx.seed_lo = int(seed_lo) & 0xFFFFFFFF
         ctx.seed_hi = int(seed_hi) & 0xFFFFFFFF
+        ctx.is_half = is_half
         ctx.in_dtype = x.dtype
-        return out.to(x.dtype)
+        return out if out.dtype == x.dtype else out.to(x.dtype)
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
@@ -432,7 +449,9 @@ class _VitLayerScaleDropPathResFn(torch.autograd.Function):
         if ctx.has_bias:
             idx += 1
         t2s = saved[idx] if ctx.has_t2s else None
-        doc = grad_out.contiguous().float()
+        doc = grad_out.contiguous()
+        if doc.dtype != xc.dtype:
+            doc = doc.to(xc.dtype)
         n, d = int(xc.shape[0]), int(xc.shape[1])
         dx = torch.empty_like(xc)
         dg = torch.empty_like(gc)
@@ -453,11 +472,12 @@ class _VitLayerScaleDropPathResFn(torch.autograd.Function):
                 ctx.drop_prob,
                 ctx.seed_lo,
                 ctx.seed_hi,
+                ctx.is_half,
                 _cur_stream(xc),
             ),
             "strata_py_vit_layerscale_droppath_res_bwd",
         )
-        return dx.to(ctx.in_dtype), grad_out, db, dg, None, None, None, None
+        return (dx if dx.dtype == ctx.in_dtype else dx.to(ctx.in_dtype)), grad_out, db, dg, None, None, None, None
 
 
 def vit_layerscale_droppath_res(
@@ -478,28 +498,32 @@ def vit_layerscale_droppath_res(
 class _VitGeluBiasFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: torch.Tensor, bias: torch.Tensor | None):  # type: ignore[override]
-        xc = x.contiguous().float()
+        xc, is_half = _prepare_epilogue_tensor(x)
         bc = bias.contiguous().float() if bias is not None else None
         n, d = int(xc.shape[0]), int(xc.shape[1])
         out = torch.empty_like(xc)
         lib = get_lib()
         lib.check(
             lib.cdll.strata_py_vit_gelu_bias_fwd(
-                xc.data_ptr(), bc.data_ptr() if bc is not None else 0, out.data_ptr(), n, d, _cur_stream(xc)
+                xc.data_ptr(), bc.data_ptr() if bc is not None else 0, out.data_ptr(),
+                n, d, is_half, _cur_stream(xc),
             ),
             "strata_py_vit_gelu_bias_fwd",
         )
         ctx.save_for_backward(xc, *([bc] if bc is not None else []))
         ctx.has_bias = bc is not None
+        ctx.is_half = is_half
         ctx.in_dtype = x.dtype
-        return out.to(x.dtype)
+        return out if out.dtype == x.dtype else out.to(x.dtype)
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
         saved = ctx.saved_tensors
         xc = saved[0]
         bc = saved[1] if ctx.has_bias else None
-        dyc = grad_out.contiguous().float()
+        dyc = grad_out.contiguous()
+        if dyc.dtype != xc.dtype:
+            dyc = dyc.to(xc.dtype)
         n, d = int(xc.shape[0]), int(xc.shape[1])
         dx = torch.empty_like(xc)
         db = torch.empty_like(bc) if bc is not None else None
@@ -507,11 +531,12 @@ class _VitGeluBiasFn(torch.autograd.Function):
         lib.check(
             lib.cdll.strata_py_vit_gelu_bias_bwd(
                 dyc.data_ptr(), xc.data_ptr(), bc.data_ptr() if bc is not None else 0,
-                dx.data_ptr(), db.data_ptr() if db is not None else 0, n, d, _cur_stream(xc),
+                dx.data_ptr(), db.data_ptr() if db is not None else 0,
+                n, d, ctx.is_half, _cur_stream(xc),
             ),
             "strata_py_vit_gelu_bias_bwd",
         )
-        return dx.to(ctx.in_dtype), db
+        return (dx if dx.dtype == ctx.in_dtype else dx.to(ctx.in_dtype)), db
 
 
 def vit_gelu_bias(x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:

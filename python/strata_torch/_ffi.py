@@ -434,33 +434,35 @@ class StrataLib:
 
         c.strata_py_vit_layernorm_fwd.argtypes = [
             _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
-            _C_U32, _C_U32, _C_F32, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
         ]
         c.strata_py_vit_layernorm_fwd.restype = _C_I32
 
         c.strata_py_vit_layernorm_bwd.argtypes = [
             _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
-            _C_U32, _C_U32, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
         ]
         c.strata_py_vit_layernorm_bwd.restype = _C_I32
 
         c.strata_py_vit_layerscale_droppath_res_fwd.argtypes = [
             _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
-            _C_U32, _C_U32, _C_F32, _C_U32, _C_U32, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U32, _C_U32, _C_U32, _C_U64,
         ]
         c.strata_py_vit_layerscale_droppath_res_fwd.restype = _C_I32
 
         c.strata_py_vit_layerscale_droppath_res_bwd.argtypes = [
             _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
-            _C_U32, _C_U32, _C_F32, _C_U32, _C_U32, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U32, _C_U32, _C_U32, _C_U64,
         ]
         c.strata_py_vit_layerscale_droppath_res_bwd.restype = _C_I32
 
-        c.strata_py_vit_gelu_bias_fwd.argtypes = [_C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64]
+        c.strata_py_vit_gelu_bias_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
         c.strata_py_vit_gelu_bias_fwd.restype = _C_I32
 
         c.strata_py_vit_gelu_bias_bwd.argtypes = [
-            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
         ]
         c.strata_py_vit_gelu_bias_bwd.restype = _C_I32
 

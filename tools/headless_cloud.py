@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Milestone 31 — Turnkey Headless Linux A100 / H100 / B200 Cloud Execution Engine.
+"""Milestone 31 / 36 — Strata 7.0 Turnkey Headless Linux A100 / H100 / B200 Cloud Execution Engine.
 
 Single-command runner for headless datacenter GPUs (`sm_80` A100, `sm_90`/`sm_90a` H100,
 `sm_100a` B200) — and local RTX workstations — that:
 1. Auto-detects GPU architecture, VRAM, Rust toolchain, CUDA/ptxas, PyTorch, and optional Triton.
 2. Builds release `strata`, `strata-lsp`, and `libstrata_py.so` (`strata_py.dll` on Windows).
-3. Packages and installs the platform `strata_torch-0.6.0-*.whl` wheel.
-4. Runs live native-silicon CUBIN & numerical parity tests (`m27`, `m28`, `m29`, `m21`).
-5. Runs the full PyTorch 2.6 + cuBLAS + optional Triton/torch.compile Arena:
+3. Packages and verifies the platform `strata_torch-0.7.0-*.whl` wheel.
+4. Runs live native-silicon CUBIN & numerical parity tests (`m21`, `m27`, `m28`, `m29`, `m32`–`m35`).
+5. Runs the full Strata 7.0 LLM + Vision SSL PyTorch 2.6 Arena:
+   - M32 Live Silicon Introspection + Evolutionary TC Superoptimizer + VRAM Budget Planner
    - FlashAttention-2 TC (`D=64` & `D=128`, GQA, Causal, 5x MMA Bwd)
-   - Sub-1.58-Bit `BitcosSparse` MoE + Fused SRAM Gated Recurrence + `gradcheck`
+   - Sub-1.58-Bit `BitcosSparse` MoE + Chunked TC Gated Recurrence + `gradcheck`
    - Split-K / L2-Swizzled `128x128` TC GEMM + Fused SwiGLU + Full Hybrid Block Arena
-   - Scaled Hybrid Sparse Ternary MoE + Gated Recurrence + FlashAttn-2 + 32k CE LM Training Race
-     (auto-scaled from 104M params on 8 GiB consumer GPUs up to ~400M params on 40-80+ GiB A100/H100!)
+   - Scaled Hybrid Sparse Ternary MoE LM Training Race (`104M` -> `406M` params)
+   - M33–M35 Vision Pipeline + 65k Proto/Sinkhorn + 512px Gram + KoLeo + Fused AdamW+EMA Graph
+   - M36 Full-Scale DINOv3 Vision Arena (`ViT-B/16 B=8` on 8 GiB, `ViT-B/16 B=32` on 40 GiB A100,
+     `ViT-L/16 B=32` on 80 GiB H100/A100/B200) + 400-Step Label-Free SSL Learning Proof!
 6. Emits `bench/results/cloud_results.json` and `bench/CLOUD_ARENA_REPORT.md`.
 
 Usage:
@@ -67,6 +70,18 @@ class TrainPreset:
     d_expert: int
     batch: int
     seq: int
+    steps: int
+    est_params_m: float
+
+
+@dataclass
+class VisionPreset:
+    name: str
+    depth: int
+    embed_dim: int
+    num_heads: int
+    num_prototypes: int
+    batch: int
     steps: int
     est_params_m: float
 
@@ -155,7 +170,6 @@ def probe_environment(python_exe: str) -> GpuProbe:
 def select_train_preset(vram_gib: float, sm_arch: str, override_steps: int | None = None) -> TrainPreset:
     """Choose honest hardware-appropriate Hybrid LM scale (~104M on 8 GiB -> ~406M on A100/H100/B200)."""
     if vram_gib >= 70.0 or sm_arch in ("sm_90", "sm_90a", "sm_100", "sm_100a"):
-        # ~406M-param Hybrid MoE + Recurrence + FlashAttn-2 + 32k CE for H100-80GB / A100-80GB / B200
         return TrainPreset(
             name="cloud-406m-h100-a100-80gb",
             vocab=32768,
@@ -171,7 +185,6 @@ def select_train_preset(vram_gib: float, sm_arch: str, override_steps: int | Non
             est_params_m=406.0,
         )
     if vram_gib >= 36.0:
-        # ~290M-param Hybrid LM for A100-40GB / L40S-48GB
         return TrainPreset(
             name="cloud-290m-a100-40gb",
             vocab=32768,
@@ -186,7 +199,6 @@ def select_train_preset(vram_gib: float, sm_arch: str, override_steps: int | Non
             steps=override_steps or 100,
             est_params_m=290.0,
         )
-    # 104M-param Hybrid LM for 8-24 GiB workstation GPUs (RTX 2070 SUPER / 3090 / 4090)
     return TrainPreset(
         name="workstation-104m",
         vocab=32768,
@@ -203,9 +215,50 @@ def select_train_preset(vram_gib: float, sm_arch: str, override_steps: int | Non
     )
 
 
+def select_vision_preset(vram_gib: float, sm_arch: str) -> VisionPreset:
+    """Choose honest DINOv3 vision scale (ViT-B/16 B=8 -> ViT-B/16 B=32 -> ViT-L/16 B=32 on 80GB+)."""
+    if vram_gib >= 70.0 or sm_arch in ("sm_90", "sm_90a", "sm_100", "sm_100a"):
+        return VisionPreset(
+            name="dinov3-vit-l16-b32-80gb",
+            depth=24,
+            embed_dim=1024,
+            num_heads=16,
+            num_prototypes=65536,
+            batch=32,
+            steps=10,
+            est_params_m=351.0,
+        )
+    if vram_gib >= 36.0:
+        return VisionPreset(
+            name="dinov3-vit-b16-b32-40gb",
+            depth=12,
+            embed_dim=768,
+            num_heads=12,
+            num_prototypes=65536,
+            batch=32,
+            steps=10,
+            est_params_m=131.8,
+        )
+    return VisionPreset(
+        name="dinov3-vit-b16-b8-workstation",
+        depth=12,
+        embed_dim=768,
+        num_heads=12,
+        num_prototypes=65536,
+        batch=8,
+        steps=8,
+        est_params_m=131.8,
+    )
+
+
 def build_execution_plan(
-    probe: GpuProbe, python_exe: str, preset: TrainPreset, skip_build: bool = False
+    probe: GpuProbe,
+    python_exe: str,
+    preset: TrainPreset,
+    vision_preset: VisionPreset | None = None,
+    skip_build: bool = False,
 ) -> list[dict[str, Any]]:
+    v_preset = vision_preset or select_vision_preset(probe.vram_gib, probe.sm_arch)
     plan: list[dict[str, Any]] = []
     if not skip_build:
         plan.append(
@@ -228,7 +281,7 @@ def build_execution_plan(
         plan.append(
             {
                 "id": "package_wheel",
-                "desc": "Package platform strata_torch-0.6.0 wheel & release artifacts",
+                "desc": "Package platform strata_torch-0.7.0 wheel & release artifacts",
                 "cmd": [python_exe, "tools/package_release.py", "--no-build"],
             }
         )
@@ -239,6 +292,10 @@ def build_execution_plan(
         ("m28_bitcos_and_recurrence", "M28 Sub-1.58-bit BitcosSparse MoE & Gated Recurrence parity"),
         ("m29_splitk_and_block_arena", "M29 Split-K / 128x128 / Fused SwiGLU / TC MoE dW parity"),
         ("m21_hopper_blackwell", "M21 Hopper sm_90a & Blackwell sm_100a ptxas CUBIN check"),
+        ("m32_hw_probe_and_superopt", "M32 Live Silicon Introspection, Evolutionary Superopt & VRAM Planner"),
+        ("m33_vision_pipeline", "M33 Zero-HBM Multi-Crop Patchify, Varlen 2D-RoPE Attn & ViT Epilogues"),
+        ("m34_dinov3_losses", "M34 Zero-Mat 65k Proto/Sinkhorn, 64x64 TC Gram Anchoring & KoLeo"),
+        ("m35_adamw_ema_and_graph", "M35 Single-Pass Multi-Tensor AdamW+GradClip+EMA CUBIN & Parity"),
     ]:
         plan.append(
             {
@@ -258,28 +315,18 @@ def build_execution_plan(
             }
         )
 
-    # Live PyTorch 2.6 + cuBLAS + optional Triton/torch.compile Arena suites
-    plan.append(
-        {
-            "id": "race_flash_attn_tc",
-            "desc": "Live Strata TC FlashAttn-2 vs PyTorch SDPA race",
-            "cmd": [python_exe, "bench/suites/race_flash_attn_tc.py"],
-        }
-    )
-    plan.append(
-        {
-            "id": "race_m28_bitcos_recurrence",
-            "desc": "Live BitcosSparse MoE & Gated Recurrence race + gradcheck",
-            "cmd": [python_exe, "bench/suites/race_m28_bitcos_and_recurrence.py"],
-        }
-    )
-    plan.append(
-        {
-            "id": "race_m29_full_block_arena",
-            "desc": "Live Dense 128x128 / Split-K / SwiGLU & Full Hybrid Block Arena",
-            "cmd": [python_exe, "bench/suites/full_block_arena.py"],
-        }
-    )
+    # Live PyTorch 2.6 + cuBLAS + optional Triton/torch.compile Arena suites (LLM + Vision SSL)
+    for step_id, desc, script in [
+        ("race_flash_attn_tc", "Live Strata TC FlashAttn-2 vs PyTorch SDPA race", "bench/suites/race_flash_attn_tc.py"),
+        ("race_m28_bitcos_recurrence", "Live BitcosSparse MoE & Chunked TC Recurrence race + gradcheck", "bench/suites/race_m28_bitcos_and_recurrence.py"),
+        ("race_m29_full_block_arena", "Live Dense 128x128 / Split-K / SwiGLU & Full Hybrid Block Arena", "bench/suites/full_block_arena.py"),
+        ("race_m32_superopt", "Live M32 Hardware Introspection + Evolutionary TC Superoptimizer", "bench/suites/race_m32_superopt.py"),
+        ("race_m33_vision_pipeline", "Live M33 Multi-Crop Patchify + Varlen 2D-RoPE Attn + Epilogues", "bench/suites/race_m33_vision_pipeline.py"),
+        ("race_m34_dinov3_losses", "Live M34 65k Proto/Sinkhorn + 512px TC Gram + KoLeo race", "bench/suites/race_m34_dinov3_losses.py"),
+        ("race_m35_dinov3_graph", "Live M35 Multi-Tensor AdamW+EMA + 50-Step CUDA Graph DINOv3", "bench/suites/race_m35_dinov3_graph.py"),
+    ]:
+        plan.append({"id": step_id, "desc": desc, "cmd": [python_exe, script]})
+
     plan.append(
         {
             "id": "race_m30_hybrid_lm_train",
@@ -310,17 +357,53 @@ def build_execution_plan(
             ],
         }
     )
+    plan.append(
+        {
+            "id": "race_m36_dinov3_arena",
+            "desc": f"Live Full DINOv3 Vision Boss Fight + 512px Gram ({v_preset.name})",
+            "cmd": [
+                python_exe,
+                "bench/train_dinov3_vs_pytorch.py",
+                "--batch",
+                str(v_preset.batch),
+                "--depth",
+                str(v_preset.depth),
+                "--embed-dim",
+                str(v_preset.embed_dim),
+                "--num-heads",
+                str(v_preset.num_heads),
+                "--num-prototypes",
+                str(v_preset.num_prototypes),
+                "--steps",
+                str(v_preset.steps),
+            ],
+        }
+    )
+    plan.append(
+        {
+            "id": "proof_m36_dinov3_ssl",
+            "desc": "Live 400-Step Label-Free DINOv3 SSL Representation Learning Proof",
+            "cmd": [python_exe, "examples/train_dinov3_vision.py"],
+        }
+    )
     return plan
 
 
-def render_cloud_report(probe: GpuProbe, preset: TrainPreset, step_logs: list[dict[str, Any]]) -> str:
+def render_cloud_report(
+    probe: GpuProbe,
+    preset: TrainPreset,
+    step_logs: list[dict[str, Any]],
+    vision_preset: VisionPreset | None = None,
+) -> str:
     """Render structured `bench/CLOUD_ARENA_REPORT.md` from collected JSON artifacts."""
+    v_preset = vision_preset or select_vision_preset(probe.vram_gib, probe.sm_arch)
     lines = [
-        f"# Strata 6.0 — Cloud Silicon Arena Report ({probe.gpu_name})",
+        f"# Strata 7.0 — Cloud Silicon Arena Report ({probe.gpu_name})",
         "",
         f"- **GPU:** `{probe.gpu_name}` (`{probe.sm_arch}`, `{probe.vram_gib:.2f} GiB`, `{probe.gpu_count}x`)",
         f"- **Host OS:** `{probe.platform_os}` | **PyTorch:** `{probe.torch_version}` | **Triton:** `{probe.has_triton}`",
-        f"- **Training Scale Preset:** `{preset.name}` (`~{preset.est_params_m:.1f}M` params, `B={preset.batch}, T={preset.seq}, steps={preset.steps}`)",
+        f"- **Hybrid LM Preset:** `{preset.name}` (`~{preset.est_params_m:.1f}M` params, `B={preset.batch}, T={preset.seq}, steps={preset.steps}`)",
+        f"- **DINOv3 Vision Preset:** `{v_preset.name}` (`~{v_preset.est_params_m:.1f}M` params, `ViT-{v_preset.depth}L D={v_preset.embed_dim}, B={v_preset.batch} x 10 crops`)",
         "",
         "## Execution Summary",
         "",
@@ -332,7 +415,6 @@ def render_cloud_report(probe: GpuProbe, preset: TrainPreset, step_logs: list[di
             f"| `{entry['id']}` | **{entry['status']}** | {entry['elapsed_s']:.2f} | {entry['desc']} |"
         )
 
-    # Embed any available JSON benchmark snapshots cleanly
     m29_json = RESULTS_DIR / "m29_full_block_arena.json"
     if m29_json.is_file():
         d = json.loads(m29_json.read_text(encoding="utf-8"))
@@ -342,7 +424,7 @@ def render_cloud_report(probe: GpuProbe, preset: TrainPreset, step_logs: list[di
             "## Full End-to-End Hybrid Block Arena (Live Measured)",
             "",
             f"- **Block 1 (GQA FlashAttn-2 + BitcosSparse MoE):** `{pb.get('block1_gqa_flash_moe', {}).get('speedup', 'N/A')}x` vs PyTorch",
-            f"- **Block 2 (Gated Recurrence + BitcosSparse MoE):** `{pb.get('block2_gated_rec_moe', {}).get('speedup', 'N/A')}x` vs PyTorch",
+            f"- **Block 2 (Chunked TC Gated Recurrence + BitcosSparse MoE):** `{pb.get('block2_gated_rec_moe', {}).get('speedup', 'N/A')}x` vs PyTorch",
             f"- **Combined 2-Layer Hybrid Pair:** **`{pb.get('hybrid_pair_speedup', 'N/A')}x`** faster Fwd+Bwd",
         ]
 
@@ -360,6 +442,23 @@ def render_cloud_report(probe: GpuProbe, preset: TrainPreset, step_logs: list[di
             f"- **PyTorch:** `{pt.get('tok_per_s', 'N/A')} tok/s` | Peak VRAM `{pt.get('peak_vram_mib', 'N/A')} MiB` | Loss `{pt.get('loss_step1', 'N/A')} -> {pt.get('loss_final', 'N/A')}`",
             f"- **Measured Speedup:** **`{d.get('speedup_vs_pytorch', 'N/A')}x`** | VRAM Saved: `{d.get('vram_saved_mib', 'N/A')} MiB`",
         ]
+
+    m36_json = RESULTS_DIR / "m36_dinov3_arena.json"
+    if m36_json.is_file():
+        d = json.loads(m36_json.read_text(encoding="utf-8"))
+        st = d.get("strata", {})
+        pt = d.get("pytorch", {})
+        g512 = d.get("highres_512px_gram", {})
+        lines += [
+            "",
+            "## Full-Scale DINOv3 Vision SSL Boss Fight (Live Measured)",
+            "",
+            f"- **Model Params:** `{st.get('params_m', 'N/A')}M`",
+            f"- **Strata 7.0:** `{st.get('step_ms', 'N/A')} ms/step` (`{st.get('images_per_sec', 'N/A')} img/s`, `{st.get('crops_per_sec', 'N/A')} crops/s`) | Peak VRAM `{st.get('peak_vram_mib', 'N/A')} MiB`",
+            f"- **PyTorch 2.6:** `{pt.get('step_ms', 'N/A')} ms/step` (`{pt.get('images_per_sec', 'N/A')} img/s`, `{pt.get('crops_per_sec', 'N/A')} crops/s`) | Peak VRAM `{pt.get('peak_vram_mib', 'N/A')} MiB`",
+            f"- **Measured Speedup:** **`{d.get('speedup_vs_pytorch', 'N/A')}x`** | VRAM Saved: **`{d.get('vram_saved_mib', 'N/A')} MiB`** (`{d.get('vram_reduction_x', 'N/A')}x` lower)",
+            f"- **512px Gram Anchoring (N=1024 patches):** Strata `{g512.get('strata_ms', 'N/A')} ms` (`{g512.get('strata_vram_mib', 'N/A')} MiB`) vs PyTorch `{g512.get('pytorch_ms', 'N/A')} ms` (`{g512.get('pytorch_vram_mib', 'N/A')} MiB`) -> **`{g512.get('speedup', 'N/A')}x` faster, `{g512.get('vram_reduction_x', 'N/A')}x` less VRAM**",
+        ]
     lines.append("")
     return "\n".join(lines)
 
@@ -371,18 +470,28 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
         "bench/suites/race_flash_attn_tc.py",
         "bench/suites/race_m28_bitcos_and_recurrence.py",
         "bench/suites/full_block_arena.py",
+        "bench/suites/race_m32_superopt.py",
+        "bench/suites/race_m33_vision_pipeline.py",
+        "bench/suites/race_m34_dinov3_losses.py",
+        "bench/suites/race_m35_dinov3_graph.py",
         "bench/train_pytorch_vs_strata.py",
+        "bench/train_dinov3_vs_pytorch.py",
+        "examples/train_dinov3_vision.py",
         "crates/strata-cli/tests/m21_hopper_blackwell.rs",
         "crates/strata-cli/tests/m27_flash_attn_tc.rs",
         "crates/strata-cli/tests/m28_bitcos_and_recurrence.rs",
         "crates/strata-cli/tests/m29_splitk_and_block_arena.rs",
+        "crates/strata-cli/tests/m32_hw_probe_and_superopt.rs",
+        "crates/strata-cli/tests/m33_vision_pipeline.rs",
+        "crates/strata-cli/tests/m34_dinov3_losses.rs",
+        "crates/strata-cli/tests/m35_adamw_ema_and_graph.rs",
     ]
     missing = [rel for rel in required_files if not (ROOT / rel).is_file()]
     if missing:
         print(f"FAIL: headless_cloud --local-check missing required files: {missing}", flush=True)
         return 1
 
-    # Verify all 3 VRAM scaling tiers cleanly
+    # Verify all 3 VRAM scaling tiers cleanly for both Hybrid LM and DINOv3 Vision!
     p8 = select_train_preset(8.0, "sm_75")
     p40 = select_train_preset(40.0, "sm_80")
     p80 = select_train_preset(80.0, "sm_90")
@@ -390,26 +499,33 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
     assert p40.name == "cloud-290m-a100-40gb"
     assert p80.name == "cloud-406m-h100-a100-80gb"
 
-    plan = build_execution_plan(probe, python_exe, p80)
-    assert len(plan) >= 10, f"expected >= 10 cloud steps, got {len(plan)}"
+    v8 = select_vision_preset(8.0, "sm_75")
+    v40 = select_vision_preset(40.0, "sm_80")
+    v80 = select_vision_preset(80.0, "sm_90")
+    assert v8.name == "dinov3-vit-b16-b8-workstation"
+    assert v40.name == "dinov3-vit-b16-b32-40gb"
+    assert v80.name == "dinov3-vit-l16-b32-80gb"
 
-    # Exercise report renderer cleanly in-memory
+    plan = build_execution_plan(probe, python_exe, p80, v80)
+    assert len(plan) >= 18, f"expected >= 18 cloud steps, got {len(plan)}"
+
     sample_md = render_cloud_report(
         probe,
         p80,
         [{"id": s["id"], "desc": s["desc"], "status": "DRY_RUN", "elapsed_s": 0.0} for s in plan],
+        vision_preset=v80,
     )
-    assert "# Strata 6.0 — Cloud Silicon Arena Report" in sample_md
+    assert "# Strata 7.0 — Cloud Silicon Arena Report" in sample_md
     print(
         f"OK: headless_cloud --local-check verified ({len(required_files)} assets, "
-        f"3 GPU presets [{p8.name}, {p40.name}, {p80.name}], {len(plan)} steps, probe={probe.gpu_name}/{probe.sm_arch})",
+        f"3 LM + 3 DINOv3 presets [{v8.name}, {v40.name}, {v80.name}], {len(plan)} steps, probe={probe.gpu_name}/{probe.sm_arch})",
         flush=True,
     )
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Strata 6.0 Turnkey Headless Linux A100/H100/B200 Cloud Engine")
+    ap = argparse.ArgumentParser(description="Strata 7.0 Turnkey Headless Linux A100/H100/B200 Cloud Engine")
     ap.add_argument("--dry-run", action="store_true", help="Print detected GPU + full execution plan and exit")
     ap.add_argument("--local-check", action="store_true", help="Validate scripts, presets, and renderer locally")
     ap.add_argument("--skip-build", action="store_true", help="Reuse already-built release binaries")
@@ -422,7 +538,8 @@ def main(argv: list[str] | None = None) -> int:
 
     probe = probe_environment(python_exe)
     preset = select_train_preset(probe.vram_gib, probe.sm_arch, override_steps=args.steps)
-    plan = build_execution_plan(probe, python_exe, preset, skip_build=args.skip_build)
+    vision_preset = select_vision_preset(probe.vram_gib, probe.sm_arch)
+    plan = build_execution_plan(probe, python_exe, preset, vision_preset, skip_build=args.skip_build)
 
     if args.local_check:
         rc = run_local_check(probe, python_exe)
@@ -436,14 +553,15 @@ def main(argv: list[str] | None = None) -> int:
             "mode": "dry-run",
             "probe": asdict(probe),
             "preset": asdict(preset),
+            "vision_preset": asdict(vision_preset),
             "steps": plan,
         }
         print(json.dumps(payload, indent=2), flush=True)
         return 0
 
     print(
-        f"=== Strata 6.0 Headless Cloud Run: {probe.gpu_name} ({probe.sm_arch}, {probe.vram_gib:.1f} GiB) | "
-        f"preset={preset.name} ===",
+        f"=== Strata 7.0 Headless Cloud Run: {probe.gpu_name} ({probe.sm_arch}, {probe.vram_gib:.1f} GiB) | "
+        f"lm={preset.name} | vision={vision_preset.name} ===",
         flush=True,
     )
     step_logs: list[dict[str, Any]] = []
@@ -464,10 +582,21 @@ def main(argv: list[str] | None = None) -> int:
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     CLOUD_JSON.write_text(
-        json.dumps({"probe": asdict(probe), "preset": asdict(preset), "steps": step_logs}, indent=2),
+        json.dumps(
+            {
+                "probe": asdict(probe),
+                "preset": asdict(preset),
+                "vision_preset": asdict(vision_preset),
+                "steps": step_logs,
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
-    REPORT_PATH.write_text(render_cloud_report(probe, preset, step_logs), encoding="utf-8")
+    REPORT_PATH.write_text(
+        render_cloud_report(probe, preset, step_logs, vision_preset=vision_preset),
+        encoding="utf-8",
+    )
     print(f"\nWrote {CLOUD_JSON} and {REPORT_PATH}", flush=True)
     return 0 if all(s["status"] == "OK" for s in step_logs) else 1
 

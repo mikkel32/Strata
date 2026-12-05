@@ -300,7 +300,7 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
-    /// M33 Fused Warp-Shuffle LayerNorm Forward.
+    /// M33/M36 Fused Warp-Shuffle LayerNorm Forward (native `f32` or target `half` I/O).
     #[allow(clippy::too_many_arguments)]
     pub fn vit_layernorm_fwd_async(
         &self,
@@ -313,15 +313,19 @@ impl<'a> GpuKernelLib<'a> {
         n: u32,
         d: u32,
         eps: f32,
+        is_half: bool,
     ) -> Result<(), RuntimeError> {
+        if n == 0 || d == 0 {
+            return Ok(());
+        }
         let mut p0 = x.as_device_ptr();
         let mut p1 = gamma.as_device_ptr();
         let mut p2 = beta.as_device_ptr();
         let mut p3 = y.as_device_ptr();
         let mut p4 = mean.as_device_ptr();
         let mut p5 = rstd.as_device_ptr();
-        let (mut pn, mut pd, mut pe) = (n, d, eps);
-        let mut params: [*mut c_void; 9] = [
+        let (mut pn, mut pd, mut pe, mut pih) = (n, d, eps, u32::from(is_half));
+        let mut params: [*mut c_void; 10] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
@@ -331,6 +335,7 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pn as *mut u32).cast(),
             (&mut pd as *mut u32).cast(),
             (&mut pe as *mut f32).cast(),
+            (&mut pih as *mut u32).cast(),
         ];
         self.launch_vision(
             "strata_rt_vit_layernorm_fwd",
@@ -340,7 +345,7 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
-    /// M33 Fused Warp-Shuffle LayerNorm Backward (zeros `dgamma` & `dbeta` on stream first).
+    /// M33/M36 Fused Warp-Shuffle LayerNorm Backward (SRAM-accumulated `dgamma`/`dbeta`, native `f32`/`half`).
     #[allow(clippy::too_many_arguments)]
     pub fn vit_layernorm_bwd_async(
         &self,
@@ -354,9 +359,13 @@ impl<'a> GpuKernelLib<'a> {
         dbeta: &DeviceBuffer,
         n: u32,
         d: u32,
+        is_half: bool,
     ) -> Result<(), RuntimeError> {
         self.fill_f32(dgamma, 0.0, d)?;
         self.fill_f32(dbeta, 0.0, d)?;
+        if n == 0 || d == 0 {
+            return Ok(());
+        }
         let mut p0 = dy.as_device_ptr();
         let mut p1 = x.as_device_ptr();
         let mut p2 = gamma.as_device_ptr();
@@ -365,8 +374,8 @@ impl<'a> GpuKernelLib<'a> {
         let mut p5 = dx.as_device_ptr();
         let mut p6 = dgamma.as_device_ptr();
         let mut p7 = dbeta.as_device_ptr();
-        let (mut pn, mut pd) = (n, d);
-        let mut params: [*mut c_void; 10] = [
+        let (mut pn, mut pd, mut pih) = (n, d, u32::from(is_half));
+        let mut params: [*mut c_void; 11] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
@@ -377,16 +386,17 @@ impl<'a> GpuKernelLib<'a> {
             (&mut p7 as *mut u64).cast(),
             (&mut pn as *mut u32).cast(),
             (&mut pd as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
         ];
         self.launch_vision(
             "strata_rt_vit_layernorm_bwd",
-            (n, 1, 1),
+            (n.min(128), 1, 1),
             (128, 1, 1),
             &mut params,
         )
     }
 
-    /// M33 Single-Pass Fused Bias + LayerScale + Philox DropPath + Residual Add Forward.
+    /// M33/M36 2D Grid-Stride Fused Bias + LayerScale + Philox DropPath + Residual Add Forward.
     #[allow(clippy::too_many_arguments)]
     pub fn vit_layerscale_droppath_res_fwd_async(
         &self,
@@ -401,16 +411,20 @@ impl<'a> GpuKernelLib<'a> {
         drop_prob: f32,
         seed_lo: u32,
         seed_hi: u32,
+        is_half: bool,
     ) -> Result<(), RuntimeError> {
+        if n_tokens == 0 || d == 0 {
+            return Ok(());
+        }
         let mut p0 = x.as_device_ptr();
         let mut p1 = residual.as_device_ptr();
         let mut p2 = bias_ptr;
         let mut p3 = gamma.as_device_ptr();
         let mut p4 = tok_to_sample_ptr;
         let mut p5 = out.as_device_ptr();
-        let (mut pn, mut pd, mut pdrop, mut ps0, mut ps1) =
-            (n_tokens, d, drop_prob, seed_lo, seed_hi);
-        let mut params: [*mut c_void; 11] = [
+        let (mut pn, mut pd, mut pdrop, mut ps0, mut ps1, mut pih) =
+            (n_tokens, d, drop_prob, seed_lo, seed_hi, u32::from(is_half));
+        let mut params: [*mut c_void; 12] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
@@ -422,16 +436,17 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pdrop as *mut f32).cast(),
             (&mut ps0 as *mut u32).cast(),
             (&mut ps1 as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
         ];
         self.launch_vision(
             "strata_rt_vit_layerscale_droppath_res_fwd",
-            (d.div_ceil(128), n_tokens, 1),
+            (d.div_ceil(128), n_tokens.min(256), 1),
             (128, 1, 1),
             &mut params,
         )
     }
 
-    /// M33 Single-Pass Fused Bias + LayerScale + Philox DropPath + Residual Backward.
+    /// M33/M36 2D Grid-Stride Fused Bias + LayerScale + Philox DropPath + Residual Backward.
     #[allow(clippy::too_many_arguments)]
     pub fn vit_layerscale_droppath_res_bwd_async(
         &self,
@@ -448,10 +463,14 @@ impl<'a> GpuKernelLib<'a> {
         drop_prob: f32,
         seed_lo: u32,
         seed_hi: u32,
+        is_half: bool,
     ) -> Result<(), RuntimeError> {
         self.fill_f32(dgamma, 0.0, d)?;
         if let Some(db) = dbias {
             self.fill_f32(db, 0.0, d)?;
+        }
+        if n_tokens == 0 || d == 0 {
+            return Ok(());
         }
         let mut p0 = dout.as_device_ptr();
         let mut p1 = x.as_device_ptr();
@@ -461,9 +480,9 @@ impl<'a> GpuKernelLib<'a> {
         let mut p5 = dx.as_device_ptr();
         let mut p6 = dgamma.as_device_ptr();
         let mut p7 = dbias.map_or(0_u64, DeviceBuffer::as_device_ptr);
-        let (mut pn, mut pd, mut pdrop, mut ps0, mut ps1) =
-            (n_tokens, d, drop_prob, seed_lo, seed_hi);
-        let mut params: [*mut c_void; 13] = [
+        let (mut pn, mut pd, mut pdrop, mut ps0, mut ps1, mut pih) =
+            (n_tokens, d, drop_prob, seed_lo, seed_hi, u32::from(is_half));
+        let mut params: [*mut c_void; 14] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
@@ -477,16 +496,17 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pdrop as *mut f32).cast(),
             (&mut ps0 as *mut u32).cast(),
             (&mut ps1 as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
         ];
         self.launch_vision(
             "strata_rt_vit_layerscale_droppath_res_bwd",
-            (d.div_ceil(128), n_tokens, 1),
+            (d.div_ceil(128), n_tokens.min(64), 1),
             (128, 1, 1),
             &mut params,
         )
     }
 
-    /// M33 Fused Bias + GELU Forward.
+    /// M33/M36 2D Grid-Stride Fused Bias + GELU Forward (native `f32`/`half`, zero `rem.u32`).
     pub fn vit_gelu_bias_fwd_async(
         &self,
         x: &DeviceBuffer,
@@ -494,27 +514,32 @@ impl<'a> GpuKernelLib<'a> {
         out: &DeviceBuffer,
         n: u32,
         d: u32,
+        is_half: bool,
     ) -> Result<(), RuntimeError> {
+        if n == 0 || d == 0 {
+            return Ok(());
+        }
         let mut p0 = x.as_device_ptr();
         let mut p1 = bias_ptr;
         let mut p2 = out.as_device_ptr();
-        let (mut pn, mut pd) = (n, d);
-        let mut params: [*mut c_void; 5] = [
+        let (mut pn, mut pd, mut pih) = (n, d, u32::from(is_half));
+        let mut params: [*mut c_void; 6] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
             (&mut pn as *mut u32).cast(),
             (&mut pd as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
         ];
         self.launch_vision(
             "strata_rt_vit_gelu_bias_fwd",
-            ((n * d).div_ceil(256), 1, 1),
-            (256, 1, 1),
+            (d.div_ceil(128), n.min(128), 1),
+            (128, 1, 1),
             &mut params,
         )
     }
 
-    /// M33 Fused Bias + GELU Backward.
+    /// M33/M36 2D Grid-Stride Fused Bias + GELU Backward (register-accumulated `dbias`, native `f32`/`half`).
     #[allow(clippy::too_many_arguments)]
     pub fn vit_gelu_bias_bwd_async(
         &self,
@@ -525,17 +550,21 @@ impl<'a> GpuKernelLib<'a> {
         dbias: Option<&DeviceBuffer>,
         n: u32,
         d: u32,
+        is_half: bool,
     ) -> Result<(), RuntimeError> {
         if let Some(db) = dbias {
             self.fill_f32(db, 0.0, d)?;
+        }
+        if n == 0 || d == 0 {
+            return Ok(());
         }
         let mut p0 = dy.as_device_ptr();
         let mut p1 = x.as_device_ptr();
         let mut p2 = bias_ptr;
         let mut p3 = dx.as_device_ptr();
         let mut p4 = dbias.map_or(0_u64, DeviceBuffer::as_device_ptr);
-        let (mut pn, mut pd) = (n, d);
-        let mut params: [*mut c_void; 7] = [
+        let (mut pn, mut pd, mut pih) = (n, d, u32::from(is_half));
+        let mut params: [*mut c_void; 8] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
@@ -543,11 +572,12 @@ impl<'a> GpuKernelLib<'a> {
             (&mut p4 as *mut u64).cast(),
             (&mut pn as *mut u32).cast(),
             (&mut pd as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
         ];
         self.launch_vision(
             "strata_rt_vit_gelu_bias_bwd",
-            ((n * d).div_ceil(256), 1, 1),
-            (256, 1, 1),
+            (d.div_ceil(128), n.min(64), 1),
+            (128, 1, 1),
             &mut params,
         )
     }

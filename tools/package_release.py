@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Milestone 26 / 31 — Strata 6.0 Release Packaging Tool (`tools/package_release.py`).
+"""Milestone 26 / 31 / 36 — Strata 7.0 Release Packaging Tool (`tools/package_release.py`).
 
 Stages release binaries (`strata`, `strata-lsp`, `strata_py.dll`/`.so`), builds an installable
-PEP 427 Python wheel (`dist/strata_torch-0.6.0-*.whl`) with verified SHA-256 `RECORD` digests
-and bundled native library (`nn.py`, `optim.py`, `ops.py`, `_ffi.py`), and packages the
-self-contained zero-dependency VS Code extension (`dist/strata-lang-0.6.0.vsix` including
-executable `extension/out/extension.js`) as a valid Open Packaging Conventions (OPC) archive.
+PEP 427 Python wheel (`dist/strata_torch-0.7.0-*.whl`) with verified SHA-256 `RECORD` digests
+and bundled native library (`nn.py`, `optim.py`, `ops.py`, `ops_vision.py`, `vision.py`, `_ffi.py`),
+and packages the self-contained zero-dependency VS Code extension (`dist/strata-lang-0.7.0.vsix`
+including executable `extension/out/extension.js`) as a valid Open Packaging Conventions (OPC) archive.
 
 Usage:
   python tools/package_release.py           # Build release artifacts + package dist/
@@ -28,7 +28,7 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 
 def platform_tag() -> str:
@@ -68,18 +68,28 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
     dist_info = f"strata_torch-{VERSION}.dist-info"
 
     pkg_dir = ROOT / "python" / "strata_torch"
-    py_sources = ["__init__.py", "_ffi.py", "ops.py", "nn.py", "optim.py", "test_strata_torch.py"]
+    py_sources = [
+        "__init__.py",
+        "_ffi.py",
+        "ops.py",
+        "ops_vision.py",
+        "nn.py",
+        "optim.py",
+        "vision.py",
+        "test_strata_torch.py",
+    ]
 
     metadata = (
         f"Metadata-Version: 2.1\n"
         f"Name: strata-torch\n"
         f"Version: {VERSION}\n"
-        f"Summary: Zero-copy PyTorch custom_op bridge for the Strata pure-Rust GPU compiler\n"
+        f"Summary: Zero-copy PyTorch custom_op bridge for the Strata 7.0 pure-Rust GPU compiler & DINOv3 engine\n"
         f"License: MIT\n"
         f"Requires-Python: >=3.9\n"
         f"\n"
-        f"Drop-in zero-copy CUDA kernels from Strata (`t1.58` ternary Tensor Core linear,\n"
-        f"Jagged CSR Top-2 MoE, FlashAttention-2, and JIT-compiled `.str` graphs).\n"
+        f"Drop-in zero-copy CUDA kernels from Strata 7.0 (silicon-introspective superoptimizer,\n"
+        f"hyper-fused DINOv3 vision SSL engine, sub-1.58-bit BitcosSparse MoE, FlashAttention-2,\n"
+        f"chunked TC gated recurrence, and JIT-compiled `.str` graphs).\n"
     ).encode("utf-8")
 
     wheel_meta = (
@@ -207,6 +217,8 @@ def verify_dist() -> bool:
             "strata_torch/nn.py",
             "strata_torch/optim.py",
             "strata_torch/ops.py",
+            "strata_torch/ops_vision.py",
+            "strata_torch/vision.py",
             f"strata_torch/{py_lib_name}",
         ):
             if req not in names:
@@ -239,7 +251,7 @@ def verify_dist() -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Package & verify Strata 5.0 release artifacts")
+    ap = argparse.ArgumentParser(description="Package & verify Strata 7.0 release artifacts")
     ap.add_argument("--no-build", action="store_true", help="Skip cargo build --release")
     ap.add_argument("--check", action="store_true", help="Only verify existing dist/ artifacts")
     args = ap.parse_args()

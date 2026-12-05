@@ -1,4 +1,4 @@
-# Strata 6.0 — Live GPU Arena & Head-to-Head PyTorch 2.6 + cuBLAS Report
+# Strata 7.0 — Live GPU Arena & Head-to-Head PyTorch 2.6 + cuBLAS Report
 
 Every number below is **measured live on real GPU hardware** via CUDA hardware events
 (`cuEventElapsedTime`, median of 20 iterations after 5 warmups). Zero estimates or extrapolations.
@@ -11,9 +11,9 @@ PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` +
 - **Real NVIDIA `ptxas` CUBIN Cross-Target Check:** `sm_75`, `sm_80`, `sm_90`, Hopper `sm_90a`, and Blackwell `sm_100a` compiled via NVIDIA Driver `610.88` `cuLink*` into genuine ELF64 CUBINs with `0` stack & `0` local-memory spills.
 - **PyTorch Baselines:** `torch 2.6.0+cu124` measured live on the exact same GPU and tensors (`bench/arena.py --iters 20`).
 
-## Live Head-to-Head Results: Strata 6.0 vs PyTorch 2.6 + cuBLAS (Suites A–G)
+## Live Head-to-Head Results: Strata 7.0 vs PyTorch 2.6 + cuBLAS (Suites A–H)
 
-| Suite | Kernel | Shape | Strata 6.0 (ms) | TFLOP/s | Roofline % | Peak VRAM (MiB) | PyTorch 2.6 + cuBLAS (Live) | Outcome |
+| Suite | Kernel | Shape | Strata 7.0 (ms) | TFLOP/s | Roofline % | Peak VRAM (MiB) | PyTorch 2.6 + cuBLAS (Live) | Outcome |
 |---|---|---|---:|---:|---:|---:|---|---|
 | Suite A | Dense GEMM+SiLU (FP32 128x128) | `2048x2048x2048` | 3.062 | 5.62 | 62.0% (Compute) | 48.00 | N/A | FP32 HPC ref |
 | Suite A | Dense GEMM+SiLU (TC `128x64x32` mma) | `2048x2048x2048` | **0.738** | **23.30** | 64.4% (Compute) | 32.00 | `0.673 ms` (`25.57 TFLOP/s`) | **91.1% of cuBLAS** (was `0.796 ms`) |
@@ -50,6 +50,9 @@ PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` +
 | Suite H | **224px TC Gram Anchoring / KoLeo Uniformity (M34)** | `B=32,N=196` / `N=64,D=768` | **2.033 / 0.515** | — | — | **O(N·D)** | `3.613 / 2.425 ms` (PyTorch) | **Strata `1.78×` (Gram) / `4.70×` (KoLeo) faster, `gradcheck` OK** |
 | Suite H | **Single-Pass 86M ViT-B/16 AdamW+Clip+EMA+ZeroGrad (M35)** | `85.67M params, 175 tensors` | **10.791** | — | — | — | `22.913 ms` (`fused=True` + EMA) | **Strata `2.12×` faster (`3` launches, `0` sync, `1.19e-7` parity)** |
 | Suite H | **50-Step Full DINOv3 Captured CUDA Graph vs Eager (M35)** | `4L D=192 + DINO+iBOT+KoLeo+Gram` | **4.657** | — | — | — | `32.283 ms` (Eager) | **CUDA Graph `6.93×` faster (`2.83e-3` 50-step drift, `0` NaNs)** |
+| Suite H | **Full-Scale 131.82M ViT-B/16 DINOv3 Boss Fight (M36 Live)** | `12L,D=768,K=65k,B=8 (80 crops)` | **260.05** (`30.8 img/s`) | — | — | **5,042.2** | `411.59 ms` (`19.4 img/s`, `5,985.3 MiB`) | **Strata `1.58×` faster (`308 vs 194 crops/s`) & `943.1 MiB` (`1.19×`) less VRAM!** |
+| Suite H | **512px High-Res Gram Anchoring Phase (M36 Live)** | `B=16, N=1024 patches, D=768` | **14.520** | — | — | **96.1** | `19.933 ms` (`432.1 MiB` PyTorch) | **Strata `1.37×` faster & `4.50×` less VRAM (0 $N^2$ HBM!)** |
+| Suite H | **400-Step Label-Free DINOv3 SSL Proof (M36 Live)** | `6-class scenes, 0 labels, Graph` | **5.22 s (`1,227 img/s`)** | — | — | — | Untrained: `22.9%` kNN / `28.1%` Lin | **kNN `83.3%`, Linear `89.6%`, EffRank `3.04->12.28`, PatchLoc `+0.726`, loss `12.67->9.62`** |
 | Suite E | KV-Cache `M=1` `t1.58 TwoBitFast` Decode | `4L D=256 E=8 (439.5 tok/s)` | **2.275** | — | — | 452.07 | N/A | **`2.28×` faster vs v3.0 (`192.7 tok/s`)** |
 
 ---

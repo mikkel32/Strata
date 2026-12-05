@@ -76,7 +76,7 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     out.push('\n');
     emit_varlen_vit_attn::emit_varlen_vit_attn_kernels(target, &mut out);
     out.push('\n');
-    emit_vit_epilogue::emit_vit_epilogue_kernels(&mut out);
+    emit_vit_epilogue::emit_vit_epilogue_kernels(target, &mut out);
     out.push('\n');
     emit_dinov3_proto_loss::emit_dinov3_proto_loss_kernels(target, &mut out);
     out.push('\n');

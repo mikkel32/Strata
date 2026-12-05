@@ -665,6 +665,25 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Provides `StrataMultiCropPatchify`, `StrataVarlenRoPEAttention`, `StrataViTBlock`, `StrataDINOv3Backbone`, `StrataDINOHead`, `StrataDINOv3Loss`, `StrataFusedAdamWEMA`, `compress_gram_teacher` (`fp16` `2.00×` & `bitcos_ternary` `19.52×` vs FP32), and `StrataDINOv3Trainer` (wiring M32 `plan_vram_dinov3()` + `capture_step_graph()` / `step_graph()`).
   - Live RTX 2070 SUPER proof (`m35_adamw_ema_and_graph.rs`, `bench/suites/race_m35_dinov3_graph.py`): 85.67M ViT-B/16 AdamW+Clip+EMA+ZeroGrad **`10.791 ms` vs PyTorch `22.913 ms` = `2.12×` faster** (`err_W=1.19e-7, err_EMA=2.38e-7`); 50-step full DINOv3 CUDA Graph vs Eager parity (`loss 16.1783 -> 13.9688`, `0` NaNs, `max_loss_drift=2.83e-3`, `max_ema_drift=1.09e-3`) achieving **`4.657 ms` vs `32.283 ms` = `6.93×` faster step replay**!
 
+---
+
+## 39. Strata 7.0 Extensions — Milestone 36 (Full-Scale DINOv3 Boss Fight, 400-Step Label-Free SSL Proof, Cloud Engine & `v0.7.0` Release)
+
+- **Native-Half & Atomic-Reduced ViT Epilogue Kernels (`crates/strata-codegen-ptx/src/emit_vit_epilogue.rs`):**
+  - All 6 ViT epilogue kernels (`vit_layernorm_fwd/bwd`, `vit_layerscale_droppath_res_fwd/bwd`, `vit_gelu_bias_fwd/bwd`) accept `is_half` (`f16` on `sm_75`, `bf16` on `sm_80+`), eliminating `~360` per-step FP16<->FP32 cast kernels and temporary buffers while keeping affine params & reductions in FP32.
+  - `vit_layernorm_fwd` caches `x` in `smem_x[2048]` (`8 KiB`) for single-pass HBM reads; `vit_layernorm_bwd` accumulates `dgamma`/`dbeta` per-CTA in `smem_dg[2048]`/`smem_db[2048]` (`16 KiB`), reducing global float atomics by `~91×`; `vit_layerscale_droppath_res_fwd/bwd` and `vit_gelu_bias_fwd/bwd` use 2D grid-stride token loops (`0` integer `rem.u32`, hoisted `bias`/`gamma`, register-accumulated `dgamma`/`dbias` with ONE atomic per CTA at exit). `32–34` regs, `0` spills across `sm_75`/`sm_80`/`sm_90`.
+- **Live Full-Scale 131.82M ViT-B/16 DINOv3 Boss Fight (`bench/train_dinov3_vs_pytorch.py`, RTX 2070 SUPER):**
+  - 12L `D=768 H=12 P=16`, 4 register tokens, 2D Axial RoPE, `K=65,536` DINO+iBOT+3-iter Sinkhorn-Knopp, KoLeo, Gram Anchoring, fused AdamW+EMA, `B=8` (`16G 224px + 64L 96px = 80` crops/step):
+    - **Strata 7.0:** **`260.05 ms/step`** (`30.8 img/s`, **`308 crops/s`**), Peak VRAM = **`5,042.2 MiB`**.
+    - **PyTorch 2.6 FP16+SDPA:** `411.59 ms/step` (`19.4 img/s`, `194 crops/s`), Peak VRAM = `5,985.3 MiB`.
+    - **Result:** **`1.58×` faster end-to-end training AND `943.1 MiB` (`1.19×`) lower peak VRAM**, plus High-Res 512px Gram Anchoring (`B=16, N=1024`) **`14.520 ms` (`96.1 MiB`) vs `19.933 ms` (`432.1 MiB`) = `1.37×` faster & `4.50×` less VRAM**.
+- **Live 400-Step Label-Free SSL Learning Proof (`examples/train_dinov3_vision.py`, RTX 2070 SUPER):**
+  - 400 full-step CUDA-Graphed DINOv3 SSL steps (ZERO labels during training, periodic step-200 Gram Teacher refresh) in **`5.22 s` (`1,226.9 img/s`, `7,361 crops/s`)**: total loss **`12.6650 -> 9.6194`** (`-24.0%`, `0` NaNs), `[CLS]` effective rank **`3.04 -> 12.28`** (`std=0.0625`), frozen k-NN **`22.9% -> 83.3%`**, frozen linear probe **`28.1% -> 89.6%`**, dense patch foreground-vs-background cosine margin **`+0.726`**.
+- **Strata 7.0 Cloud Engine & `v0.7.0` Release Artifacts (`tools/headless_cloud.py`, `tools/package_release.py`):**
+  - Auto-scales cloud presets across 8 GiB / 40 GiB / 80+ GiB GPUs for BOTH Hybrid LM (`104M -> 290M -> 406M`) and DINOv3 Vision (`ViT-B/16 B=8 -> ViT-B/16 B=32 -> ViT-L/16 B=32`).
+  - Stages release `strata.exe`, `strata-lsp.exe`, `strata_py.dll`, SHA-256 verified `dist/strata_torch-0.7.0-py3-none-win_amd64.whl` (bundling `ops_vision.py`, `vision.py`, `nn.py`, `optim.py`, `ops.py`, `_ffi.py`, `strata_py.dll`), and `dist/strata-lang-0.7.0.vsix`.
+
+
 
 
 

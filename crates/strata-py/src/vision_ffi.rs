@@ -218,7 +218,7 @@ pub unsafe extern "C" fn strata_py_varlen_vit_attn_bwd(
     })
 }
 
-/// M33 Fused Warp-Shuffle ViT LayerNorm Forward.
+/// M33/M36 Fused Warp-Shuffle ViT LayerNorm Forward (native `f32`/`half`).
 ///
 /// # Safety
 /// All device pointers must be valid GPU allocations on `stream`.
@@ -234,6 +234,7 @@ pub unsafe extern "C" fn strata_py_vit_layernorm_fwd(
     n: u32,
     d: u32,
     eps: f32,
+    is_half: u32,
     stream: u64,
 ) -> i32 {
     with_state(|st| {
@@ -246,15 +247,24 @@ pub unsafe extern "C" fn strata_py_vit_layernorm_fwd(
         let br = unsafe { s.borrow_device_ptr(rstd, 1) };
         let prev = st.kernels.active_stream();
         st.kernels.set_active_stream(raw_stream(stream));
-        let res = st
-            .kernels
-            .vit_layernorm_fwd_async(&bx, &bg, &bb, &by, &bm, &br, n, d, eps);
+        let res = st.kernels.vit_layernorm_fwd_async(
+            &bx,
+            &bg,
+            &bb,
+            &by,
+            &bm,
+            &br,
+            n,
+            d,
+            eps,
+            is_half != 0,
+        );
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())
     })
 }
 
-/// M33 Fused Warp-Shuffle ViT LayerNorm Backward.
+/// M33/M36 Fused Warp-Shuffle ViT LayerNorm Backward (native `f32`/`half`).
 ///
 /// # Safety
 /// All device pointers must be valid GPU allocations on `stream`.
@@ -271,6 +281,7 @@ pub unsafe extern "C" fn strata_py_vit_layernorm_bwd(
     dbeta: u64,
     n: u32,
     d: u32,
+    is_half: u32,
     stream: u64,
 ) -> i32 {
     with_state(|st| {
@@ -285,15 +296,25 @@ pub unsafe extern "C" fn strata_py_vit_layernorm_bwd(
         let bdb = unsafe { s.borrow_device_ptr(dbeta, 1) };
         let prev = st.kernels.active_stream();
         st.kernels.set_active_stream(raw_stream(stream));
-        let res = st
-            .kernels
-            .vit_layernorm_bwd_async(&bdy, &bx, &bg, &bm, &br, &bdx, &bdg, &bdb, n, d);
+        let res = st.kernels.vit_layernorm_bwd_async(
+            &bdy,
+            &bx,
+            &bg,
+            &bm,
+            &br,
+            &bdx,
+            &bdg,
+            &bdb,
+            n,
+            d,
+            is_half != 0,
+        );
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())
     })
 }
 
-/// M33 Single-Pass Fused Bias + LayerScale + Philox DropPath + Residual Forward.
+/// M33/M36 2D Grid-Stride Fused Bias + LayerScale + Philox DropPath + Residual Forward.
 ///
 /// # Safety
 /// All non-zero device pointers must be valid GPU allocations on `stream`.
@@ -311,6 +332,7 @@ pub unsafe extern "C" fn strata_py_vit_layerscale_droppath_res_fwd(
     drop_prob: f32,
     seed_lo: u32,
     seed_hi: u32,
+    is_half: u32,
     stream: u64,
 ) -> i32 {
     with_state(|st| {
@@ -333,13 +355,14 @@ pub unsafe extern "C" fn strata_py_vit_layerscale_droppath_res_fwd(
             drop_prob,
             seed_lo,
             seed_hi,
+            is_half != 0,
         );
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())
     })
 }
 
-/// M33 Single-Pass Fused Bias + LayerScale + Philox DropPath + Residual Backward.
+/// M33/M36 2D Grid-Stride Fused Bias + LayerScale + Philox DropPath + Residual Backward.
 ///
 /// # Safety
 /// All non-zero device pointers must be valid GPU allocations on `stream`.
@@ -359,6 +382,7 @@ pub unsafe extern "C" fn strata_py_vit_layerscale_droppath_res_bwd(
     drop_prob: f32,
     seed_lo: u32,
     seed_hi: u32,
+    is_half: u32,
     stream: u64,
 ) -> i32 {
     with_state(|st| {
@@ -389,13 +413,14 @@ pub unsafe extern "C" fn strata_py_vit_layerscale_droppath_res_bwd(
             drop_prob,
             seed_lo,
             seed_hi,
+            is_half != 0,
         );
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())
     })
 }
 
-/// M33 Fused Bias + GELU Forward.
+/// M33/M36 2D Grid-Stride Fused Bias + GELU Forward (native `f32`/`half`).
 ///
 /// # Safety
 /// All non-zero device pointers must be valid GPU allocations on `stream`.
@@ -406,6 +431,7 @@ pub unsafe extern "C" fn strata_py_vit_gelu_bias_fwd(
     out: u64,
     n: u32,
     d: u32,
+    is_half: u32,
     stream: u64,
 ) -> i32 {
     with_state(|st| {
@@ -414,13 +440,15 @@ pub unsafe extern "C" fn strata_py_vit_gelu_bias_fwd(
         let bo = unsafe { s.borrow_device_ptr(out, 1) };
         let prev = st.kernels.active_stream();
         st.kernels.set_active_stream(raw_stream(stream));
-        let res = st.kernels.vit_gelu_bias_fwd_async(&bx, bias, &bo, n, d);
+        let res = st
+            .kernels
+            .vit_gelu_bias_fwd_async(&bx, bias, &bo, n, d, is_half != 0);
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())
     })
 }
 
-/// M33 Fused Bias + GELU Backward.
+/// M33/M36 2D Grid-Stride Fused Bias + GELU Backward (native `f32`/`half`).
 ///
 /// # Safety
 /// All non-zero device pointers must be valid GPU allocations on `stream`.
@@ -434,6 +462,7 @@ pub unsafe extern "C" fn strata_py_vit_gelu_bias_bwd(
     dbias: u64,
     n: u32,
     d: u32,
+    is_half: u32,
     stream: u64,
 ) -> i32 {
     with_state(|st| {
@@ -448,9 +477,16 @@ pub unsafe extern "C" fn strata_py_vit_gelu_bias_bwd(
         };
         let prev = st.kernels.active_stream();
         st.kernels.set_active_stream(raw_stream(stream));
-        let res = st
-            .kernels
-            .vit_gelu_bias_bwd_async(&bdy, &bx, bias, &bdx, bdb.as_ref(), n, d);
+        let res = st.kernels.vit_gelu_bias_bwd_async(
+            &bdy,
+            &bx,
+            bias,
+            &bdx,
+            bdb.as_ref(),
+            n,
+            d,
+            is_half != 0,
+        );
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())
     })
