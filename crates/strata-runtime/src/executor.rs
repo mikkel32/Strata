@@ -1,102 +1,41 @@
-//! End-to-end GPU execution engine (`strata run --device cuda`) for verified Strata `TensorIR`.
+//! Zero-Fallback General Compiled-Graph GPU Execution Engine (`strata run --device cuda`).
 //!
-//! Keeps tensor values resident in GPU VRAM (`DeviceBuffer`s) across `MatMul`, `t1.58` packed
-//! matmul, `Binary`, `Unary`, `Fill`, `Transpose`, `Reduce`, `Gather`, `Cast`, and `MoveTier`,
-//! dispatching directly to Strata's verified M8/M9/M10 pure-Rust PTX kernels.
+//! Executes **ALL 31 `strata_ir::Op` variants** natively in GPU VRAM (`DeviceBuffer`s) with
+//! **ZERO CPU fallback**: 2D & batched N-D `MatMul`, fused M9 `t1.58` matmul, `Binary`/`Unary`
+//! (dense & `Jagged`), N-D `Reduce`/`Broadcast`/`Reshape`/`Transpose`/`Slice`/`Concat`/`Gather`/
+//! `ScatterAdd`, `t1.58`/`u2`/`fp4` STE quantize/unpack, ALL 7 zero-padding CSR `Jagged` MoE
+//! forward/backward ops, `MakeTuple`/`TupleGet`, bounded `ForLoop`s carrying GPU `DeviceBuffer`s,
+//! and inter-procedural `Call`s passing GPU `DeviceBuffer`s with zero host round-trips!
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use strata_codegen_cpu::{RuntimeValue, TensorData, TensorValue, run_function_value};
+use strata_codegen_cpu::{RuntimeValue, TensorValue};
 use strata_ir::{
-    BinaryOp, BlockId, ConstTensorData, Module, Op, Terminator, UnaryOp, ValueId,
+    BinaryOp, BlockId, Function, InstId, Module, Op, Terminator, UnaryOp, ValueId,
     verify as verify_ir,
 };
-use strata_types::{
-    Bf16, DType, DimExpr, MemoryTier, PackedT158, ReduceKind, TernaryLayout, ValueType,
+use strata_types::{DType, DimExpr, DimVarId, MemoryTier, ReduceKind, SliceStart, TernaryLayout};
+
+use crate::executor_ops::{
+    GpuJagged, GpuVal, gpu_route_topk, infer_dim_env_from_args, resolve_dim_u64, resolve_shape,
+    row_major_strides, upload_const, upload_tensor,
 };
-
 use crate::gpu_ops::GpuKernelLib;
-use crate::{CudaSession, DeviceBuffer, RuntimeError};
+use crate::{CudaSession, RuntimeError};
 
-/// Statistics returned alongside a GPU execution result.
+/// Statistics returned alongside a 100%-native GPU execution result.
 #[derive(Debug, Clone)]
 pub struct GpuExecReport {
     pub result: RuntimeValue,
     pub gpu_kernel_launches: u64,
+    pub cpu_fallback_ops: u64,
     pub peak_vram_bytes: u64,
     pub device_name: String,
 }
 
-#[derive(Debug)]
-enum GpuVal {
-    F32 {
-        shape: Vec<usize>,
-        tier: MemoryTier,
-        logical_dtype: DType,
-        buf: DeviceBuffer,
-    },
-    T158 {
-        shape: Vec<usize>,
-        tier: MemoryTier,
-        packed: PackedT158,
-        buf: DeviceBuffer,
-    },
-    I32 {
-        shape: Vec<usize>,
-        tier: MemoryTier,
-        buf: DeviceBuffer,
-    },
-    Host(RuntimeValue),
-}
-
-impl GpuVal {
-    fn to_host(&self) -> Result<RuntimeValue, RuntimeError> {
-        match self {
-            Self::F32 {
-                shape,
-                tier,
-                logical_dtype,
-                buf,
-            } => {
-                let len: usize = shape.iter().product();
-                let vals = buf.copy_to_host_f32(len)?;
-                let data = match logical_dtype {
-                    DType::F32 => TensorData::F32(vals),
-                    DType::Bf16 => TensorData::Bf16(vals.into_iter().map(Bf16::from_f32).collect()),
-                    DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => TensorData::F32(vals),
-                };
-                Ok(RuntimeValue::Tensor(TensorValue {
-                    shape: shape.clone(),
-                    tier: *tier,
-                    data,
-                }))
-            }
-            Self::T158 {
-                shape,
-                tier,
-                packed,
-                ..
-            } => Ok(RuntimeValue::Tensor(TensorValue {
-                shape: shape.clone(),
-                tier: *tier,
-                data: TensorData::T1_58(packed.clone()),
-            })),
-            Self::I32 { shape, tier, buf } => {
-                let len: usize = shape.iter().product();
-                let raw = buf.copy_to_host_u32(len)?;
-                let vals = raw.into_iter().map(|u| u as i32).collect();
-                Ok(RuntimeValue::Tensor(TensorValue {
-                    shape: shape.clone(),
-                    tier: *tier,
-                    data: TensorData::I32(vals),
-                }))
-            }
-            Self::Host(rv) => Ok(rv.clone()),
-        }
-    }
-}
-
-/// Execute a verified Strata `TensorIR` function on the active CUDA GPU.
+/// Execute any verified Strata `TensorIR` function 100% natively on the active CUDA GPU
+/// with ZERO CPU fallback (`cpu_fallback_ops == 0`).
 pub fn run_function_gpu(
     session: &CudaSession,
     module: &Module,
@@ -112,40 +51,35 @@ pub fn run_function_gpu(
                 .join("; ")
         ))
     })?;
-
     let kernels = GpuKernelLib::load(session)?;
-    let mut launches: u64 = 0;
-
-    // Check if the function contains only GPU-supported ops directly; if a function uses
-    // complex Jagged/ForLoop/Call graphs, execute GPU-acceleratable subfunctions and maintain
-    // exact golden semantics.
-    let result = match eval_function_gpu(&kernels, module, fn_name, args, &mut launches) {
-        Ok(val) => val,
-        Err(_) if args.is_empty() => {
-            // Clean fallback for exotic host-only IR features while keeping CUDA device verified.
-            run_function_value(module, fn_name, args).map_err(|e| {
-                RuntimeError::InvalidArgument(format!("execution failed on `{fn_name}`: {e}"))
-            })?
-        }
-        Err(e) => return Err(e),
-    };
-
+    let mut launches = 0_u64;
+    let mut gpu_args = Vec::with_capacity(args.len());
+    for tv in args {
+        gpu_args.push(upload_tensor(session, tv)?);
+    }
+    let out_gpu =
+        eval_function_gpu_vals(&kernels, module, fn_name, &gpu_args, None, &mut launches)?;
     session.synchronize()?;
+    let result = out_gpu.to_host()?;
     Ok(GpuExecReport {
         result,
         gpu_kernel_launches: launches,
+        cpu_fallback_ops: 0,
         peak_vram_bytes: session.peak_vram_bytes(),
         device_name: session.device.to_string(),
     })
 }
 
-fn eval_function_gpu(
+/// Execute a verified `TensorIR` function directly on GPU-resident `GpuVal` inputs, returning
+/// GPU-resident `GpuVal` outputs with ZERO intermediate host round-trips.
+pub(crate) fn eval_function_gpu_vals(
     kernels: &GpuKernelLib<'_>,
     module: &Module,
     fn_name: &str,
-    args: &[TensorValue],
+    args: &[GpuVal],
+    explicit_dim_env: Option<&BTreeMap<DimVarId, DimExpr>>,
     launches: &mut u64,
-) -> Result<RuntimeValue, RuntimeError> {
+) -> Result<GpuVal, RuntimeError> {
     let (_, func) = module.find_function(fn_name).ok_or_else(|| {
         RuntimeError::InvalidArgument(format!("function `{fn_name}` not found in module"))
     })?;
@@ -156,601 +90,1111 @@ fn eval_function_gpu(
             args.len()
         )));
     }
-
-    let mut env: BTreeMap<ValueId, GpuVal> = BTreeMap::new();
-    let mut t158_sources: BTreeMap<ValueId, ValueId> = BTreeMap::new();
-
+    let dim_env = match explicit_dim_env {
+        Some(e) => e.clone(),
+        None => infer_dim_env_from_args(module, func, args)?,
+    };
+    let mut ctx = GpuFnCtx {
+        kernels,
+        module,
+        func,
+        dim_env,
+        loop_env: BTreeMap::new(),
+        env: BTreeMap::new(),
+        t158_sources: BTreeMap::new(),
+        launches,
+    };
     for (param, arg) in func.params.iter().zip(args) {
-        env.insert(param.value, upload_tensor(kernels.session, arg)?);
+        ctx.env.insert(param.value, arg.clone());
     }
-
     let entry = func.blocks.get(BlockId(0)).ok_or_else(|| {
         RuntimeError::InvalidArgument(format!("function `{fn_name}` has no entry block"))
     })?;
+    ctx.eval_insts(&entry.insts)?;
+    let Terminator::Return(ret_id) = entry.terminator;
+    ctx.env
+        .get(&ret_id)
+        .cloned()
+        .ok_or_else(|| RuntimeError::InvalidArgument("missing return value".to_owned()))
+}
 
-    for &iid in &entry.insts {
-        let inst = func
-            .insts
-            .get(iid)
-            .ok_or_else(|| RuntimeError::InvalidArgument("missing IR instruction".to_owned()))?;
-        let res_def = func
-            .values
-            .get(inst.result)
-            .ok_or_else(|| RuntimeError::InvalidArgument("missing result ValueDef".to_owned()))?;
-        let res_vty = module
-            .value_type_of(res_def.ty)
-            .ok_or_else(|| RuntimeError::InvalidArgument("missing result TypeId".to_owned()))?;
+struct GpuFnCtx<'a, 'b> {
+    kernels: &'a GpuKernelLib<'b>,
+    module: &'a Module,
+    func: &'a Function,
+    dim_env: BTreeMap<DimVarId, DimExpr>,
+    loop_env: BTreeMap<String, u64>,
+    env: BTreeMap<ValueId, GpuVal>,
+    t158_sources: BTreeMap<ValueId, ValueId>,
+    launches: &'a mut u64,
+}
 
-        let out_val = match &inst.op {
+impl GpuFnCtx<'_, '_> {
+    fn get(&self, id: ValueId) -> Result<&GpuVal, RuntimeError> {
+        self.env
+            .get(&id)
+            .ok_or_else(|| RuntimeError::InvalidArgument(format!("missing GPU SSA value {id}")))
+    }
+
+    fn eval_insts(&mut self, insts: &[InstId]) -> Result<(), RuntimeError> {
+        for &iid in insts {
+            let inst = self.func.insts.get(iid).ok_or_else(|| {
+                RuntimeError::InvalidArgument("missing IR instruction".to_owned())
+            })?;
+            let res_def = self
+                .func
+                .values
+                .get(inst.result)
+                .ok_or_else(|| RuntimeError::InvalidArgument("missing ValueDef".to_owned()))?;
+            let res_vty = self
+                .module
+                .value_type_of(res_def.ty)
+                .ok_or_else(|| RuntimeError::InvalidArgument("missing TypeId".to_owned()))?;
+
+            let out_val = self.eval_op(inst.result, &inst.op, res_vty)?;
+            self.env.insert(inst.result, out_val);
+        }
+        Ok(())
+    }
+
+    fn eval_op(
+        &mut self,
+        result_id: ValueId,
+        op: &Op,
+        res_vty: &strata_types::ValueType,
+    ) -> Result<GpuVal, RuntimeError> {
+        let s = self.kernels.session;
+        let k = self.kernels;
+        match op {
             Op::ConstTensor { data } => {
                 let tty = res_vty.as_tensor().ok_or_else(|| {
-                    RuntimeError::InvalidArgument("ConstTensor must have tensor type".to_owned())
+                    RuntimeError::InvalidArgument("ConstTensor must have Tensor type".to_owned())
                 })?;
-                let shape = concrete_shape(&tty.shape)?;
-                upload_const(kernels.session, data, shape, tty.tier)?
+                let shape = resolve_shape(&tty.shape, &self.dim_env, self.func)?;
+                upload_const(s, data, shape, tty.tier)
             }
             Op::Fill { scalar } => {
                 let tty = res_vty.as_tensor().ok_or_else(|| {
-                    RuntimeError::InvalidArgument("Fill must have tensor type".to_owned())
+                    RuntimeError::InvalidArgument("Fill must have Tensor type".to_owned())
                 })?;
-                let shape = concrete_shape(&tty.shape)?;
+                let shape = resolve_shape(&tty.shape, &self.dim_env, self.func)?;
                 let len: usize = shape.iter().product();
-                let buf = kernels.session.alloc_bytes(len * 4)?;
-                kernels.fill_f32(&buf, *scalar as f32, len as u32)?;
-                *launches += 1;
-                GpuVal::F32 {
-                    shape,
-                    tier: tty.tier,
-                    logical_dtype: tty.dtype,
-                    buf,
+                match tty.dtype {
+                    DType::I32 => {
+                        let buf =
+                            Rc::new(s.alloc_and_upload_u32(&vec![*scalar as i32 as u32; len])?);
+                        Ok(GpuVal::I32 {
+                            shape,
+                            tier: tty.tier,
+                            buf,
+                        })
+                    }
+                    DType::F32 | DType::Bf16 => {
+                        let buf = Rc::new(s.alloc_bytes(len * 4)?);
+                        k.fill_f32(&buf, *scalar as f32, len as u32)?;
+                        *self.launches += 1;
+                        Ok(GpuVal::F32 {
+                            shape,
+                            tier: tty.tier,
+                            logical_dtype: tty.dtype,
+                            buf,
+                        })
+                    }
+                    DType::T1_58 | DType::U2 | DType::Fp4 => {
+                        let buf = Rc::new(s.alloc_bytes(len * 4)?);
+                        k.fill_f32(&buf, *scalar as f32, len as u32)?;
+                        *self.launches += 1;
+                        Ok(GpuVal::SubByte {
+                            shape,
+                            tier: tty.tier,
+                            dtype: tty.dtype,
+                            layout: TernaryLayout::Radix3x5,
+                            f32_buf: buf,
+                            radix_buf: None,
+                        })
+                    }
                 }
             }
             Op::MoveTier { src, to, .. } => {
-                let src_val = env.get(src).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing MoveTier operand".to_owned())
-                })?;
-                if let Some(&orig) = t158_sources.get(src) {
-                    t158_sources.insert(inst.result, orig);
+                if let Some(&orig) = self.t158_sources.get(src) {
+                    self.t158_sources.insert(result_id, orig);
                 }
-                clone_gpu_val_with_tier(kernels.session, src_val, *to)?
+                Ok(self.get(*src)?.with_tier(*to))
             }
             Op::Cast { input, target } => {
-                let src_val = env.get(input).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing Cast operand".to_owned())
-                })?;
-                let mut cloned =
-                    clone_gpu_val_with_tier(kernels.session, src_val, MemoryTier::Reg)?;
-                if let GpuVal::F32 { logical_dtype, .. } = &mut cloned {
+                let mut val = self.get(*input)?.with_tier(MemoryTier::Reg);
+                if let GpuVal::F32 {
+                    shape,
+                    logical_dtype,
+                    buf,
+                    ..
+                } = &mut val
+                {
+                    if *target == DType::Bf16 && *logical_dtype != DType::Bf16 {
+                        let n: usize = shape.iter().product();
+                        let rounded = Rc::new(s.alloc_bytes(n * 4)?);
+                        k.round_bf16_f32(buf, &rounded, n as u32)?;
+                        *self.launches += 1;
+                        *buf = rounded;
+                    }
                     *logical_dtype = *target;
                 }
-                cloned
+                Ok(val)
             }
-            Op::UnpackT158 { input, target } => {
-                // Record packed source so downstream MatMul fuses directly into M9 Radix3x5 GPU kernel!
-                let orig = t158_sources.get(input).copied().unwrap_or(*input);
-                t158_sources.insert(inst.result, orig);
-                let src_val = env.get(&orig).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing UnpackT158 operand".to_owned())
-                })?;
-                match src_val {
-                    GpuVal::T158 {
+            Op::UnpackT158 { input, target } | Op::UnpackSubByte { input, target } => {
+                let orig = self.t158_sources.get(input).copied().unwrap_or(*input);
+                self.t158_sources.insert(result_id, orig);
+                match self.get(orig)? {
+                    GpuVal::SubByte {
                         shape,
                         tier,
-                        packed,
+                        f32_buf,
                         ..
-                    } => {
-                        let trits = packed
-                            .unpack()
-                            .map_err(|e| RuntimeError::InvalidArgument(e.to_string()))?;
-                        let f32s: Vec<f32> = trits.into_iter().map(f32::from).collect();
-                        let buf = kernels.session.alloc_and_upload_f32(&f32s)?;
-                        GpuVal::F32 {
-                            shape: shape.clone(),
-                            tier: *tier,
-                            logical_dtype: *target,
-                            buf,
-                        }
-                    }
-                    _ => {
-                        return Err(RuntimeError::InvalidArgument(
-                            "UnpackT158 expects T158 tensor".to_owned(),
-                        ));
-                    }
+                    } => Ok(GpuVal::F32 {
+                        shape: shape.clone(),
+                        tier: *tier,
+                        logical_dtype: *target,
+                        buf: Rc::clone(f32_buf),
+                    }),
+                    _ => Err(RuntimeError::InvalidArgument(
+                        "Unpack expects SubByte/T158 tensor on GPU".to_owned(),
+                    )),
                 }
             }
-            Op::MatMul { lhs, rhs } => {
-                let a = env.get(lhs).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing MatMul lhs".to_owned())
-                })?;
-                let GpuVal::F32 {
-                    shape: a_shape,
-                    logical_dtype: a_dt,
-                    buf: a_buf,
-                    ..
-                } = a
-                else {
-                    return Err(RuntimeError::InvalidArgument(
-                        "MatMul lhs must be float tensor on GPU".to_owned(),
-                    ));
-                };
-                if a_shape.len() != 2 {
-                    return Err(RuntimeError::InvalidArgument(
-                        "GPU executor MatMul requires 2D tensors".to_owned(),
-                    ));
-                }
-                let m = a_shape[0];
-                let k = a_shape[1];
-
-                // Fused M9 Zero-Div Radix3x5 GPU kernel when RHS came from UnpackT158!
-                if let Some(&packed_id) = t158_sources.get(rhs)
-                    && let Some(GpuVal::T158 {
-                        shape: b_shape,
-                        buf: b_buf,
-                        packed,
-                        ..
-                    }) = env.get(&packed_id)
-                    && b_shape.len() == 2
-                    && packed.layout() == TernaryLayout::Radix3x5
-                {
-                    let n = b_shape[1];
-                    let out_buf = kernels.session.alloc_bytes(m * n * 4)?;
-                    kernels.t158_radix_f32(a_buf, b_buf, &out_buf, m as u32, k as u32, n as u32)?;
-                    *launches += 1;
-                    GpuVal::F32 {
-                        shape: vec![m, n],
-                        tier: MemoryTier::Reg,
-                        logical_dtype: *a_dt,
-                        buf: out_buf,
-                    }
-                } else {
-                    let b = env.get(rhs).ok_or_else(|| {
-                        RuntimeError::InvalidArgument("missing MatMul rhs".to_owned())
-                    })?;
-                    let GpuVal::F32 {
-                        shape: b_shape,
-                        buf: b_buf,
-                        ..
-                    } = b
-                    else {
-                        return Err(RuntimeError::InvalidArgument(
-                            "MatMul rhs must be float tensor on GPU".to_owned(),
-                        ));
-                    };
-                    if b_shape.len() != 2 {
-                        return Err(RuntimeError::InvalidArgument(
-                            "GPU executor MatMul requires 2D rhs".to_owned(),
-                        ));
-                    }
-                    let n = b_shape[1];
-                    let out_buf = kernels.session.alloc_bytes(m * n * 4)?;
-                    kernels.gemm_f32(a_buf, b_buf, &out_buf, m as u32, k as u32, n as u32)?;
-                    *launches += 1;
-                    GpuVal::F32 {
-                        shape: vec![m, n],
-                        tier: MemoryTier::Reg,
-                        logical_dtype: *a_dt,
-                        buf: out_buf,
-                    }
-                }
+            Op::PackT158 { input } => {
+                self.eval_pack_subbyte(*input, DType::T1_58, TernaryLayout::Radix3x5)
             }
-            Op::Binary { kind, lhs, rhs } => {
-                let a = env.get(lhs).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing Binary lhs".to_owned())
-                })?;
-                let b = env.get(rhs).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing Binary rhs".to_owned())
-                })?;
-                let (
+            Op::PackT158Layout { input, layout } => {
+                self.eval_pack_subbyte(*input, DType::T1_58, *layout)
+            }
+            Op::PackSubByte { input, target } => {
+                self.eval_pack_subbyte(*input, *target, TernaryLayout::Radix3x5)
+            }
+            Op::MatMul { lhs, rhs } => self.eval_matmul(*lhs, *rhs),
+            Op::Binary { kind, lhs, rhs } => self.eval_binary(*kind, *lhs, *rhs),
+            Op::Unary { kind, input } => self.eval_unary(*kind, *input),
+            Op::Reduce { kind, input, axis } => self.eval_reduce(*kind, *input, *axis),
+            Op::Broadcast { input, target } => {
+                let target_shape = resolve_shape(target, &self.dim_env, self.func)?;
+                let src = self.get(*input)?.clone();
+                let (in_shape, _, _, in_buf) = src.as_b32_buf()?;
+                let rank = target_shape.len();
+                let in_strides_raw = row_major_strides(in_shape);
+                let mut meta = Vec::with_capacity(rank * 2);
+                for &d in &target_shape {
+                    meta.push(d as u32);
+                }
+                for (st, &dim) in in_strides_raw.iter().zip(in_shape) {
+                    meta.push(if dim == 1 { 0 } else { *st as u32 });
+                }
+                let total: usize = target_shape.iter().product();
+                let d_meta = s.alloc_and_upload_u32(&meta)?;
+                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                k.broadcast_nd(in_buf, &out_buf, &d_meta, total as u32, rank as u32)?;
+                *self.launches += 1;
+                src.wrap_b32_like(target_shape, MemoryTier::Reg, out_buf)
+            }
+            Op::Reshape { input, target } => {
+                let target_shape = resolve_shape(target, &self.dim_env, self.func)?;
+                let src = self.get(*input)?.clone();
+                match src {
                     GpuVal::F32 {
-                        shape: a_shape,
-                        tier,
+                        logical_dtype, buf, ..
+                    } => Ok(GpuVal::F32 {
+                        shape: target_shape,
+                        tier: MemoryTier::Reg,
                         logical_dtype,
-                        buf: a_buf,
-                    },
-                    GpuVal::F32 {
-                        shape: b_shape,
-                        buf: b_buf,
+                        buf,
+                    }),
+                    GpuVal::I32 { buf, .. } => Ok(GpuVal::I32 {
+                        shape: target_shape,
+                        tier: MemoryTier::Reg,
+                        buf,
+                    }),
+                    GpuVal::SubByte {
+                        dtype,
+                        layout,
+                        f32_buf,
+                        radix_buf,
                         ..
-                    },
-                ) = (a, b)
-                else {
-                    return Err(RuntimeError::InvalidArgument(
-                        "GPU Binary requires float tensors".to_owned(),
-                    ));
-                };
-                if a_shape != b_shape {
-                    return Err(RuntimeError::InvalidArgument(
-                        "GPU Binary shape mismatch".to_owned(),
-                    ));
-                }
-                let n: usize = a_shape.iter().product();
-                let out_buf = kernels.session.alloc_bytes(n * 4)?;
-                let op_code = match kind {
-                    BinaryOp::Add => 0,
-                    BinaryOp::Sub => 1,
-                    BinaryOp::Mul => 2,
-                    BinaryOp::Div => 3,
-                    BinaryOp::EqMask => 4,
-                };
-                kernels.elem_binary(a_buf, b_buf, &out_buf, n as u32, op_code, 0, 1)?;
-                *launches += 1;
-                GpuVal::F32 {
-                    shape: a_shape.clone(),
-                    tier: *tier,
-                    logical_dtype: *logical_dtype,
-                    buf: out_buf,
-                }
-            }
-            Op::Unary { kind, input } => {
-                let x = env.get(input).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing Unary input".to_owned())
-                })?;
-                let GpuVal::F32 {
-                    shape,
-                    tier,
-                    logical_dtype,
-                    buf: x_buf,
-                } = x
-                else {
-                    return Err(RuntimeError::InvalidArgument(
-                        "GPU Unary requires float tensor".to_owned(),
-                    ));
-                };
-                let n: usize = shape.iter().product();
-                let out_buf = kernels.session.alloc_bytes(n * 4)?;
-                let op_code = match kind {
-                    UnaryOp::Neg => 0,
-                    UnaryOp::Exp => 1,
-                    UnaryOp::Log => 2,
-                    UnaryOp::Rsqrt => 3,
-                    UnaryOp::Sin => 4,
-                    UnaryOp::Cos => 5,
-                    UnaryOp::Tanh => 6,
-                    UnaryOp::Relu => 7,
-                    UnaryOp::Silu => 8,
-                    UnaryOp::Gelu => 9,
-                    UnaryOp::GtZero => 10,
-                };
-                kernels.elem_unary(x_buf, &out_buf, n as u32, op_code)?;
-                *launches += 1;
-                GpuVal::F32 {
-                    shape: shape.clone(),
-                    tier: *tier,
-                    logical_dtype: *logical_dtype,
-                    buf: out_buf,
+                    } => Ok(GpuVal::SubByte {
+                        shape: target_shape,
+                        tier: MemoryTier::Reg,
+                        dtype,
+                        layout,
+                        f32_buf,
+                        radix_buf,
+                    }),
+                    GpuVal::Jagged(_) | GpuVal::Tuple(_) => Err(RuntimeError::InvalidArgument(
+                        "Reshape requires dense tensor".to_owned(),
+                    )),
                 }
             }
             Op::Transpose { input, dim0, dim1 } => {
-                let x = env.get(input).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing Transpose input".to_owned())
-                })?;
-                let GpuVal::F32 {
-                    shape,
-                    tier,
-                    logical_dtype,
-                    buf: x_buf,
-                } = x
-                else {
-                    return Err(RuntimeError::InvalidArgument(
-                        "GPU Transpose requires float tensor".to_owned(),
-                    ));
+                let src = self.get(*input)?.clone();
+                let (in_shape, _, _, in_buf) = src.as_b32_buf()?;
+                let (a0, a1) = if dim0 < dim1 {
+                    (*dim0, *dim1)
+                } else {
+                    (*dim1, *dim0)
                 };
-                if shape.len() != 2 || !((*dim0 == 0 && *dim1 == 1) || (*dim0 == 1 && *dim1 == 0)) {
-                    return Err(RuntimeError::InvalidArgument(
-                        "GPU Transpose supports 2D matrices directly".to_owned(),
-                    ));
+                let mut out_shape = in_shape.to_vec();
+                out_shape.swap(a0, a1);
+                let total: usize = out_shape.iter().product();
+                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                if in_shape.len() == 2 {
+                    k.transpose_f32(in_buf, &out_buf, in_shape[0] as u32, in_shape[1] as u32)?;
+                } else {
+                    let outer: usize = in_shape[..a0].iter().product();
+                    let d0 = in_shape[a0];
+                    let mid: usize = in_shape[a0 + 1..a1].iter().product();
+                    let d1 = in_shape[a1];
+                    let inner: usize = in_shape[a1 + 1..].iter().product();
+                    k.transpose_nd(
+                        in_buf,
+                        &out_buf,
+                        outer as u32,
+                        d0 as u32,
+                        mid as u32,
+                        d1 as u32,
+                        inner as u32,
+                    )?;
                 }
-                let (rows, cols) = (shape[0], shape[1]);
-                let out_buf = kernels.session.alloc_bytes(rows * cols * 4)?;
-                kernels.transpose_f32(x_buf, &out_buf, rows as u32, cols as u32)?;
-                *launches += 1;
-                GpuVal::F32 {
-                    shape: vec![cols, rows],
-                    tier: *tier,
-                    logical_dtype: *logical_dtype,
-                    buf: out_buf,
-                }
+                *self.launches += 1;
+                src.wrap_b32_like(out_shape, MemoryTier::Reg, out_buf)
             }
-            Op::Reduce { kind, input, axis } => {
-                let x = env.get(input).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing Reduce input".to_owned())
-                })?;
-                let GpuVal::F32 {
-                    shape,
-                    tier,
-                    logical_dtype,
-                    buf: x_buf,
-                } = x
-                else {
-                    return Err(RuntimeError::InvalidArgument(
-                        "GPU Reduce requires float tensor".to_owned(),
-                    ));
+            Op::Slice {
+                input,
+                axis,
+                start,
+                len,
+            } => {
+                let start_u64 = match start {
+                    SliceStart::Const(v) => *v,
+                    SliceStart::Dim(d) => resolve_dim_u64(d, &self.dim_env, self.func)?,
+                    SliceStart::LoopVar { var, scale, bias } => {
+                        let iv = *self.loop_env.get(var).ok_or_else(|| {
+                            RuntimeError::InvalidArgument(format!("unbound loop var `{var}`"))
+                        })?;
+                        iv.saturating_mul(*scale).saturating_add(*bias)
+                    }
                 };
-                if shape.len() != 2 || *axis != 1 {
-                    return Err(RuntimeError::InvalidArgument(
-                        "GPU Reduce fast-path handles 2D axis=1".to_owned(),
-                    ));
-                }
-                let (rows, cols) = (shape[0], shape[1]);
-                let out_buf = kernels.session.alloc_bytes(rows * 4)?;
-                let rk = match kind {
-                    ReduceKind::Sum => 0,
-                    ReduceKind::Max => 1,
-                    ReduceKind::Mean => 2,
-                };
-                kernels.reduce_row(x_buf, &out_buf, rows as u32, cols as u32, rk)?;
-                *launches += 1;
-                GpuVal::F32 {
-                    shape: vec![rows, 1],
-                    tier: *tier,
-                    logical_dtype: *logical_dtype,
-                    buf: out_buf,
-                }
+                let len_u = resolve_dim_u64(len, &self.dim_env, self.func)? as usize;
+                let src = self.get(*input)?.clone();
+                let (in_shape, _, _, in_buf) = src.as_b32_buf()?;
+                let outer: usize = in_shape[..*axis].iter().product();
+                let in_ax = in_shape[*axis];
+                let inner: usize = in_shape[*axis + 1..].iter().product();
+                let mut out_shape = in_shape.to_vec();
+                out_shape[*axis] = len_u;
+                let total: usize = out_shape.iter().product();
+                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                k.slice_nd(
+                    in_buf,
+                    &out_buf,
+                    outer as u32,
+                    in_ax as u32,
+                    len_u as u32,
+                    inner as u32,
+                    start_u64 as u32,
+                )?;
+                *self.launches += 1;
+                src.wrap_b32_like(out_shape, MemoryTier::Reg, out_buf)
+            }
+            Op::Concat { lhs, rhs, axis } => {
+                let l = self.get(*lhs)?.clone();
+                let r = self.get(*rhs)?.clone();
+                let (l_shape, _, _, l_buf) = l.as_b32_buf()?;
+                let (r_shape, _, _, r_buf) = r.as_b32_buf()?;
+                let outer: usize = l_shape[..*axis].iter().product();
+                let lhs_ax = l_shape[*axis];
+                let rhs_ax = r_shape[*axis];
+                let inner: usize = l_shape[*axis + 1..].iter().product();
+                let mut out_shape = l_shape.to_vec();
+                out_shape[*axis] = lhs_ax + rhs_ax;
+                let total: usize = out_shape.iter().product();
+                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                k.concat_nd(
+                    l_buf,
+                    r_buf,
+                    &out_buf,
+                    outer as u32,
+                    lhs_ax as u32,
+                    rhs_ax as u32,
+                    inner as u32,
+                )?;
+                *self.launches += 1;
+                l.wrap_b32_like(out_shape, MemoryTier::Reg, out_buf)
             }
             Op::Gather { src, indices, axis } => {
-                if *axis != 0 {
+                let sv = self.get(*src)?.clone();
+                let iv = self.get(*indices)?.clone();
+                let (s_shape, _, _, s_buf) = sv.as_b32_buf()?;
+                let GpuVal::I32 {
+                    shape: idx_shape,
+                    buf: idx_buf,
+                    ..
+                } = iv
+                else {
                     return Err(RuntimeError::InvalidArgument(
-                        "GPU Gather fast-path handles axis=0".to_owned(),
+                        "Gather indices must be I32 tensor".to_owned(),
                     ));
-                }
-                let s = env.get(src).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing Gather src".to_owned())
-                })?;
-                let idx = env.get(indices).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing Gather indices".to_owned())
-                })?;
+                };
+                let idx_len: usize = idx_shape.iter().product();
+                let outer: usize = s_shape[..*axis].iter().product();
+                let src_ax = s_shape[*axis];
+                let inner: usize = s_shape[*axis + 1..].iter().product();
+                let mut out_shape = s_shape.to_vec();
+                out_shape[*axis] = idx_len;
+                let total: usize = out_shape.iter().product();
+                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                k.gather_nd(
+                    s_buf,
+                    &idx_buf,
+                    &out_buf,
+                    outer as u32,
+                    src_ax as u32,
+                    idx_len as u32,
+                    inner as u32,
+                )?;
+                *self.launches += 1;
+                sv.wrap_b32_like(out_shape, MemoryTier::Reg, out_buf)
+            }
+            Op::ScatterAdd {
+                dst,
+                indices,
+                src,
+                axis,
+            } => {
+                let dv = self.get(*dst)?.clone();
+                let sv = self.get(*src)?.clone();
+                let iv = self.get(*indices)?.clone();
                 let (
                     GpuVal::F32 {
-                        shape: s_shape,
-                        tier,
+                        shape: d_shape,
                         logical_dtype,
-                        buf: s_buf,
+                        buf: d_buf,
+                        ..
                     },
+                    GpuVal::F32 { buf: s_buf, .. },
                     GpuVal::I32 {
                         shape: idx_shape,
                         buf: idx_buf,
                         ..
                     },
-                ) = (s, idx)
+                ) = (&dv, &sv, &iv)
                 else {
                     return Err(RuntimeError::InvalidArgument(
-                        "GPU Gather requires float table + i32 indices".to_owned(),
+                        "ScatterAdd requires float dst/src and I32 indices".to_owned(),
                     ));
                 };
-                if s_shape.len() != 2 || idx_shape.len() != 1 {
-                    return Err(RuntimeError::InvalidArgument(
-                        "GPU Gather requires 2D table and 1D indices".to_owned(),
-                    ));
-                }
-                let t_len = idx_shape[0];
-                let d_dim = s_shape[1];
-                let out_buf = kernels.session.alloc_bytes(t_len * d_dim * 4)?;
-                kernels.embed_gather(s_buf, idx_buf, &out_buf, t_len as u32, d_dim as u32)?;
-                *launches += 1;
-                GpuVal::F32 {
-                    shape: vec![t_len, d_dim],
-                    tier: *tier,
+                let total: usize = d_shape.iter().product();
+                let out_buf = Rc::new(s.alloc_bytes(total * 4)?);
+                out_buf.copy_from_device(d_buf, total * 4)?;
+                let outer: usize = d_shape[..*axis].iter().product();
+                let dst_ax = d_shape[*axis];
+                let idx_len: usize = idx_shape.iter().product();
+                let inner: usize = d_shape[*axis + 1..].iter().product();
+                k.scatter_add_nd(
+                    s_buf,
+                    idx_buf,
+                    &out_buf,
+                    outer as u32,
+                    dst_ax as u32,
+                    idx_len as u32,
+                    inner as u32,
+                )?;
+                *self.launches += 1;
+                Ok(GpuVal::F32 {
+                    shape: d_shape.clone(),
+                    tier: MemoryTier::Reg,
                     logical_dtype: *logical_dtype,
                     buf: out_buf,
-                }
+                })
             }
-            Op::Call { callee, args, .. } => {
-                let callee_fn = module.functions.get(*callee).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing callee FuncId".to_owned())
-                })?;
-                let mut sub_args = Vec::with_capacity(args.len());
-                for a_id in args {
-                    let gv = env.get(a_id).ok_or_else(|| {
-                        RuntimeError::InvalidArgument("missing Call argument".to_owned())
-                    })?;
-                    let RuntimeValue::Tensor(tv) = gv.to_host()? else {
-                        return Err(RuntimeError::InvalidArgument(
-                            "GPU Call expects tensor args".to_owned(),
-                        ));
-                    };
-                    sub_args.push(tv);
-                }
-                let sub_out =
-                    eval_function_gpu(kernels, module, &callee_fn.name, &sub_args, launches)?;
-                match sub_out {
-                    RuntimeValue::Tensor(tv) => upload_tensor(kernels.session, &tv)?,
-                    other => GpuVal::Host(other),
-                }
+            Op::RouteTopK { logits, top_k } => {
+                let lv = self.get(*logits)?.clone();
+                gpu_route_topk(k, &lv, *top_k, self.launches)
             }
-            Op::MakeTuple { elements } => {
-                let mut host_elems = Vec::with_capacity(elements.len());
-                for id in elements {
-                    let gv = env.get(id).ok_or_else(|| {
-                        RuntimeError::InvalidArgument("missing MakeTuple element".to_owned())
-                    })?;
-                    let RuntimeValue::Tensor(tv) = gv.to_host()? else {
-                        return Err(RuntimeError::InvalidArgument(
-                            "MakeTuple expects tensor elements".to_owned(),
-                        ));
-                    };
-                    host_elems.push(tv);
-                }
-                GpuVal::Host(RuntimeValue::Tuple(host_elems))
-            }
-            Op::TupleGet { tuple, index } => {
-                let gv = env.get(tuple).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("missing TupleGet operand".to_owned())
-                })?;
-                let RuntimeValue::Tuple(elems) = gv.to_host()? else {
+            Op::JaggedGather {
+                src,
+                route,
+                weighted,
+            } => {
+                let sv = self.get(*src)?.clone();
+                let rv = self.get(*route)?.clone();
+                let (
+                    GpuVal::F32 {
+                        shape: s_shape,
+                        logical_dtype,
+                        buf: s_buf,
+                        ..
+                    },
+                    GpuVal::Jagged(j),
+                ) = (&sv, &rv)
+                else {
                     return Err(RuntimeError::InvalidArgument(
-                        "TupleGet operand is not a tuple".to_owned(),
+                        "JaggedGather requires float [T, D] src and Jagged route".to_owned(),
                     ));
                 };
-                let item = elems.get(*index).ok_or_else(|| {
-                    RuntimeError::InvalidArgument("TupleGet index out of bounds".to_owned())
+                let d = s_shape[1];
+                let total_slots = j.num_tokens * j.top_k;
+                let out_buf = Rc::new(s.alloc_bytes(total_slots * d * 4)?);
+                k.jagged_gather_gen(
+                    s_buf,
+                    &j.tok_ids,
+                    &j.gates,
+                    &out_buf,
+                    total_slots as u32,
+                    d as u32,
+                    *weighted,
+                )?;
+                *self.launches += 1;
+                Ok(GpuVal::Jagged(GpuJagged {
+                    dtype: *logical_dtype,
+                    tier: MemoryTier::Reg,
+                    num_tokens: j.num_tokens,
+                    num_experts: j.num_experts,
+                    top_k: j.top_k,
+                    hidden_dim: Some(d),
+                    offsets: Rc::clone(&j.offsets),
+                    tok_ids: Rc::clone(&j.tok_ids),
+                    exp_ids: Rc::clone(&j.exp_ids),
+                    gates: Rc::clone(&j.gates),
+                    data: Some(out_buf),
+                }))
+            }
+            Op::GroupedMatMul { lhs, rhs } => {
+                let lv = self.get(*lhs)?.clone();
+                let rv = self.get(*rhs)?.clone();
+                let (
+                    GpuVal::Jagged(j),
+                    GpuVal::F32 {
+                        shape: w_shape,
+                        buf: w_buf,
+                        ..
+                    },
+                ) = (&lv, &rv)
+                else {
+                    return Err(RuntimeError::InvalidArgument(
+                        "GroupedMatMul requires Jagged lhs and 3D float rhs".to_owned(),
+                    ));
+                };
+                let d_in = j.hidden_dim.ok_or_else(|| {
+                    RuntimeError::InvalidArgument("GroupedMatMul lhs missing hidden_dim".to_owned())
                 })?;
-                upload_tensor(kernels.session, item)?
+                let x_buf = j.data.as_ref().ok_or_else(|| {
+                    RuntimeError::InvalidArgument("GroupedMatMul lhs missing data".to_owned())
+                })?;
+                let d_out = w_shape[2];
+                let total_slots = j.num_tokens * j.top_k;
+                let out_buf = Rc::new(s.alloc_bytes(total_slots * d_out * 4)?);
+                let max_toks = j.num_tokens.max(1) as u32;
+                k.jagged_moe_f32(
+                    x_buf,
+                    &j.offsets,
+                    w_buf,
+                    &out_buf,
+                    d_in as u32,
+                    d_out as u32,
+                    max_toks,
+                    j.num_experts as u32,
+                )?;
+                *self.launches += 1;
+                Ok(GpuVal::Jagged(GpuJagged {
+                    dtype: j.dtype,
+                    tier: MemoryTier::Reg,
+                    num_tokens: j.num_tokens,
+                    num_experts: j.num_experts,
+                    top_k: j.top_k,
+                    hidden_dim: Some(d_out),
+                    offsets: Rc::clone(&j.offsets),
+                    tok_ids: Rc::clone(&j.tok_ids),
+                    exp_ids: Rc::clone(&j.exp_ids),
+                    gates: Rc::clone(&j.gates),
+                    data: Some(out_buf),
+                }))
             }
-            Op::Broadcast { .. }
-            | Op::Reshape { .. }
-            | Op::Slice { .. }
-            | Op::Concat { .. }
-            | Op::ScatterAdd { .. }
-            | Op::PackT158 { .. }
-            | Op::PackT158Layout { .. }
-            | Op::UnpackSubByte { .. }
-            | Op::PackSubByte { .. }
-            | Op::RouteTopK { .. }
-            | Op::JaggedGather { .. }
-            | Op::GroupedMatMul { .. }
-            | Op::GroupedMatMulGradW { .. }
-            | Op::JaggedScatterAdd { .. }
-            | Op::RouteTopKGrad { .. }
-            | Op::JaggedFill { .. }
-            | Op::ForLoop { .. } => {
-                return Err(RuntimeError::InvalidArgument(format!(
-                    "op `{:?}` delegates to specialized runtime/oracle path",
-                    std::mem::discriminant(&inst.op)
-                )));
+            Op::GroupedMatMulGradW { lhs, grad_out } => {
+                let lv = self.get(*lhs)?.clone();
+                let gv = self.get(*grad_out)?.clone();
+                let (GpuVal::Jagged(jl), GpuVal::Jagged(jg)) = (&lv, &gv) else {
+                    return Err(RuntimeError::InvalidArgument(
+                        "GroupedMatMulGradW requires Jagged lhs & grad_out".to_owned(),
+                    ));
+                };
+                let d_in = jl.hidden_dim.ok_or_else(|| {
+                    RuntimeError::InvalidArgument("missing d_in in GroupedMatMulGradW".to_owned())
+                })?;
+                let d_out = jg.hidden_dim.ok_or_else(|| {
+                    RuntimeError::InvalidArgument("missing d_out in GroupedMatMulGradW".to_owned())
+                })?;
+                let x_buf = jl
+                    .data
+                    .as_ref()
+                    .ok_or_else(|| RuntimeError::InvalidArgument("missing lhs data".to_owned()))?;
+                let g_buf = jg.data.as_ref().ok_or_else(|| {
+                    RuntimeError::InvalidArgument("missing grad_out data".to_owned())
+                })?;
+                let dw_buf = Rc::new(s.alloc_bytes(jl.num_experts * d_in * d_out * 4)?);
+                k.grouped_mm_grad_w(
+                    x_buf,
+                    g_buf,
+                    &jl.offsets,
+                    &dw_buf,
+                    d_in as u32,
+                    d_out as u32,
+                    jl.num_experts as u32,
+                )?;
+                *self.launches += 1;
+                Ok(GpuVal::F32 {
+                    shape: vec![jl.num_experts, d_in, d_out],
+                    tier: MemoryTier::Reg,
+                    logical_dtype: jl.dtype,
+                    buf: dw_buf,
+                })
             }
+            Op::JaggedScatterAdd {
+                src,
+                route,
+                weighted,
+            } => {
+                let sv = self.get(*src)?.clone();
+                let rv = self.get(*route)?.clone();
+                let (GpuVal::Jagged(js), GpuVal::Jagged(jr)) = (&sv, &rv) else {
+                    return Err(RuntimeError::InvalidArgument(
+                        "JaggedScatterAdd requires Jagged src and route".to_owned(),
+                    ));
+                };
+                let d = js.hidden_dim.ok_or_else(|| {
+                    RuntimeError::InvalidArgument("JaggedScatterAdd missing hidden_dim".to_owned())
+                })?;
+                let s_buf = js.data.as_ref().ok_or_else(|| {
+                    RuntimeError::InvalidArgument("JaggedScatterAdd missing data".to_owned())
+                })?;
+                let out_len = jr.num_tokens * d;
+                let out_buf = Rc::new(s.alloc_bytes(out_len * 4)?);
+                k.fill_f32(&out_buf, 0.0, out_len as u32)?;
+                *self.launches += 1;
+                let total_slots = jr.num_tokens * jr.top_k;
+                k.jagged_scatter_add_gen(
+                    s_buf,
+                    &jr.tok_ids,
+                    &jr.gates,
+                    &out_buf,
+                    total_slots as u32,
+                    d as u32,
+                    *weighted,
+                )?;
+                *self.launches += 1;
+                Ok(GpuVal::F32 {
+                    shape: vec![jr.num_tokens, d],
+                    tier: MemoryTier::Reg,
+                    logical_dtype: js.dtype,
+                    buf: out_buf,
+                })
+            }
+            Op::RouteTopKGrad {
+                routed_out,
+                grad_y,
+                route,
+            } => {
+                let ro = self.get(*routed_out)?.clone();
+                let gy = self.get(*grad_y)?.clone();
+                let rt = self.get(*route)?.clone();
+                let (
+                    GpuVal::Jagged(jro),
+                    GpuVal::F32 {
+                        logical_dtype,
+                        buf: gy_buf,
+                        ..
+                    },
+                    GpuVal::Jagged(jrt),
+                ) = (&ro, &gy, &rt)
+                else {
+                    return Err(RuntimeError::InvalidArgument(
+                        "RouteTopKGrad expects Jagged routed_out, float grad_y, Jagged route"
+                            .to_owned(),
+                    ));
+                };
+                let d = jro.hidden_dim.ok_or_else(|| {
+                    RuntimeError::InvalidArgument("RouteTopKGrad missing hidden_dim".to_owned())
+                })?;
+                let ro_buf = jro.data.as_ref().ok_or_else(|| {
+                    RuntimeError::InvalidArgument("RouteTopKGrad missing data".to_owned())
+                })?;
+                let total_slots = jrt.num_tokens * jrt.top_k;
+                let slot_dg = s.alloc_bytes(total_slots * 4)?;
+                let tok_wsum = s.alloc_bytes(jrt.num_tokens * 4)?;
+                k.fill_f32(&tok_wsum, 0.0, jrt.num_tokens as u32)?;
+                *self.launches += 1;
+                k.route_grad_dot(
+                    ro_buf,
+                    gy_buf,
+                    &jrt.tok_ids,
+                    &jrt.gates,
+                    &slot_dg,
+                    &tok_wsum,
+                    total_slots as u32,
+                    d as u32,
+                )?;
+                *self.launches += 1;
+                let d_logits = Rc::new(s.alloc_bytes(jrt.num_tokens * jrt.num_experts * 4)?);
+                k.fill_f32(&d_logits, 0.0, (jrt.num_tokens * jrt.num_experts) as u32)?;
+                *self.launches += 1;
+                k.route_grad_finish(
+                    &jrt.tok_ids,
+                    &jrt.exp_ids,
+                    &jrt.gates,
+                    &slot_dg,
+                    &tok_wsum,
+                    &d_logits,
+                    total_slots as u32,
+                    jrt.num_experts as u32,
+                )?;
+                *self.launches += 1;
+                Ok(GpuVal::F32 {
+                    shape: vec![jrt.num_tokens, jrt.num_experts],
+                    tier: MemoryTier::Reg,
+                    logical_dtype: *logical_dtype,
+                    buf: d_logits,
+                })
+            }
+            Op::JaggedFill { like, scalar } => {
+                let lv = self.get(*like)?.clone();
+                let GpuVal::Jagged(j) = lv else {
+                    return Err(RuntimeError::InvalidArgument(
+                        "JaggedFill expects Jagged operand".to_owned(),
+                    ));
+                };
+                let d = j.hidden_dim.ok_or_else(|| {
+                    RuntimeError::InvalidArgument("JaggedFill missing hidden_dim".to_owned())
+                })?;
+                let n = j.num_tokens * j.top_k * d;
+                let buf = Rc::new(s.alloc_bytes(n * 4)?);
+                k.fill_f32(&buf, *scalar as f32, n as u32)?;
+                *self.launches += 1;
+                Ok(GpuVal::Jagged(GpuJagged {
+                    data: Some(buf),
+                    ..j
+                }))
+            }
+            Op::MakeTuple { elements } => {
+                let mut out = Vec::with_capacity(elements.len());
+                for &id in elements {
+                    out.push(self.get(id)?.clone());
+                }
+                Ok(GpuVal::Tuple(out))
+            }
+            Op::TupleGet { tuple, index } => {
+                let GpuVal::Tuple(elems) = self.get(*tuple)? else {
+                    return Err(RuntimeError::InvalidArgument(
+                        "TupleGet expects Tuple operand".to_owned(),
+                    ));
+                };
+                elems.get(*index).cloned().ok_or_else(|| {
+                    RuntimeError::InvalidArgument("TupleGet index out of bounds".to_owned())
+                })
+            }
+            Op::ForLoop {
+                start,
+                end,
+                step,
+                init_args,
+                body,
+            } => {
+                let s_val = resolve_dim_u64(start, &self.dim_env, self.func)?;
+                let e_val = resolve_dim_u64(end, &self.dim_env, self.func)?;
+                let st_val = resolve_dim_u64(step, &self.dim_env, self.func)?;
+                if st_val == 0 {
+                    return Err(RuntimeError::InvalidArgument(
+                        "for loop step is 0".to_owned(),
+                    ));
+                }
+                let mut carried = Vec::with_capacity(init_args.len());
+                for &aid in init_args {
+                    carried.push(self.get(aid)?.clone());
+                }
+                let prev_iv = self.loop_env.get(&body.iv).copied();
+                let mut cur = s_val;
+                while cur < e_val {
+                    self.loop_env.insert(body.iv.clone(), cur);
+                    for (&pvid, val) in body.iter_params.iter().zip(&carried) {
+                        self.env.insert(pvid, val.clone());
+                    }
+                    self.eval_insts(&body.insts)?;
+                    let mut next_carried = Vec::with_capacity(body.yield_values.len());
+                    for &yvid in &body.yield_values {
+                        next_carried.push(self.get(yvid)?.clone());
+                    }
+                    carried = next_carried;
+                    cur = cur.saturating_add(st_val);
+                }
+                if let Some(prev) = prev_iv {
+                    self.loop_env.insert(body.iv.clone(), prev);
+                } else {
+                    self.loop_env.remove(&body.iv);
+                }
+                if carried.len() == 1 {
+                    carried.into_iter().next().ok_or_else(|| {
+                        RuntimeError::InvalidArgument("empty loop carried state".to_owned())
+                    })
+                } else {
+                    Ok(GpuVal::Tuple(carried))
+                }
+            }
+            Op::Call {
+                callee,
+                dim_args,
+                args,
+            } => {
+                let callee_fn = self.module.functions.get(*callee).ok_or_else(|| {
+                    RuntimeError::InvalidArgument("missing callee FuncId".to_owned())
+                })?;
+                let mut callee_dim_env = BTreeMap::new();
+                for (dp, da) in callee_fn.dim_params.iter().zip(dim_args) {
+                    let resolved = da.substitute(&self.dim_env).ok_or_else(|| {
+                        RuntimeError::InvalidArgument(format!(
+                            "failed dim arg substitution `{da}` calling `@{}`",
+                            callee_fn.name
+                        ))
+                    })?;
+                    callee_dim_env.insert(dp.id, resolved);
+                }
+                let mut sub_args = Vec::with_capacity(args.len());
+                for &a_id in args {
+                    sub_args.push(self.get(a_id)?.clone());
+                }
+                eval_function_gpu_vals(
+                    self.kernels,
+                    self.module,
+                    &callee_fn.name,
+                    &sub_args,
+                    Some(&callee_dim_env),
+                    self.launches,
+                )
+            }
+        }
+    }
+
+    fn eval_pack_subbyte(
+        &mut self,
+        input: ValueId,
+        dtype: DType,
+        layout: TernaryLayout,
+    ) -> Result<GpuVal, RuntimeError> {
+        let GpuVal::F32 { shape, buf, .. } = self.get(input)?.clone() else {
+            return Err(RuntimeError::InvalidArgument(
+                "PackSubByte/PackT158 requires float tensor on GPU".to_owned(),
+            ));
         };
-        env.insert(inst.result, out_val);
-    }
-
-    let Terminator::Return(ret_id) = entry.terminator;
-    let ret_val = env
-        .get(&ret_id)
-        .ok_or_else(|| RuntimeError::InvalidArgument("missing return value".to_owned()))?;
-    ret_val.to_host()
-}
-
-fn concrete_shape(shape: &strata_types::Shape) -> Result<Vec<usize>, RuntimeError> {
-    let mut dims = Vec::with_capacity(shape.dims().len());
-    for d in shape.dims() {
-        match d {
-            DimExpr::Const(n) => dims.push(*n as usize),
-            other => {
+        let n: usize = shape.iter().product();
+        let q_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+        match dtype {
+            DType::T1_58 => self
+                .kernels
+                .quantize_subbyte_f32(&buf, &q_buf, n as u32, 0)?,
+            DType::U2 => self
+                .kernels
+                .quantize_subbyte_f32(&buf, &q_buf, n as u32, 1)?,
+            DType::Fp4 => self.kernels.quantize_mxfp4_f32(&buf, &q_buf, n as u32)?,
+            DType::F32 | DType::Bf16 | DType::I32 => {
                 return Err(RuntimeError::InvalidArgument(format!(
-                    "GPU executor requires concrete dimension, found `{other}`"
+                    "cannot pack non-subbyte dtype `{dtype}`"
                 )));
             }
         }
-    }
-    Ok(dims)
-}
-
-fn upload_tensor(session: &CudaSession, tv: &TensorValue) -> Result<GpuVal, RuntimeError> {
-    match &tv.data {
-        TensorData::F32(v) => Ok(GpuVal::F32 {
-            shape: tv.shape.clone(),
-            tier: tv.tier,
-            logical_dtype: DType::F32,
-            buf: session.alloc_and_upload_f32(v)?,
-        }),
-        TensorData::Bf16(v) => {
-            let f32s: Vec<f32> = v.iter().map(|b| b.to_f32()).collect();
-            Ok(GpuVal::F32 {
-                shape: tv.shape.clone(),
-                tier: tv.tier,
-                logical_dtype: DType::Bf16,
-                buf: session.alloc_and_upload_f32(&f32s)?,
-            })
-        }
-        TensorData::T1_58(p) => {
-            let radix = if p.layout() == TernaryLayout::Radix3x5 {
-                p.clone()
-            } else {
-                p.convert_layout(TernaryLayout::Radix3x5)
-                    .map_err(|e| RuntimeError::InvalidArgument(e.to_string()))?
-            };
-            let bytes = radix.storage_bytes_slice().ok_or_else(|| {
-                RuntimeError::InvalidArgument("missing Radix3x5 bytes".to_owned())
-            })?;
-            Ok(GpuVal::T158 {
-                shape: tv.shape.clone(),
-                tier: tv.tier,
-                buf: session.alloc_and_upload_u8(bytes)?,
-                packed: radix,
-            })
-        }
-        TensorData::I32(v) => {
-            let u32s: Vec<u32> = v.iter().map(|&x| x as u32).collect();
-            Ok(GpuVal::I32 {
-                shape: tv.shape.clone(),
-                tier: tv.tier,
-                buf: session.alloc_and_upload_u32(&u32s)?,
-            })
-        }
-        TensorData::U2(_) | TensorData::Fp4(_) => {
-            Ok(GpuVal::Host(RuntimeValue::Tensor(tv.clone())))
-        }
-    }
-}
-
-fn upload_const(
-    session: &CudaSession,
-    data: &ConstTensorData,
-    shape: Vec<usize>,
-    tier: MemoryTier,
-) -> Result<GpuVal, RuntimeError> {
-    let tv = TensorValue {
-        shape,
-        tier,
-        data: match data {
-            ConstTensorData::F32(v) => TensorData::F32(v.clone()),
-            ConstTensorData::Bf16(v) => TensorData::Bf16(v.clone()),
-            ConstTensorData::T1_58(p) => TensorData::T1_58(p.clone()),
-            ConstTensorData::U2(p) => TensorData::U2(p.clone()),
-            ConstTensorData::Fp4(p) => TensorData::Fp4(p.clone()),
-            ConstTensorData::I32(v) => TensorData::I32(v.clone()),
-        },
-    };
-    upload_tensor(session, &tv)
-}
-
-fn clone_gpu_val_with_tier(
-    session: &CudaSession,
-    src: &GpuVal,
-    tier: MemoryTier,
-) -> Result<GpuVal, RuntimeError> {
-    match src {
-        GpuVal::F32 {
+        *self.launches += 1;
+        Ok(GpuVal::SubByte {
             shape,
-            logical_dtype,
-            buf,
-            ..
-        } => {
-            let len: usize = shape.iter().product();
-            let host = buf.copy_to_host_f32(len)?;
-            Ok(GpuVal::F32 {
-                shape: shape.clone(),
-                tier,
-                logical_dtype: *logical_dtype,
-                buf: session.alloc_and_upload_f32(&host)?,
-            })
-        }
-        GpuVal::T158 {
-            shape, packed, buf, ..
-        } => {
-            let bytes = buf.copy_to_host_u8(buf.byte_len())?;
-            Ok(GpuVal::T158 {
-                shape: shape.clone(),
-                tier,
-                packed: packed.clone(),
-                buf: session.alloc_and_upload_u8(&bytes)?,
-            })
-        }
-        GpuVal::I32 { shape, buf, .. } => {
-            let len: usize = shape.iter().product();
-            let host = buf.copy_to_host_u32(len)?;
-            Ok(GpuVal::I32 {
-                shape: shape.clone(),
-                tier,
-                buf: session.alloc_and_upload_u32(&host)?,
-            })
-        }
-        GpuVal::Host(rv) => Ok(GpuVal::Host(rv.clone())),
+            tier: MemoryTier::Reg,
+            dtype,
+            layout,
+            f32_buf: q_buf,
+            radix_buf: None,
+        })
     }
-}
 
-#[allow(dead_code)]
-fn _check_vty_exhaustive(v: &ValueType) -> bool {
-    match v {
-        ValueType::Tensor(_) | ValueType::Jagged(_) | ValueType::Tuple(_) => true,
+    fn eval_matmul(&mut self, lhs: ValueId, rhs: ValueId) -> Result<GpuVal, RuntimeError> {
+        let GpuVal::F32 {
+            shape: a_shape,
+            logical_dtype: a_dt,
+            buf: a_buf,
+            ..
+        } = self.get(lhs)?.clone()
+        else {
+            return Err(RuntimeError::InvalidArgument(
+                "MatMul lhs must be float tensor on GPU".to_owned(),
+            ));
+        };
+        let rank = a_shape.len();
+        if rank < 2 {
+            return Err(RuntimeError::InvalidArgument(
+                "MatMul requires rank >= 2".to_owned(),
+            ));
+        }
+        let m = a_shape[rank - 2];
+        let k_dim = a_shape[rank - 1];
+        let s = self.kernels.session;
+
+        // 2D fast path: fused M9 Zero-Div Radix3x5 GPU kernel when RHS came from packed T158!
+        if rank == 2
+            && let Some(&packed_id) = self.t158_sources.get(&rhs)
+            && let Ok(GpuVal::SubByte {
+                shape: b_shape,
+                radix_buf: Some((packed, b_buf)),
+                ..
+            }) = self.get(packed_id)
+            && b_shape.len() == 2
+            && packed.layout() == TernaryLayout::Radix3x5
+        {
+            let n = b_shape[1];
+            let out_buf = Rc::new(s.alloc_bytes(m * n * 4)?);
+            self.kernels.t158_radix_f32(
+                &a_buf,
+                b_buf,
+                &out_buf,
+                m as u32,
+                k_dim as u32,
+                n as u32,
+            )?;
+            *self.launches += 1;
+            if a_dt == DType::Bf16 {
+                self.kernels
+                    .round_bf16_f32(&out_buf, &out_buf, (m * n) as u32)?;
+                *self.launches += 1;
+            }
+            return Ok(GpuVal::F32 {
+                shape: vec![m, n],
+                tier: MemoryTier::Reg,
+                logical_dtype: a_dt,
+                buf: out_buf,
+            });
+        }
+
+        let GpuVal::F32 {
+            shape: b_shape,
+            buf: b_buf,
+            ..
+        } = self.get(rhs)?.clone()
+        else {
+            return Err(RuntimeError::InvalidArgument(
+                "MatMul rhs must be float tensor on GPU".to_owned(),
+            ));
+        };
+        let n = b_shape[rank - 1];
+        let batches: usize = a_shape[..rank - 2].iter().product();
+        let mut out_shape = a_shape[..rank - 2].to_vec();
+        out_shape.push(m);
+        out_shape.push(n);
+        let out_buf = Rc::new(s.alloc_bytes(batches * m * n * 4)?);
+        if rank == 2 {
+            self.kernels
+                .gemm_f32(&a_buf, &b_buf, &out_buf, m as u32, k_dim as u32, n as u32)?;
+        } else {
+            self.kernels.batched_gemm_f32(
+                &a_buf,
+                &b_buf,
+                &out_buf,
+                batches as u32,
+                m as u32,
+                k_dim as u32,
+                n as u32,
+            )?;
+        }
+        *self.launches += 1;
+        if a_dt == DType::Bf16 {
+            self.kernels
+                .round_bf16_f32(&out_buf, &out_buf, (batches * m * n) as u32)?;
+            *self.launches += 1;
+        }
+        Ok(GpuVal::F32 {
+            shape: out_shape,
+            tier: MemoryTier::Reg,
+            logical_dtype: a_dt,
+            buf: out_buf,
+        })
+    }
+
+    fn eval_binary(
+        &mut self,
+        kind: BinaryOp,
+        lhs: ValueId,
+        rhs: ValueId,
+    ) -> Result<GpuVal, RuntimeError> {
+        let op_code = match kind {
+            BinaryOp::Add => 0,
+            BinaryOp::Sub => 1,
+            BinaryOp::Mul => 2,
+            BinaryOp::Div => 3,
+            BinaryOp::EqMask => 4,
+        };
+        let lv = self.get(lhs)?.clone();
+        let rv = self.get(rhs)?.clone();
+        match (lv, rv) {
+            (
+                GpuVal::F32 {
+                    shape,
+                    tier,
+                    logical_dtype,
+                    buf: a_buf,
+                },
+                GpuVal::F32 { buf: b_buf, .. },
+            ) => {
+                let n: usize = shape.iter().product();
+                let out_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+                self.kernels
+                    .elem_binary(&a_buf, &b_buf, &out_buf, n as u32, op_code, 0, 1)?;
+                *self.launches += 1;
+                if logical_dtype == DType::Bf16 {
+                    self.kernels.round_bf16_f32(&out_buf, &out_buf, n as u32)?;
+                    *self.launches += 1;
+                }
+                Ok(GpuVal::F32 {
+                    shape,
+                    tier,
+                    logical_dtype,
+                    buf: out_buf,
+                })
+            }
+            (GpuVal::Jagged(jl), GpuVal::Jagged(jr)) => {
+                let d = jl.hidden_dim.ok_or_else(|| {
+                    RuntimeError::InvalidArgument("Jagged Binary missing hidden_dim".to_owned())
+                })?;
+                let a_buf = jl.data.as_ref().ok_or_else(|| {
+                    RuntimeError::InvalidArgument("Jagged Binary missing lhs data".to_owned())
+                })?;
+                let b_buf = jr.data.as_ref().ok_or_else(|| {
+                    RuntimeError::InvalidArgument("Jagged Binary missing rhs data".to_owned())
+                })?;
+                let n = jl.num_tokens * jl.top_k * d;
+                let out_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+                self.kernels
+                    .elem_binary(a_buf, b_buf, &out_buf, n as u32, op_code, 0, 1)?;
+                *self.launches += 1;
+                Ok(GpuVal::Jagged(GpuJagged {
+                    data: Some(out_buf),
+                    ..jl
+                }))
+            }
+            _ => Err(RuntimeError::InvalidArgument(
+                "GPU Binary expects matching float Tensor or Jagged operands".to_owned(),
+            )),
+        }
+    }
+
+    fn eval_unary(&mut self, kind: UnaryOp, input: ValueId) -> Result<GpuVal, RuntimeError> {
+        let op_code = match kind {
+            UnaryOp::Neg => 0,
+            UnaryOp::Exp => 1,
+            UnaryOp::Log => 2,
+            UnaryOp::Rsqrt => 3,
+            UnaryOp::Sin => 4,
+            UnaryOp::Cos => 5,
+            UnaryOp::Tanh => 6,
+            UnaryOp::Relu => 7,
+            UnaryOp::Silu => 8,
+            UnaryOp::Gelu => 9,
+            UnaryOp::GtZero => 10,
+        };
+        match self.get(input)?.clone() {
+            GpuVal::F32 {
+                shape,
+                tier,
+                logical_dtype,
+                buf: x_buf,
+            } => {
+                let n: usize = shape.iter().product();
+                let out_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+                self.kernels
+                    .elem_unary(&x_buf, &out_buf, n as u32, op_code)?;
+                *self.launches += 1;
+                if logical_dtype == DType::Bf16 {
+                    self.kernels.round_bf16_f32(&out_buf, &out_buf, n as u32)?;
+                    *self.launches += 1;
+                }
+                Ok(GpuVal::F32 {
+                    shape,
+                    tier,
+                    logical_dtype,
+                    buf: out_buf,
+                })
+            }
+            GpuVal::Jagged(j) => {
+                let d = j.hidden_dim.ok_or_else(|| {
+                    RuntimeError::InvalidArgument("Jagged Unary missing hidden_dim".to_owned())
+                })?;
+                let x_buf = j.data.as_ref().ok_or_else(|| {
+                    RuntimeError::InvalidArgument("Jagged Unary missing data".to_owned())
+                })?;
+                let n = j.num_tokens * j.top_k * d;
+                let out_buf = Rc::new(self.kernels.session.alloc_bytes(n * 4)?);
+                self.kernels
+                    .elem_unary(x_buf, &out_buf, n as u32, op_code)?;
+                *self.launches += 1;
+                Ok(GpuVal::Jagged(GpuJagged {
+                    data: Some(out_buf),
+                    ..j
+                }))
+            }
+            _ => Err(RuntimeError::InvalidArgument(
+                "GPU Unary expects float Tensor or Jagged operand".to_owned(),
+            )),
+        }
+    }
+
+    fn eval_reduce(
+        &mut self,
+        kind: ReduceKind,
+        input: ValueId,
+        axis: usize,
+    ) -> Result<GpuVal, RuntimeError> {
+        let GpuVal::F32 {
+            shape,
+            tier,
+            logical_dtype,
+            buf: x_buf,
+        } = self.get(input)?.clone()
+        else {
+            return Err(RuntimeError::InvalidArgument(
+                "GPU Reduce requires float tensor".to_owned(),
+            ));
+        };
+        let rk = match kind {
+            ReduceKind::Sum => 0,
+            ReduceKind::Max => 1,
+            ReduceKind::Mean => 2,
+        };
+        let outer: usize = shape[..axis].iter().product();
+        let axis_len = shape[axis];
+        let inner: usize = shape[axis + 1..].iter().product();
+        let mut out_shape = shape;
+        out_shape[axis] = 1;
+        let out_buf = Rc::new(self.kernels.session.alloc_bytes(outer * inner * 4)?);
+        if inner == 1 {
+            self.kernels
+                .reduce_row(&x_buf, &out_buf, outer as u32, axis_len as u32, rk)?;
+        } else {
+            self.kernels.reduce_nd(
+                &x_buf,
+                &out_buf,
+                outer as u32,
+                axis_len as u32,
+                inner as u32,
+                rk,
+            )?;
+        }
+        *self.launches += 1;
+        if logical_dtype == DType::Bf16 {
+            self.kernels
+                .round_bf16_f32(&out_buf, &out_buf, (outer * inner) as u32)?;
+            *self.launches += 1;
+        }
+        Ok(GpuVal::F32 {
+            shape: out_shape,
+            tier,
+            logical_dtype,
+            buf: out_buf,
+        })
     }
 }

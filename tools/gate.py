@@ -232,6 +232,7 @@ def main() -> int:
                 "bench/suites/transformer_step.str",
                 "examples/train_tiny_lm.str",
                 "examples/train_shakespeare_gpu.str",
+                "examples/custom_ssm_gpu.str",
             ],
         ),
         (

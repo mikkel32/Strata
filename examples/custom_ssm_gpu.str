@@ -1,0 +1,60 @@
+// Strata 3.0 Milestone 15 — Custom Recurrent Gated Linear SSM + t1.58 STE Fabric
+//
+// Proves Strata's zero-shortcuts general compiled-graph GPU executor & `CompiledGpuTrainer`:
+// This recurrent State-Space Model (SSM) architecture has ZERO hardcoded Rust runtime code —
+// `strata-autodiff` compiles `@ssm_loss` -> verified `@ssm_loss_grad`, and `strata-runtime`
+// executes every op (including the bounded recurrent `for` loop, `slice`, `pack_t158_fast` STE,
+// `silu`, `tanh`, `matmul`, and GPU AdamW) 100% natively in GPU VRAM (`cpu_fallback_ops == 0`).
+fn ssm_forward(
+    x_hbm: Tensor<f32, [8, 16], HBM>,
+    w_in_hbm: Tensor<f32, [16, 16], HBM>,
+    w_decay_hbm: Tensor<f32, [16, 16], HBM>,
+    w_gate_hbm: Tensor<f32, [16, 16], HBM>,
+    w_out_master_hbm: Tensor<f32, [16, 16], HBM>,
+) -> Tensor<f32, [1, 16], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let w_in = load_reg(load_sram(w_in_hbm));
+    let w_decay = load_reg(load_sram(w_decay_hbm));
+    let w_gate = load_reg(load_sram(w_gate_hbm));
+    let w_out_q = store_hbm(store_sram(pack_t158_fast(load_reg(load_sram(w_out_master_hbm)))));
+    let w_out = unpack<f32>(load_reg(load_sram(w_out_q)));
+    let h0 = fill<f32, [1, 16], REG>(0.0);
+    let ones = fill<f32, [1, 16], REG>(1.0);
+    let half = fill<f32, [1, 16], REG>(0.5);
+    let h_final = for t in 0..8 step 1 init(h = h0) {
+        let xt = slice(x, 0, t, 1);
+        let u = matmul(xt, w_in);
+        let decay = mul(add(tanh(matmul(xt, w_decay)), ones), half);
+        let gate = silu(matmul(xt, w_gate));
+        let h_next = add(mul(decay, h), mul(gate, u));
+        yield h_next;
+    };
+    let y = matmul(h_final, w_out);
+    return store_hbm(store_sram(y));
+}
+
+fn ssm_loss(
+    x_hbm: Tensor<f32, [8, 16], HBM>,
+    target_hbm: Tensor<f32, [1, 16], HBM>,
+    w_in_hbm: Tensor<f32, [16, 16], HBM>,
+    w_decay_hbm: Tensor<f32, [16, 16], HBM>,
+    w_gate_hbm: Tensor<f32, [16, 16], HBM>,
+    w_out_master_hbm: Tensor<f32, [16, 16], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    let pred = load_reg(load_sram(ssm_forward(x_hbm, w_in_hbm, w_decay_hbm, w_gate_hbm, w_out_master_hbm)));
+    let tgt = load_reg(load_sram(target_hbm));
+    let diff = sub(pred, tgt);
+    let sq = mul(diff, diff);
+    let loss = reduce_mean(sq, 1);
+    return store_hbm(store_sram(loss));
+}
+
+fn main() -> Tensor<f32, [1, 1], HBM> {
+    let x = fill<f32, [8, 16], HBM>(0.25);
+    let tgt = fill<f32, [1, 16], HBM>(1.0);
+    let w_in = fill<f32, [16, 16], HBM>(0.15);
+    let w_decay = fill<f32, [16, 16], HBM>(0.1);
+    let w_gate = fill<f32, [16, 16], HBM>(0.2);
+    let w_out = fill<f32, [16, 16], HBM>(0.6);
+    return ssm_loss(x, tgt, w_in, w_decay, w_gate, w_out);
+}

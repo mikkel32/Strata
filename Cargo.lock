@@ -100,6 +100,7 @@ dependencies = [
 name = "strata-runtime"
 version = "0.1.0"
 dependencies = [
+ "strata-autodiff",
  "strata-codegen-cpu",
  "strata-codegen-ptx",
  "strata-ir",

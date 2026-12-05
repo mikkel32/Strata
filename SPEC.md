@@ -408,6 +408,17 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `strata_rt_flash_attn_fwd` (`Br=4, Bc=16`, `block=(32,4,1)`, `10 KiB` SRAM): 4-warp cooperative `K`/`V` SRAM tiling (`4x` KV HBM reduction), single-pass online softmax, zero `O(T^2)` HBM, saving only `O(T)` `LSE`.
   - `strata_rt_flash_attn_bwd` (`11 KiB` SRAM): single-pass recomputation of `p_ij = exp(q.k * scale - lse_i)` from `O(T)` `LSE` outputting exact `dq`, `dk`, `dv` (`<= 1e-4` vs `f64` oracle), wired directly into `GpuLmTrainer` for `hdim <= 64`.
 
+---
+
+## 20. Strata 3.0 Extensions — Milestone 15 (Zero-Shortcuts General Compiled-Graph GPU Executor & Autodiff Trainer)
+
+- **100% Native GPU Execution of ALL 31 `TensorIR` Opcodes (`emit_runtime_nd.rs`, `emit_runtime_moe.rs`, `executor.rs`):**
+  - Removes all CPU fallback paths (`cpu_fallback_ops == 0`), adding 18 verified general PTX kernels (`strata_rt_batched_gemm_f32`, `strata_rt_reduce_nd`, 5-factor `strata_rt_transpose_nd`, `strata_rt_broadcast_nd`, `strata_rt_slice_nd`, `strata_rt_concat_nd`, `strata_rt_gather_nd`, `strata_rt_scatter_add_nd`, `strata_rt_quantize_subbyte_f32`, `strata_rt_quantize_mxfp4_f32`, `strata_rt_jagged_moe_f32`, zero-stack `strata_rt_route_topk_select`, `strata_rt_route_csr_pack`, `strata_rt_jagged_gather_gen`, `strata_rt_jagged_scatter_add_gen`, `strata_rt_grouped_mm_grad_w`, `strata_rt_route_grad_dot`, `strata_rt_route_grad_finish`), all compiled with `0` spills across `sm_75`/`sm_80`/`sm_90`.
+  - Uses `Rc<DeviceBuffer>` zero-copy GPU value passing across `ForLoop`, `Call`, `MoveTier`, `Reshape`, `Cast`, `MakeTuple`, `TupleGet`, and `Jagged` CSR tensors.
+- **General Compiled-Graph GPU Autodiff Trainer (`CompiledGpuTrainer`, `strata run --train-fn <fn> [--vram-cap B]`):**
+  - Compiles any arbitrary `.str` loss function via `strata_autodiff::differentiate` (supporting `vram_cap` rematerialization) into verified `@<fn>_grad`, keeps trainable weights & AdamW `(m, v)` states persistently in GPU VRAM, updates weights in-place via `strata_rt_adamw_step`, and supports bit-exact `.safetensors` checkpointing.
+  - Demonstrated on `examples/custom_ssm_gpu.str` (Recurrent Gated Linear SSM + `t1.58` STE fabric with zero hardcoded Rust model code).
+
 
 
 

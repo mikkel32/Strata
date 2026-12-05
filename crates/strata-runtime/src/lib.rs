@@ -1,9 +1,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod compiled_trainer;
 pub mod dataset;
 pub mod executor;
+mod executor_ops;
 mod ffi;
 pub mod gpu_ops;
+mod gpu_ops_nd;
 pub mod safetensors;
 pub mod trainer;
 mod trainer_cpu;

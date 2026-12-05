@@ -33,7 +33,7 @@ impl<'a> GpuKernelLib<'a> {
         })
     }
 
-    fn launch(
+    pub(crate) fn launch(
         &self,
         name: &str,
         grid: (u32, u32, u32),

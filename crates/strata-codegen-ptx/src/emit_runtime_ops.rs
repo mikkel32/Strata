@@ -8,6 +8,8 @@ use strata_types::{DType, DimExpr, Shape};
 use crate::emit_flash_attn::emit_flash_attn_kernels;
 use crate::emit_gemm::{emit_tiled_gemm_entry, emit_unary_in_reg, ptx_f32_hex};
 use crate::emit_jagged_t158_mma::emit_jagged_t158_mma_entry;
+use crate::emit_runtime_moe::emit_runtime_moe_kernels;
+use crate::emit_runtime_nd::emit_runtime_nd_kernels;
 use crate::emit_runtime_nn::emit_runtime_nn_kernels;
 use crate::target::{PtxError, PtxTarget};
 use crate::verify::verify_ptx;
@@ -61,6 +63,12 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
 
     // 5. M14 SRAM-Tiled FlashAttention-2 Forward & Single-Pass LSE-Recomputed Backward (0 O(T^2) HBM).
     emit_flash_attn_kernels(&mut out);
+    out.push('\n');
+
+    // 6. M15 General N-D & Jagged MoE Runtime Kernels (ALL 31 TensorIR Ops 100% Native on GPU).
+    emit_runtime_nd_kernels(&mut out);
+    out.push('\n');
+    emit_runtime_moe_kernels(target, &mut out);
 
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)

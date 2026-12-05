@@ -3,6 +3,8 @@ mod emit_gemm;
 mod emit_jagged_t158_mma;
 mod emit_megakernel;
 mod emit_mma;
+mod emit_runtime_moe;
+mod emit_runtime_nd;
 mod emit_runtime_nn;
 mod emit_runtime_ops;
 mod emit_special;
@@ -407,6 +409,24 @@ mod tests {
                 "strata_rt_jagged_t158_tc(",
                 "strata_rt_flash_attn_fwd(",
                 "strata_rt_flash_attn_bwd(",
+                "strata_rt_batched_gemm_f32(",
+                "strata_rt_reduce_nd(",
+                "strata_rt_transpose_nd(",
+                "strata_rt_broadcast_nd(",
+                "strata_rt_slice_nd(",
+                "strata_rt_concat_nd(",
+                "strata_rt_gather_nd(",
+                "strata_rt_scatter_add_nd(",
+                "strata_rt_quantize_subbyte_f32(",
+                "strata_rt_quantize_mxfp4_f32(",
+                "strata_rt_jagged_moe_f32(",
+                "strata_rt_route_topk_select(",
+                "strata_rt_route_csr_pack(",
+                "strata_rt_jagged_gather_gen(",
+                "strata_rt_jagged_scatter_add_gen(",
+                "strata_rt_grouped_mm_grad_w(",
+                "strata_rt_route_grad_dot(",
+                "strata_rt_route_grad_finish(",
                 "strata_rt_transpose_f32(",
                 "strata_rt_f32_to_half(",
                 "strata_rt_quantize_t158_twobit(",
