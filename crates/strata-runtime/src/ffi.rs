@@ -37,6 +37,32 @@ pub const CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR: c_int = 81;
 pub const CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR: c_int = 82;
 pub const CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN: c_int = 97;
 pub const CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR: c_int = 106;
+pub const CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE: c_int = 108;
+pub const CU_DEVICE_ATTRIBUTE_MAX_ACCESS_POLICY_WINDOW_SIZE: c_int = 109;
+pub const CU_LIMIT_PERSISTING_L2_CACHE_SIZE: c_int = 0x06;
+pub const CU_STREAM_ATTRIBUTE_ACCESS_POLICY_WINDOW: c_int = 1;
+pub const CU_ACCESS_PROPERTY_NORMAL: c_int = 0;
+pub const CU_ACCESS_PROPERTY_STREAMING: c_int = 1;
+pub const CU_ACCESS_PROPERTY_PERSISTING: c_int = 2;
+
+/// Official CUDA Driver API `CUaccessPolicyWindow` layout for L2 cache persistence (`sm_80+`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CuAccessPolicyWindow {
+    pub base_ptr: *mut c_void,
+    pub num_bytes: usize,
+    pub hit_ratio: f32,
+    pub hit_prop: c_int,
+    pub miss_prop: c_int,
+}
+
+/// Official CUDA Driver API `CUstreamAttrValue` union wrapper (64-byte aligned container).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CuStreamAttrValue {
+    pub access_policy_window: CuAccessPolicyWindow,
+    pub _pad: [u64; 4],
+}
 pub const CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: c_int = 8;
 pub const CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: c_int = 9;
 pub const CU_SHAREDMEM_CARVEOUT_MAX_SHARED: c_int = 100;
@@ -74,6 +100,10 @@ pub type FnCuDevicePrimaryCtxRetain =
     unsafe extern "system" fn(*mut CuContext, CuDevice) -> CuResult;
 pub type FnCuDevicePrimaryCtxRelease = unsafe extern "system" fn(CuDevice) -> CuResult;
 pub type FnCuCtxSynchronize = unsafe extern "system" fn() -> CuResult;
+pub type FnCuCtxSetLimit = unsafe extern "system" fn(c_int, usize) -> CuResult;
+pub type FnCuCtxResetPersistingL2Cache = unsafe extern "system" fn() -> CuResult;
+pub type FnCuStreamSetAttribute =
+    unsafe extern "system" fn(CuStream, c_int, *const CuStreamAttrValue) -> CuResult;
 pub type FnCuMemAlloc = unsafe extern "system" fn(*mut CuDevicePtr, usize) -> CuResult;
 pub type FnCuMemFree = unsafe extern "system" fn(CuDevicePtr) -> CuResult;
 pub type FnCuMemHostAlloc = unsafe extern "system" fn(*mut *mut c_void, usize, c_uint) -> CuResult;
@@ -245,6 +275,9 @@ pub struct CudaApi {
     pub cu_device_primary_ctx_retain: FnCuDevicePrimaryCtxRetain,
     pub cu_device_primary_ctx_release: FnCuDevicePrimaryCtxRelease,
     pub cu_ctx_synchronize: FnCuCtxSynchronize,
+    pub cu_ctx_set_limit: Option<FnCuCtxSetLimit>,
+    pub cu_ctx_reset_persisting_l2_cache: Option<FnCuCtxResetPersistingL2Cache>,
+    pub cu_stream_set_attribute: Option<FnCuStreamSetAttribute>,
     pub cu_mem_alloc: FnCuMemAlloc,
     pub cu_mem_free: FnCuMemFree,
     pub cu_mem_host_alloc: FnCuMemHostAlloc,
@@ -342,6 +375,14 @@ impl CudaApi {
                         Some(c"cuDevicePrimaryCtxRelease"),
                     )?,
                     cu_ctx_synchronize: load_fn(lib, c"cuCtxSynchronize", None)?,
+                    cu_ctx_set_limit: load_fn(lib, c"cuCtxSetLimit", None).ok(),
+                    cu_ctx_reset_persisting_l2_cache: load_fn(
+                        lib,
+                        c"cuCtxResetPersistingL2Cache",
+                        None,
+                    )
+                    .ok(),
+                    cu_stream_set_attribute: load_fn(lib, c"cuStreamSetAttribute", None).ok(),
                     cu_mem_alloc: load_fn(lib, c"cuMemAlloc_v2", Some(c"cuMemAlloc"))?,
                     cu_mem_free: load_fn(lib, c"cuMemFree_v2", Some(c"cuMemFree"))?,
                     cu_mem_host_alloc: load_fn(lib, c"cuMemHostAlloc", None)?,

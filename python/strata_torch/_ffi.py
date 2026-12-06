@@ -44,9 +44,29 @@ def _candidate_lib_paths() -> list[pathlib.Path]:
 
 
 def find_library_path() -> pathlib.Path:
-    for p in _candidate_lib_paths():
+    env_override = os.environ.get("STRATA_PY_LIB")
+    if env_override:
+        p = pathlib.Path(env_override)
         if p.is_file():
             return p
+    names = {
+        "win32": ["strata_py.dll"],
+        "darwin": ["libstrata_py.dylib"],
+    }.get(sys.platform, ["libstrata_py.so"])
+    pkg_dir = pathlib.Path(__file__).resolve().parent
+    for name in names:
+        bundled = pkg_dir / name
+        if bundled.is_file():
+            return bundled
+    repo_root = pkg_dir.parent.parent
+    local_hits = [
+        repo_root / "target" / profile / name
+        for profile in ("release", "debug")
+        for name in names
+        if (repo_root / "target" / profile / name).is_file()
+    ]
+    if local_hits:
+        return max(local_hits, key=lambda p: p.stat().st_mtime)
     searched = "\n  ".join(str(p) for p in _candidate_lib_paths())
     raise StrataRuntimeError(
         "Could not find compiled `strata-py` shared library. Build it with "
@@ -825,6 +845,40 @@ class StrataLib:
             _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
         ]
         c.strata_py_rmsnorm_bwd.restype = _C_I32
+
+        # Milestone 45 — L2 Cache Persistence & Fine-Grained Block-Scaled FP8 (1x128 / 128x128)
+        c.strata_py_l2_persist_caps_json.argtypes = [ctypes.c_void_p, _C_SIZE]
+        c.strata_py_l2_persist_caps_json.restype = _C_I32
+
+        c.strata_py_l2_set_persist_limit.argtypes = [_C_U64, ctypes.POINTER(_C_U64)]
+        c.strata_py_l2_set_persist_limit.restype = _C_I32
+
+        c.strata_py_l2_pin_window.argtypes = [
+            _C_U64, _C_U64, _C_F32, _C_U32, _C_U64, ctypes.POINTER(_C_U32),
+        ]
+        c.strata_py_l2_pin_window.restype = _C_I32
+
+        c.strata_py_l2_clear_window.argtypes = [_C_U64]
+        c.strata_py_l2_clear_window.restype = _C_I32
+
+        c.strata_py_l2_reset_cache.argtypes = []
+        c.strata_py_l2_reset_cache.restype = _C_I32
+
+        c.strata_py_fp8_quant_1x128.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_fp8_quant_1x128.restype = _C_I32
+
+        c.strata_py_fp8_quant_128x128_e4m3.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_fp8_quant_128x128_e4m3.restype = _C_I32
+
+        c.strata_py_fp8_blockscaled_gemm.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_fp8_blockscaled_gemm.restype = _C_I32
 
     def check(self, code: int, op: str) -> None:
         if code != 0:

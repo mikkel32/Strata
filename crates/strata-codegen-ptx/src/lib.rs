@@ -8,6 +8,7 @@ mod emit_flash_attn;
 mod emit_flash_attn_tc;
 mod emit_flash_attn_tc_bwd;
 mod emit_fp8;
+mod emit_fp8_blockscaled;
 mod emit_fused;
 mod emit_fused_vit_block;
 mod emit_gated_recurrence;
@@ -55,6 +56,7 @@ pub use emit_convnext::emit_convnext_only_ptx;
 pub use emit_dinov3_proto_loss::emit_dinov3_proto_loss_only_ptx;
 pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
 pub use emit_fp8::emit_fp8_only_ptx;
+pub use emit_fp8_blockscaled::emit_fp8_blockscaled_only_ptx;
 pub use emit_fused::emit_fused_plans_ptx;
 pub use emit_fused_vit_block::emit_fused_vit_block_only_ptx;
 pub use emit_gated_recurrence::emit_gated_recurrence_only_ptx;
@@ -104,6 +106,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_convnext::emit_convnext_kernels(target, &mut out);
     out.push('\n');
     emit_fp8::emit_fp8_kernels(target, &mut out);
+    out.push('\n');
+    emit_fp8_blockscaled::emit_fp8_blockscaled_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

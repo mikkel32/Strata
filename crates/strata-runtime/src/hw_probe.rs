@@ -20,8 +20,9 @@ use strata_roofline::{GpuTarget, HardwareProfile};
 
 use crate::ffi::{
     CU_DEVICE_ATTRIBUTE_CLOCK_RATE, CU_DEVICE_ATTRIBUTE_GLOBAL_MEMORY_BUS_WIDTH,
-    CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR,
-    CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_BLOCK,
+    CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, CU_DEVICE_ATTRIBUTE_MAX_ACCESS_POLICY_WINDOW_SIZE,
+    CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR,
+    CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE, CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_BLOCK,
     CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR,
     CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK,
     CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN,
@@ -52,6 +53,8 @@ pub struct LiveHardwareProfile {
     pub max_sram_per_block_optin: u64,
     pub max_sram_per_sm: u64,
     pub l2_cache_bytes: u64,
+    pub max_persisting_l2_bytes: u64,
+    pub max_access_policy_window_bytes: u64,
     pub mem_bus_width_bits: u32,
     pub mem_clock_khz: u32,
     pub sm_clock_khz: u32,
@@ -61,6 +64,8 @@ pub struct LiveHardwareProfile {
     pub measured_l2_bw_gb_s: f64,
     pub measured_fp32_tflops: f64,
     pub measured_tc_tflops: f64,
+    pub supports_fp8_mma: bool,
+    pub measured_fp8_tflops_est: f64,
     pub probe_wall_ms: f64,
     pub from_cache: bool,
 }
@@ -87,6 +92,9 @@ impl LiveHardwareProfile {
             measured_l2_bw_gb_s: self.measured_l2_bw_gb_s,
             measured_fp32_tflops: self.measured_fp32_tflops,
             measured_tc_tflops: self.measured_tc_tflops,
+            measured_fp8_tflops: self.measured_fp8_tflops_est,
+            supports_fp8_mma: self.supports_fp8_mma,
+            max_persisting_l2_bytes: self.max_persisting_l2_bytes,
             total_vram_bytes: self.total_vram_bytes,
             free_vram_bytes: self.free_vram_bytes,
         }
@@ -141,6 +149,8 @@ impl LiveHardwareProfile {
                 "  \"max_sram_per_block_optin\": {},\n",
                 "  \"max_sram_per_sm\": {},\n",
                 "  \"l2_cache_bytes\": {},\n",
+                "  \"max_persisting_l2_bytes\": {},\n",
+                "  \"max_access_policy_window_bytes\": {},\n",
                 "  \"mem_bus_width_bits\": {},\n",
                 "  \"mem_clock_khz\": {},\n",
                 "  \"sm_clock_khz\": {},\n",
@@ -150,6 +160,8 @@ impl LiveHardwareProfile {
                 "  \"measured_l2_bw_gb_s\": {:.2},\n",
                 "  \"measured_fp32_tflops\": {:.3},\n",
                 "  \"measured_tc_tflops\": {:.3},\n",
+                "  \"supports_fp8_mma\": {},\n",
+                "  \"measured_fp8_tflops_est\": {:.3},\n",
                 "  \"probe_wall_ms\": {:.2},\n",
                 "  \"from_cache\": {}\n",
                 "}}\n"
@@ -172,6 +184,8 @@ impl LiveHardwareProfile {
             self.max_sram_per_block_optin,
             self.max_sram_per_sm,
             self.l2_cache_bytes,
+            self.max_persisting_l2_bytes,
+            self.max_access_policy_window_bytes,
             self.mem_bus_width_bits,
             self.mem_clock_khz,
             self.sm_clock_khz,
@@ -181,6 +195,8 @@ impl LiveHardwareProfile {
             self.measured_l2_bw_gb_s,
             self.measured_fp32_tflops,
             self.measured_tc_tflops,
+            self.supports_fp8_mma,
+            self.measured_fp8_tflops_est,
             self.probe_wall_ms,
             self.from_cache
         )
@@ -362,6 +378,19 @@ pub fn probe_live_hardware(
         CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE,
         4 * 1024 * 1024,
     ) as u64;
+    let max_persisting_l2_bytes = get_dev_attr(
+        session,
+        dev,
+        CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE,
+        0,
+    ) as u64;
+    let max_access_policy_window_bytes = get_dev_attr(
+        session,
+        dev,
+        CU_DEVICE_ATTRIBUTE_MAX_ACCESS_POLICY_WINDOW_SIZE,
+        0,
+    ) as u64;
+    let supports_fp8_mma = (major == 8 && minor >= 9) || major >= 9;
     let mem_bus_width_bits = get_dev_attr(
         session,
         dev,
@@ -400,6 +429,8 @@ pub fn probe_live_hardware(
             max_sram_per_block_optin,
             max_sram_per_sm,
             l2_cache_bytes,
+            max_persisting_l2_bytes,
+            max_access_policy_window_bytes,
             mem_bus_width_bits,
             mem_clock_khz,
             sm_clock_khz,
@@ -409,6 +440,8 @@ pub fn probe_live_hardware(
             measured_l2_bw_gb_s: l2,
             measured_fp32_tflops: fp32,
             measured_tc_tflops: tc,
+            supports_fp8_mma,
+            measured_fp8_tflops_est: if supports_fp8_mma { tc * 2.0 } else { 0.0 },
             probe_wall_ms: 0.0,
             from_cache: true,
         });
@@ -579,6 +612,8 @@ pub fn probe_live_hardware(
         max_sram_per_block_optin,
         max_sram_per_sm,
         l2_cache_bytes,
+        max_persisting_l2_bytes,
+        max_access_policy_window_bytes,
         mem_bus_width_bits,
         mem_clock_khz,
         sm_clock_khz,
@@ -588,6 +623,12 @@ pub fn probe_live_hardware(
         measured_l2_bw_gb_s,
         measured_fp32_tflops,
         measured_tc_tflops,
+        supports_fp8_mma,
+        measured_fp8_tflops_est: if supports_fp8_mma {
+            measured_tc_tflops * 2.0
+        } else {
+            0.0
+        },
         probe_wall_ms,
         from_cache: false,
     };

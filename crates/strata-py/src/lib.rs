@@ -1898,3 +1898,215 @@ pub unsafe extern "C" fn strata_py_rmsnorm_bwd(
         res.map_err(|e| e.to_string())
     })
 }
+
+// ============================================================================
+// Milestone 45 — Hardware L2 Persistence & Block-Scaled FP8 (1x128 / 128x128)
+// ============================================================================
+
+/// M45 Query live hardware L2 persistence capabilities as JSON.
+///
+/// # Safety
+/// `buf` must be writable for `buf_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_l2_persist_caps_json(buf: *mut c_char, buf_len: usize) -> i32 {
+    with_state(|st| {
+        let caps = strata_runtime::l2_persist::query_l2_persist_caps(st.session())
+            .map_err(|e| e.to_string())?;
+        let json = format!(
+            "{{\"supported\": {}, \"l2_cache_bytes\": {}, \"max_persisting_l2_bytes\": {}, \"max_access_policy_window_bytes\": {}, \"recommended_budget_bytes\": {}}}",
+            caps.is_supported(),
+            caps.l2_cache_bytes,
+            caps.max_persisting_l2_bytes,
+            caps.max_access_policy_window_bytes,
+            caps.recommended_budget_bytes()
+        );
+        if buf.is_null() || buf_len == 0 {
+            return Err("null output buffer for L2 persist caps".to_owned());
+        }
+        let bytes = json.as_bytes();
+        let n = bytes.len().min(buf_len - 1);
+        // SAFETY: Caller guarantees `buf` is writable for `buf_len` bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), n);
+            *buf.add(n) = 0;
+        }
+        Ok(())
+    })
+}
+
+/// M45 Set persisting L2 cache size limit on active CUDA context (graceful 0 on `sm_75`).
+///
+/// # Safety
+/// `actual_out` may be null or point to a writable `u64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_l2_set_persist_limit(bytes: u64, actual_out: *mut u64) -> i32 {
+    with_state(|st| {
+        let actual = strata_runtime::l2_persist::set_persisting_l2_limit(st.session(), bytes)
+            .map_err(|e| e.to_string())?;
+        if !actual_out.is_null() {
+            unsafe { *actual_out = actual };
+        }
+        Ok(())
+    })
+}
+
+/// M45 Pin `[base_ptr, base_ptr + num_bytes)` in L2 cache on `stream` via `CU_ACCESS_PROPERTY_PERSISTING`.
+///
+/// # Safety
+/// `stream` must be a valid CUDA stream handle or 0; `armed_out` may be null or writable `u32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_l2_pin_window(
+    base_ptr: u64,
+    num_bytes: u64,
+    hit_ratio: f32,
+    streaming_on_miss: u32,
+    stream: u64,
+    armed_out: *mut u32,
+) -> i32 {
+    with_state(|st| {
+        let armed = unsafe {
+            strata_runtime::l2_persist::pin_l2_window_on_stream(
+                st.session(),
+                raw_stream(stream),
+                base_ptr,
+                num_bytes,
+                hit_ratio,
+                streaming_on_miss != 0,
+            )
+        }
+        .map_err(|e| e.to_string())?;
+        if !armed_out.is_null() {
+            unsafe { *armed_out = u32::from(armed) };
+        }
+        Ok(())
+    })
+}
+
+/// M45 Clear active L2 persistence window on `stream`.
+///
+/// # Safety
+/// `stream` must be a valid CUDA stream handle or 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_l2_clear_window(stream: u64) -> i32 {
+    with_state(|st| {
+        let _ = unsafe {
+            strata_runtime::l2_persist::clear_l2_window_on_stream(st.session(), raw_stream(stream))
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// M45 Reset all persisting L2 cache lines on active CUDA context.
+#[unsafe(no_mangle)]
+pub extern "C" fn strata_py_l2_reset_cache() -> i32 {
+    with_state(|st| {
+        let _ = strata_runtime::l2_persist::reset_persisting_l2_cache(st.session())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// M45 Fine-Grained `1x128` Block-Scaled FP8 Quantizer (`e4m3` or `e5m2`) on `stream`.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_fp8_quant_1x128(
+    in_f32: u64,
+    out_u8: u64,
+    inv_scales: u64,
+    m: u32,
+    k: u32,
+    is_e5m2: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bi = unsafe { s.borrow_device_ptr(in_f32, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out_u8, 1) };
+        let bs = unsafe { s.borrow_device_ptr(inv_scales, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .fp8_quant_1x128_async(&bi, &bo, &bs, m, k, is_e5m2 != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M45 Fine-Grained `128x128` Block-Scaled FP8 E4M3 Weight Quantizer on `stream`.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_fp8_quant_128x128_e4m3(
+    in_f32: u64,
+    out_u8: u64,
+    inv_scales: u64,
+    n: u32,
+    k: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bi = unsafe { s.borrow_device_ptr(in_f32, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out_u8, 1) };
+        let bs = unsafe { s.borrow_device_ptr(inv_scales, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.fp8_quant_128x128_e4m3_async(&bi, &bo, &bs, n, k);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M45 Block-Scaled FP8 GEMM (`C[M,N] = A_fp8[M,K] @ B_fp8[N,K]^T`) with inner `K=128` FP32 promotion.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream` (`amax_out` may be 0).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_fp8_blockscaled_gemm(
+    a_u8: u64,
+    b_u8: u64,
+    sa_f32: u64,
+    sb_f32: u64,
+    c_f32: u64,
+    amax_out: u64,
+    m: u32,
+    k: u32,
+    n: u32,
+    a_is_e5m2: u32,
+    b_scale_mode: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let ba = unsafe { s.borrow_device_ptr(a_u8, 1) };
+        let bb = unsafe { s.borrow_device_ptr(b_u8, 1) };
+        let bsa = unsafe { s.borrow_device_ptr(sa_f32, 4) };
+        let bsb = unsafe { s.borrow_device_ptr(sb_f32, 4) };
+        let bc = unsafe { s.borrow_device_ptr(c_f32, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.fp8_blockscaled_gemm_async(
+            &ba,
+            &bb,
+            &bsa,
+            &bsb,
+            &bc,
+            amax_out,
+            m,
+            k,
+            n,
+            a_is_e5m2 != 0,
+            b_scale_mode,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

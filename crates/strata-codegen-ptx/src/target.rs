@@ -25,7 +25,7 @@ impl PtxTarget {
         match name.to_ascii_lowercase().as_str() {
             "sm_75" | "turing" | "t4" => Some(Self::Sm75),
             "sm_80" | "a100" | "ampere" => Some(Self::Sm80),
-            "sm_89" | "ada" | "l40s" | "rtx4090" => Some(Self::Sm89),
+            "sm_89" | "ada" | "l4" | "l40s" | "rtx4090" => Some(Self::Sm89),
             "sm_90" | "h100" | "hopper" => Some(Self::Sm90),
             "sm_90a" | "h100a" | "h200" => Some(Self::Sm90a),
             "sm_100a" | "sm_100" | "b200" | "blackwell" => Some(Self::Sm100a),

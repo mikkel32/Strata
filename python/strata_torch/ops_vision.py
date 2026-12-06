@@ -2946,3 +2946,244 @@ def fp8_delayed_scale_update(
         ),
         "strata_py_fp8_delayed_scale_update",
     )
+
+
+# ============================================================================
+# Milestone 45 — Hardware L2 Persistence & Block-Scaled FP8 (1x128 / 128x128)
+# ============================================================================
+
+
+def l2_persist_caps() -> dict:
+    """Query live hardware L2 persistence capabilities (supported, L2 size, max persisting bytes)."""
+    import ctypes
+    import json
+
+    lib = get_lib()
+    buf = ctypes.create_string_buffer(512)
+    lib.check(lib.cdll.strata_py_l2_persist_caps_json(buf, len(buf)), "strata_py_l2_persist_caps_json")
+    return json.loads(buf.value.decode("utf-8"))
+
+
+def set_persisting_l2_limit(num_bytes: int) -> int:
+    """Reserve `num_bytes` of persisting L2 cache on the active CUDA context (returns 0 gracefully on sm_75)."""
+    import ctypes
+
+    lib = get_lib()
+    actual = ctypes.c_uint64(0)
+    lib.check(
+        lib.cdll.strata_py_l2_set_persist_limit(int(num_bytes), ctypes.byref(actual)),
+        "strata_py_l2_set_persist_limit",
+    )
+    return int(actual.value)
+
+
+def pin_l2_window(
+    tensor: torch.Tensor,
+    hit_ratio: float = 1.0,
+    streaming_on_miss: bool = False,
+) -> bool:
+    """Pin `tensor`'s device address range in L2 on the active stream (`CU_ACCESS_PROPERTY_PERSISTING`).
+
+    Returns `True` when hardware persistence was armed (`sm_80+`), or `False` gracefully on `sm_75`.
+    """
+    import ctypes
+
+    if not tensor.is_cuda:
+        raise StrataRuntimeError("pin_l2_window requires a CUDA tensor")
+    lib = get_lib()
+    armed = ctypes.c_uint32(0)
+    num_bytes = int(tensor.numel()) * int(tensor.element_size())
+    lib.check(
+        lib.cdll.strata_py_l2_pin_window(
+            tensor.data_ptr(),
+            num_bytes,
+            float(hit_ratio),
+            1 if streaming_on_miss else 0,
+            _cur_stream(tensor),
+            ctypes.byref(armed),
+        ),
+        "strata_py_l2_pin_window",
+    )
+    return bool(armed.value)
+
+
+def clear_l2_window(device: torch.device | None = None) -> None:
+    """Clear the active L2 access-policy window on the current CUDA stream."""
+    lib = get_lib()
+    stream = int(torch.cuda.current_stream(device).cuda_stream) if torch.cuda.is_available() else 0
+    lib.check(lib.cdll.strata_py_l2_clear_window(stream), "strata_py_l2_clear_window")
+
+
+def reset_persisting_l2_cache() -> None:
+    """Reset all persisting L2 cache lines on the active CUDA context."""
+    lib = get_lib()
+    lib.check(lib.cdll.strata_py_l2_reset_cache(), "strata_py_l2_reset_cache")
+
+
+class L2PinPlan:
+    """Priority-budgeted L2 cache persistence plan (`sm_80`/`sm_89`/`sm_90`/`sm_100a`) with safe `sm_75` fallback."""
+
+    def __init__(self, regions: list[tuple[str, torch.Tensor, float]], budget_bytes: int | None = None):
+        self.caps = l2_persist_caps()
+        max_b = int(self.caps["recommended_budget_bytes"])
+        self.budget_bytes = min(int(budget_bytes), int(self.caps["max_persisting_l2_bytes"])) if budget_bytes is not None else max_b
+        self.supported = bool(self.caps["supported"])
+        self.windows: list[dict] = []
+        remaining = self.budget_bytes
+        self.allocated_bytes = 0
+        ordered = sorted(
+            enumerate(regions),
+            key=lambda item: (-float(item[1][2]), int(item[1][1].numel()) * int(item[1][1].element_size()), item[0]),
+        )
+        max_win = int(self.caps["max_access_policy_window_bytes"])
+        for _, (name, t, reuse) in ordered:
+            nb = int(t.numel()) * int(t.element_size())
+            if not self.supported or remaining <= 0 or nb <= 0:
+                self.windows.append({"name": name, "tensor": t, "bytes": nb, "pinned_bytes": 0, "hit_ratio": 0.0, "active": False})
+                continue
+            win = min(nb, max_win)
+            ratio = min(1.0, remaining / max(win, 1))
+            if ratio < 0.25:
+                self.windows.append({"name": name, "tensor": t, "bytes": win, "pinned_bytes": 0, "hit_ratio": 0.0, "active": False})
+                continue
+            pinned = min(remaining, int(round(win * ratio)))
+            remaining -= pinned
+            self.allocated_bytes += pinned
+            self.windows.append({"name": name, "tensor": t, "bytes": win, "pinned_bytes": pinned, "hit_ratio": ratio, "active": True})
+
+    def apply_limit(self) -> int:
+        return set_persisting_l2_limit(self.allocated_bytes)
+
+    def pin_first_active(self, streaming_on_miss: bool = False) -> bool:
+        for w in self.windows:
+            if w["active"]:
+                return pin_l2_window(w["tensor"], hit_ratio=w["hit_ratio"], streaming_on_miss=streaming_on_miss)
+        return False
+
+
+def fp8_quant_1x128(x: torch.Tensor, fmt: str = "e4m3") -> tuple[torch.Tensor, torch.Tensor]:
+    """M45 Fine-grained `1x128` block-scaled FP8 quantizer -> `(x_u8 [M,K], inv_scales [M, ceil(K/128)])`."""
+    if not x.is_cuda or x.ndim != 2:
+        raise StrataRuntimeError("fp8_quant_1x128 requires a 2D CUDA tensor [M, K]")
+    xf = x.contiguous().float()
+    m, k = int(xf.shape[0]), int(xf.shape[1])
+    kb_cnt = (k + 127) // 128
+    out_u8 = torch.empty((m, k), dtype=torch.uint8, device=xf.device)
+    inv_scales = torch.empty((m, kb_cnt), dtype=torch.float32, device=xf.device)
+    is_e5m2 = 1 if fmt.lower() in ("e5m2", "fp8_e5m2") else 0
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_fp8_quant_1x128(
+            xf.data_ptr(), out_u8.data_ptr(), inv_scales.data_ptr(), m, k, is_e5m2, _cur_stream(xf)
+        ),
+        "strata_py_fp8_quant_1x128",
+    )
+    return out_u8, inv_scales
+
+
+def fp8_quant_128x128(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """M45 Fine-grained `128x128` block-scaled FP8 E4M3 weight quantizer -> `(w_u8 [N,K], inv_scales [ceil(N/128), ceil(K/128)])`."""
+    if not w.is_cuda or w.ndim != 2:
+        raise StrataRuntimeError("fp8_quant_128x128 requires a 2D CUDA tensor [N, K]")
+    wf = w.contiguous().float()
+    n, k = int(wf.shape[0]), int(wf.shape[1])
+    nb_cnt = (n + 127) // 128
+    kb_cnt = (k + 127) // 128
+    out_u8 = torch.empty((n, k), dtype=torch.uint8, device=wf.device)
+    inv_scales = torch.empty((nb_cnt, kb_cnt), dtype=torch.float32, device=wf.device)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_fp8_quant_128x128_e4m3(
+            wf.data_ptr(), out_u8.data_ptr(), inv_scales.data_ptr(), n, k, _cur_stream(wf)
+        ),
+        "strata_py_fp8_quant_128x128_e4m3",
+    )
+    return out_u8, inv_scales
+
+
+def fp8_blockscaled_gemm(
+    a_u8: torch.Tensor,
+    b_u8: torch.Tensor,
+    sa: torch.Tensor,
+    sb: torch.Tensor,
+    a_fmt: str = "e4m3",
+    b_scale_mode: int = 0,
+    amax_out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """M45 Block-scaled FP8 GEMM (`C[M,N] = A_fp8[M,K] @ B_fp8[N,K]^T`) with inner `K=128` FP32 promotion."""
+    if not (a_u8.is_cuda and b_u8.is_cuda and sa.is_cuda and sb.is_cuda):
+        raise StrataRuntimeError("fp8_blockscaled_gemm requires CUDA tensors")
+    au = a_u8.contiguous()
+    bu = b_u8.contiguous()
+    saf = sa.contiguous().float()
+    sbf = sb.contiguous().float()
+    m, k = int(au.shape[0]), int(au.shape[1])
+    n = int(bu.shape[0])
+    out = torch.empty((m, n), dtype=torch.float32, device=au.device)
+    a_is_e5m2 = 1 if a_fmt.lower() in ("e5m2", "fp8_e5m2") else 0
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_fp8_blockscaled_gemm(
+            au.data_ptr(),
+            bu.data_ptr(),
+            saf.data_ptr(),
+            sbf.data_ptr(),
+            out.data_ptr(),
+            amax_out.data_ptr() if amax_out is not None else 0,
+            m,
+            k,
+            n,
+            a_is_e5m2,
+            int(b_scale_mode),
+            _cur_stream(au),
+        ),
+        "strata_py_fp8_blockscaled_gemm",
+    )
+    return out
+
+
+class _Fp8BlockScaledLinearFn(torch.autograd.Function):
+    """M45 DeepSeek-V3 / Qwen4 Fine-Grained Block-Scaled FP8 Linear (`e4m3` Fwd, `e5m2 x e4m3` Bwd)."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None):  # type: ignore[override]
+        orig_shape = x.shape
+        x2d = x.reshape(-1, int(x.shape[-1])).contiguous()
+        x_q, sx = fp8_quant_1x128(x2d, fmt="e4m3")
+        w_q, sw = fp8_quant_128x128(weight)
+        y = fp8_blockscaled_gemm(x_q, w_q, sx, sw, a_fmt="e4m3", b_scale_mode=0)
+        if bias is not None:
+            y = y + bias.float()
+        ctx.save_for_backward(x2d, weight)
+        ctx.orig_shape = orig_shape
+        ctx.x_dtype = x.dtype
+        ctx.w_dtype = weight.dtype
+        ctx.has_bias = bias is not None
+        ctx.b_dtype = bias.dtype if bias is not None else torch.float32
+        y = y.view(*orig_shape[:-1], int(weight.shape[0]))
+        return y if y.dtype == x.dtype else y.to(x.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        x2d, weight = ctx.saved_tensors
+        dy2d = grad_out.reshape(-1, int(weight.shape[0])).contiguous()
+        dx = dw = db = None
+        if ctx.needs_input_grad[0]:
+            dy_q, s_dy = fp8_quant_1x128(dy2d, fmt="e5m2")
+            wt_q, s_wt = fp8_quant_1x128(weight.t().contiguous(), fmt="e4m3")
+            dx2d = fp8_blockscaled_gemm(dy_q, wt_q, s_dy, s_wt, a_fmt="e5m2", b_scale_mode=1)
+            dx = dx2d.view(*ctx.orig_shape).to(ctx.x_dtype)
+        if ctx.needs_input_grad[1]:
+            dyt_q, s_dyt = fp8_quant_1x128(dy2d.t().contiguous(), fmt="e5m2")
+            xt_q, s_xt = fp8_quant_1x128(x2d.t().contiguous(), fmt="e4m3")
+            dw = fp8_blockscaled_gemm(dyt_q, xt_q, s_dyt, s_xt, a_fmt="e5m2", b_scale_mode=1).to(ctx.w_dtype)
+        if ctx.has_bias and ctx.needs_input_grad[2]:
+            db = dy2d.float().sum(dim=0).to(ctx.b_dtype)
+        return dx, dw, db
+
+
+def fp8_blockscaled_linear(
+    x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
+) -> torch.Tensor:
+    """Fine-grained block-scaled FP8 Linear (`1x128` activations / `128x128` weights, `e4m3` fwd / `e5m2` bwd)."""
+    return _Fp8BlockScaledLinearFn.apply(x, weight, bias)

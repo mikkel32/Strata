@@ -16,6 +16,7 @@ pub mod gpu_ops;
 mod gpu_ops_nd;
 mod gpu_ops_vision;
 pub mod hw_probe;
+pub mod l2_persist;
 pub mod nccl;
 pub mod offload;
 pub mod pretrain;
@@ -103,9 +104,13 @@ impl CudaDeviceInfo {
     /// Highest Strata PTX target directly executable on this GPU.
     #[must_use]
     pub const fn best_ptx_target(&self) -> Option<PtxTarget> {
-        if self.compute_major >= 9 {
+        if self.compute_major >= 10 {
+            Some(PtxTarget::Sm100a)
+        } else if self.compute_major == 9 {
             Some(PtxTarget::Sm90)
-        } else if self.compute_major >= 8 {
+        } else if self.compute_major == 8 && self.compute_minor >= 9 {
+            Some(PtxTarget::Sm89)
+        } else if self.compute_major == 8 {
             Some(PtxTarget::Sm80)
         } else if self.compute_major == 7 && self.compute_minor >= 5 {
             Some(PtxTarget::Sm75)

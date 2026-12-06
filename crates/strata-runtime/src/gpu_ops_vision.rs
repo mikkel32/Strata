@@ -2629,6 +2629,130 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// M45 Fine-Grained `1x128` Block-Scaled FP8 Quantizer (`[M, K]` FP32 -> `[M, K]` FP8 + `[M, ceil(K/128)]` `inv_scales`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fp8_quant_1x128_async(
+        &self,
+        in_f32: &DeviceBuffer,
+        out_u8: &DeviceBuffer,
+        inv_scales: &DeviceBuffer,
+        m: u32,
+        k: u32,
+        is_e5m2: bool,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || k == 0 {
+            return Ok(());
+        }
+        let mut p0 = in_f32.as_device_ptr();
+        let mut p1 = out_u8.as_device_ptr();
+        let mut p2 = inv_scales.as_device_ptr();
+        let (mut pm, mut pk) = (m, k);
+        let mut params: [*mut c_void; 5] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+        ];
+        let name = if is_e5m2 {
+            "strata_rt_fp8_quant_1x128_e5m2"
+        } else {
+            "strata_rt_fp8_quant_1x128_e4m3"
+        };
+        self.launch_vision(name, (k.div_ceil(128), m, 1), (32, 1, 1), &mut params)
+    }
+
+    /// M45 Fine-Grained `128x128` Block-Scaled FP8 E4M3 Weight Quantizer (`[N, K]` -> `[N, K]` u8 + `[ceil(N/128), ceil(K/128)]` `inv_scales`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fp8_quant_128x128_e4m3_async(
+        &self,
+        in_f32: &DeviceBuffer,
+        out_u8: &DeviceBuffer,
+        inv_scales: &DeviceBuffer,
+        n: u32,
+        k: u32,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 || k == 0 {
+            return Ok(());
+        }
+        let mut p0 = in_f32.as_device_ptr();
+        let mut p1 = out_u8.as_device_ptr();
+        let mut p2 = inv_scales.as_device_ptr();
+        let (mut pn, mut pk) = (n, k);
+        let mut params: [*mut c_void; 5] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_fp8_quant_128x128_e4m3",
+            (k.div_ceil(128), n.div_ceil(128), 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M45 Block-Scaled FP8 GEMM (`C[M,N] = A_fp8[M,K] @ B_fp8[N,K]^T`) with inner `K=128` FP32 promotion.
+    ///
+    /// - `b_scale_mode == 0`: `sb_f32` is `[ceil(N/128), ceil(K/128)]` (`128x128` weights).
+    /// - `b_scale_mode == 1`: `sb_f32` is `[N, ceil(K/128)]` (`1x128` per-row scales for backward `dX`/`dW`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fp8_blockscaled_gemm_async(
+        &self,
+        a_u8: &DeviceBuffer,
+        b_u8: &DeviceBuffer,
+        sa_f32: &DeviceBuffer,
+        sb_f32: &DeviceBuffer,
+        c_f32: &DeviceBuffer,
+        amax_out_ptr: u64,
+        m: u32,
+        k: u32,
+        n: u32,
+        a_is_e5m2: bool,
+        b_scale_mode: u32,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || k == 0 || n == 0 {
+            return Ok(());
+        }
+        let mut p0 = a_u8.as_device_ptr();
+        let mut p1 = b_u8.as_device_ptr();
+        let mut p2 = sa_f32.as_device_ptr();
+        let mut p3 = sb_f32.as_device_ptr();
+        let mut p4 = c_f32.as_device_ptr();
+        let mut p5 = amax_out_ptr;
+        let (mut pm, mut pk, mut pn, mut pbm) = (m, k, n, b_scale_mode);
+        let mut params: [*mut c_void; 10] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pbm as *mut u32).cast(),
+        ];
+        let name = if a_is_e5m2 {
+            "strata_rt_fp8_blockscaled_gemm_e5m2_e4m3"
+        } else {
+            "strata_rt_fp8_blockscaled_gemm_e4m3"
+        };
+        let block_x = if self.target.supports_fp8_mma() {
+            128
+        } else {
+            256
+        };
+        self.launch_vision(
+            name,
+            (n.div_ceil(64), m.div_ceil(64), 1),
+            (block_x, 1, 1),
+            &mut params,
+        )
+    }
+
     /// M41 Zero-Sync Finalizer updating per-tensor ternary absmean `gamma` after fused AdamW+Repack.
     pub fn finalize_ternary_gammas_async(
         &self,

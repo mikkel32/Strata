@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 77
+TOTAL_STEPS = 79
 
 
 def check_no_stubs() -> bool:
@@ -48,7 +48,7 @@ def check_no_stubs() -> bool:
 
 def check_zero_div_t158_ptx(strata_bin: str) -> bool:
     """Enforce M9 invariant: emitted t1.58 PTX contains ZERO div/rem instructions."""
-    label = f"[72/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
+    label = f"[74/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
     print(f"\n==> {label}", flush=True)
     for target in ("sm_75", "sm_80", "sm_90"):
         proc = subprocess.run(
@@ -721,6 +721,23 @@ def main() -> int:
             f"[71/{TOTAL_STEPS}] M44 8-Category No-Strawman SOTA Cage Match & strata_torch.profile() Roofline Audit",
             [torch_python, "bench/sota_cage_match.py"],
         ),
+        (
+            f"[72/{TOTAL_STEPS}] M45 L2 Cache Persistence, 6-Arch 0-Spill Block-Scaled FP8 CUBINs & Superopt v2",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m45_l2_fp8_superopt",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[73/{TOTAL_STEPS}] M45 Live PyTorch Block-Scaled FP8 Autograd (`1x128`/`128x128`), Outliers & L2PinPlan",
+            [torch_python, "bench/suites/race_m45_fp8_l2.py"],
+        ),
     ]
 
     for label, cmd in steps:
@@ -751,7 +768,7 @@ def main() -> int:
 
 def check_vscode_extension_and_docs() -> bool:
     """Validate M12/M31/M44 VS Code extension manifests, TextMate grammar, self-contained JS LSP client, and docs."""
-    label = f"[74/{TOTAL_STEPS}] M12/M31/M44 VS Code extension self-contained JS LSP client & release docs audit"
+    label = f"[76/{TOTAL_STEPS}] M12/M31/M44 VS Code extension self-contained JS LSP client & release docs audit"
     print(f"\n==> {label}", flush=True)
     json_files = [
         "editors/vscode-strata/package.json",
@@ -815,7 +832,7 @@ def check_vscode_extension_and_docs() -> bool:
 
 def check_v2_release_binaries() -> bool:
     """Verify strata CLI and strata-lsp release artifacts and zero-unsafe compiler crate policy."""
-    label = f"[75/{TOTAL_STEPS}] M12/M19 strata-lsp, strata-py cdylib & compiler crate #![forbid(unsafe_code)] audit"
+    label = f"[77/{TOTAL_STEPS}] M12/M19 strata-lsp, strata-py cdylib & compiler crate #![forbid(unsafe_code)] audit"
     print(f"\n==> {label}", flush=True)
     lsp_bin = ROOT / "target" / "debug" / ("strata-lsp.exe" if sys.platform == "win32" else "strata-lsp")
     if not lsp_bin.is_file():
@@ -846,7 +863,7 @@ def check_v2_release_binaries() -> bool:
 
 def check_m26_release_package() -> bool:
     """Verify packaged Strata 8.0 release artifacts in dist/ (binaries, PEP 427 wheel, OPC VSIX)."""
-    label = f"[76/{TOTAL_STEPS}] M26/M31/M36/M44 Strata v0.8.0 release package audit (dist/ binaries, .whl SHA-256 & .vsix)"
+    label = f"[78/{TOTAL_STEPS}] M26/M31/M36/M44 Strata v0.8.0 release package audit (dist/ binaries, .whl SHA-256 & .vsix)"
     print(f"\n==> {label}", flush=True)
     dist_dir = ROOT / "dist"
     if not dist_dir.is_dir():
@@ -862,7 +879,7 @@ def check_m26_release_package() -> bool:
 
 def check_ptxas_if_installed(strata_bin: str) -> bool:
     print(
-        f"\n==> [77/{TOTAL_STEPS}] Real NVIDIA ptxas ELF64 CUBIN check (sm_75/sm_80/sm_89/sm_90/sm_90a/sm_100a)",
+        f"\n==> [79/{TOTAL_STEPS}] Real NVIDIA ptxas ELF64 CUBIN check (sm_75/sm_80/sm_89/sm_90/sm_90a/sm_100a)",
         flush=True,
     )
     ptxas = shutil.which("ptxas")

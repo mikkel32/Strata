@@ -179,6 +179,12 @@ pub struct SiliconSpec {
     pub measured_l2_bw_gb_s: f64,
     pub measured_fp32_tflops: f64,
     pub measured_tc_tflops: f64,
+    /// Native FP8 Tensor Core ceiling (`m16n8k32` on `sm_89+`, `0.0` on `sm_75`/`sm_80`).
+    pub measured_fp8_tflops: f64,
+    /// True when the GPU natively executes FP8 `mma.sync.aligned.m16n8k32` (`sm_89+`).
+    pub supports_fp8_mma: bool,
+    /// Hardware `CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE` (`0` on `sm_75`, `36 MiB` on L4).
+    pub max_persisting_l2_bytes: u64,
     pub total_vram_bytes: u64,
     pub free_vram_bytes: u64,
 }
@@ -187,6 +193,204 @@ impl SiliconSpec {
     #[must_use]
     pub fn sm_arch(&self) -> String {
         format!("sm_{}{}", self.compute_major, self.compute_minor)
+    }
+
+    /// True on massive-L2 / narrow-HBM silicon (e.g. NVIDIA L4: 48 MiB L2 @ 3,572 GB/s vs 339 GB/s HBM).
+    #[must_use]
+    pub fn is_l2_dominant(&self) -> bool {
+        self.l2_cache_bytes >= 32 * 1024 * 1024
+            && self.measured_l2_bw_gb_s >= self.measured_hbm_bw_gb_s.max(1.0) * 5.0
+    }
+
+    #[must_use]
+    pub const fn supports_l2_persistence(&self) -> bool {
+        self.max_persisting_l2_bytes > 0
+    }
+
+    /// Empirical NVIDIA L4 (`sm_89`) silicon specification (verified live in v8.1 cloud run).
+    #[must_use]
+    pub fn nvidia_l4_24gb() -> Self {
+        Self {
+            device_name: "NVIDIA L4".to_owned(),
+            device_uuid: "GPU-ref-sm89-l4".to_owned(),
+            compute_major: 8,
+            compute_minor: 9,
+            sm_count: 58,
+            max_threads_per_sm: 1536,
+            max_blocks_per_sm: 24,
+            max_regs_per_sm: 65_536,
+            max_regs_per_block: 65_536,
+            max_sram_per_block: 48 * 1024,
+            max_sram_per_block_optin: 99 * 1024,
+            max_sram_per_sm: 100 * 1024,
+            l2_cache_bytes: 48 * 1024 * 1024,
+            measured_hbm_bw_gb_s: 339.0,
+            measured_l2_bw_gb_s: 3572.0,
+            measured_fp32_tflops: 30.3,
+            measured_tc_tflops: 118.0,
+            measured_fp8_tflops: 242.0,
+            supports_fp8_mma: true,
+            max_persisting_l2_bytes: 36 * 1024 * 1024,
+            total_vram_bytes: 24 * 1024 * 1024 * 1024,
+            free_vram_bytes: 22 * 1024 * 1024 * 1024,
+        }
+    }
+
+    /// Reference NVIDIA A100 SXM4 (`sm_80`) silicon specification.
+    #[must_use]
+    pub fn nvidia_a100_80gb() -> Self {
+        Self {
+            device_name: "NVIDIA A100-SXM4-80GB".to_owned(),
+            device_uuid: "GPU-ref-sm80-a100".to_owned(),
+            compute_major: 8,
+            compute_minor: 0,
+            sm_count: 108,
+            max_threads_per_sm: 2048,
+            max_blocks_per_sm: 32,
+            max_regs_per_sm: 65_536,
+            max_regs_per_block: 65_536,
+            max_sram_per_block: 48 * 1024,
+            max_sram_per_block_optin: 163 * 1024,
+            max_sram_per_sm: 164 * 1024,
+            l2_cache_bytes: 40 * 1024 * 1024,
+            measured_hbm_bw_gb_s: 2039.0,
+            measured_l2_bw_gb_s: 4800.0,
+            measured_fp32_tflops: 19.5,
+            measured_tc_tflops: 312.0,
+            measured_fp8_tflops: 0.0,
+            supports_fp8_mma: false,
+            max_persisting_l2_bytes: 30 * 1024 * 1024,
+            total_vram_bytes: 80 * 1024 * 1024 * 1024,
+            free_vram_bytes: 78 * 1024 * 1024 * 1024,
+        }
+    }
+
+    /// Reference NVIDIA H100 SXM5 (`sm_90a`) silicon specification.
+    #[must_use]
+    pub fn nvidia_h100_sxm() -> Self {
+        Self {
+            device_name: "NVIDIA H100-SXM5-80GB".to_owned(),
+            device_uuid: "GPU-ref-sm90a-h100".to_owned(),
+            compute_major: 9,
+            compute_minor: 0,
+            sm_count: 132,
+            max_threads_per_sm: 2048,
+            max_blocks_per_sm: 32,
+            max_regs_per_sm: 65_536,
+            max_regs_per_block: 65_536,
+            max_sram_per_block: 48 * 1024,
+            max_sram_per_block_optin: 227 * 1024,
+            max_sram_per_sm: 228 * 1024,
+            l2_cache_bytes: 50 * 1024 * 1024,
+            measured_hbm_bw_gb_s: 3350.0,
+            measured_l2_bw_gb_s: 9000.0,
+            measured_fp32_tflops: 67.0,
+            measured_tc_tflops: 989.0,
+            measured_fp8_tflops: 1979.0,
+            supports_fp8_mma: true,
+            max_persisting_l2_bytes: 38 * 1024 * 1024,
+            total_vram_bytes: 80 * 1024 * 1024 * 1024,
+            free_vram_bytes: 78 * 1024 * 1024 * 1024,
+        }
+    }
+
+    /// Reference NVIDIA B200 (`sm_100a`) silicon specification.
+    #[must_use]
+    pub fn nvidia_b200() -> Self {
+        Self {
+            device_name: "NVIDIA B200".to_owned(),
+            device_uuid: "GPU-ref-sm100a-b200".to_owned(),
+            compute_major: 10,
+            compute_minor: 0,
+            sm_count: 160,
+            max_threads_per_sm: 2048,
+            max_blocks_per_sm: 32,
+            max_regs_per_sm: 65_536,
+            max_regs_per_block: 65_536,
+            max_sram_per_block: 48 * 1024,
+            max_sram_per_block_optin: 227 * 1024,
+            max_sram_per_sm: 228 * 1024,
+            l2_cache_bytes: 128 * 1024 * 1024,
+            measured_hbm_bw_gb_s: 8000.0,
+            measured_l2_bw_gb_s: 18000.0,
+            measured_fp32_tflops: 90.0,
+            measured_tc_tflops: 2250.0,
+            measured_fp8_tflops: 4500.0,
+            supports_fp8_mma: true,
+            max_persisting_l2_bytes: 96 * 1024 * 1024,
+            total_vram_bytes: 192 * 1024 * 1024 * 1024,
+            free_vram_bytes: 188 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Cross-architecture recommendation produced by Superopt v2 for a target `(SiliconSpec, M, K, N)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SuperoptArchRecommendation {
+    pub sm_arch: String,
+    pub best_config: SuperoptConfig,
+    pub eval: SurrogateEval,
+    pub use_l2_persistence: bool,
+    pub recommended_l2_budget_bytes: u64,
+    pub use_fp8_blockscaled_mma: bool,
+    pub predicted_fp8_speedup: f64,
+}
+
+/// Compute Superopt v2 cross-architecture recommendation (optimal schedule + L2 persistence + FP8 selector).
+#[must_use]
+pub fn recommend_arch_strategy(
+    silicon: &SiliconSpec,
+    m: u32,
+    k: u32,
+    n: u32,
+) -> SuperoptArchRecommendation {
+    let mut evo = EvolutionarySuperopt::new(m, k, n, silicon.clone());
+    let seeds = evo.seed_generation(16);
+    let (best_config, eval) = seeds.into_iter().next().unwrap_or_else(|| {
+        let fallback = SuperoptConfig {
+            tile_m: 64,
+            tile_n: 64,
+            tile_k: 32,
+            warp_m: 2,
+            warp_n: 2,
+            split_k: 1,
+            stages: if silicon.compute_major >= 8 { 3 } else { 2 },
+            swizzle_mode: SwizzleMode::Xor,
+            l2_group_m: if silicon.is_l2_dominant() { 16 } else { 8 },
+            maxrregcount: 0,
+            persistent_cta_waves: 0,
+        };
+        let ev = evaluate_surrogate(&fallback, m, k, n, silicon, None, 1.0);
+        (fallback, ev)
+    });
+
+    let working_bytes = (u64::from(m) * u64::from(k) + u64::from(k) * u64::from(n)) * 2;
+    let use_l2_persistence = silicon.supports_l2_persistence()
+        && (silicon.is_l2_dominant() || working_bytes <= silicon.max_persisting_l2_bytes * 2);
+    let recommended_l2_budget_bytes = if use_l2_persistence {
+        silicon
+            .max_persisting_l2_bytes
+            .min(silicon.l2_cache_bytes.saturating_mul(3) / 4)
+    } else {
+        0
+    };
+    let use_fp8_blockscaled_mma = silicon.supports_fp8_mma && k >= 128 && m >= 64 && n >= 64;
+    let predicted_fp8_speedup = if use_fp8_blockscaled_mma && silicon.measured_tc_tflops > 0.0 {
+        let ratio = silicon.measured_fp8_tflops / silicon.measured_tc_tflops;
+        // Account for 1x128/128x128 block-scale promotion overhead (~8-12%).
+        (ratio * 0.90).clamp(1.15, 2.0)
+    } else {
+        1.0
+    };
+
+    SuperoptArchRecommendation {
+        sm_arch: silicon.sm_arch(),
+        best_config,
+        eval,
+        use_l2_persistence,
+        recommended_l2_budget_bytes,
+        use_fp8_blockscaled_mma,
+        predicted_fp8_speedup,
     }
 }
 
@@ -272,7 +476,15 @@ pub fn evaluate_surrogate(
     let working_set = active_a_bytes + active_b_bytes;
     let l2_cap = (silicon.l2_cache_bytes.max(256 * 1024)) as f64;
     let l2_ratio = l2_cap / working_set.max(1.0);
-    let l2_hit_rate = (l2_ratio.min(1.0) * 0.85).clamp(0.05, 0.88);
+    // On `sm_80+` with hardware persisting L2 (especially 48 MiB L4), pinned high-reuse slices lift hit rate up to 94%.
+    let persist_bonus = if silicon.supports_l2_persistence()
+        && working_set <= (silicon.max_persisting_l2_bytes as f64) * 1.5
+    {
+        if silicon.is_l2_dominant() { 0.09 } else { 0.04 }
+    } else {
+        0.0
+    };
+    let l2_hit_rate = (l2_ratio.min(1.0) * 0.85 + persist_bonus).clamp(0.05, 0.94);
 
     // Tile-level data volume + Split-K partial reduction HBM cost.
     let tile_reads =
@@ -288,8 +500,15 @@ pub fn evaluate_surrogate(
     let hbm_bw = silicon.measured_hbm_bw_gb_s.max(50.0);
     let l2_bw = silicon.measured_l2_bw_gb_s.max(hbm_bw * 1.5);
     let eff_bw_gb_s = 1.0 / ((1.0 - l2_hit_rate) / hbm_bw + l2_hit_rate / l2_bw);
-    let mem_us =
-        (tile_reads / (eff_bw_gb_s * 1e3)) + ((out_writes + splitk_reduce_bytes) / (hbm_bw * 1e3));
+    // 3-stage `cp.async` pipeline hides global memory stall latency on Ampere/Ada/Hopper/Blackwell (`sm_80+`).
+    let stage_latency_factor = if silicon.compute_major >= 8 && cfg.stages >= 3 {
+        0.90
+    } else {
+        1.00
+    };
+    let mem_us = ((tile_reads / (eff_bw_gb_s * 1e3))
+        + ((out_writes + splitk_reduce_bytes) / (hbm_bw * 1e3)))
+        * stage_latency_factor;
 
     let flops = 2.0 * f64::from(m) * f64::from(k) * f64::from(n);
     // Compute utilization scales with wave efficiency and occupancy (1 CTA/SM has higher stall risk).
@@ -466,23 +685,33 @@ impl EvolutionarySuperopt {
             }
         }
 
-        // Include one 3-stage cp.async seed on Ampere/Hopper (`sm_80+`).
+        // Include 3-stage `cp.async` seeds across geometries on Ampere/Ada/Hopper/Blackwell (`sm_80+`),
+        // plus wide `l2_group_m = 16` L2-swizzled seeds on massive-L2 silicon like NVIDIA L4 (48 MiB L2).
         if self.silicon.compute_major >= 8 {
-            let cfg = SuperoptConfig {
-                tile_m: 64,
-                tile_n: 64,
-                tile_k: 32,
-                warp_m: 2,
-                warp_n: 2,
-                split_k: 1,
-                stages: 3,
-                swizzle_mode: SwizzleMode::Xor,
-                l2_group_m: 8,
-                maxrregcount: 0,
-                persistent_cta_waves: 0,
+            let l2_groups: &[u32] = if self.silicon.is_l2_dominant() {
+                &[8, 16]
+            } else {
+                &[8]
             };
-            if cfg.is_valid(&self.silicon) {
-                pool.push(cfg);
+            for &(tm, tn, wm, wn) in &geoms {
+                for &g_m in l2_groups {
+                    let cfg = SuperoptConfig {
+                        tile_m: tm,
+                        tile_n: tn,
+                        tile_k: 32,
+                        warp_m: wm,
+                        warp_n: wn,
+                        split_k: 1,
+                        stages: 3,
+                        swizzle_mode: SwizzleMode::Xor,
+                        l2_group_m: g_m,
+                        maxrregcount: 0,
+                        persistent_cta_waves: 0,
+                    };
+                    if cfg.is_valid(&self.silicon) {
+                        pool.push(cfg);
+                    }
+                }
             }
         }
 
@@ -592,6 +821,14 @@ impl EvolutionarySuperopt {
                     if c.is_valid(&self.silicon) {
                         children.push(c);
                     }
+                }
+            }
+            // 5b. Pipeline stage toggle (2 vs 3 stages on `sm_80+` `cp.async` targets).
+            if self.silicon.compute_major >= 8 {
+                let mut c = elite.clone();
+                c.stages = if elite.stages == 2 { 3 } else { 2 };
+                if c.is_valid(&self.silicon) {
+                    children.push(c);
                 }
             }
         }
@@ -928,8 +1165,45 @@ mod tests {
             measured_l2_bw_gb_s: 1200.0,
             measured_fp32_tflops: 8.5,
             measured_tc_tflops: 34.0,
+            measured_fp8_tflops: 0.0,
+            supports_fp8_mma: false,
+            max_persisting_l2_bytes: 0,
             total_vram_bytes: 8 * 1024 * 1024 * 1024,
             free_vram_bytes: 7 * 1024 * 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn superopt_v2_cross_arch_l4_selects_3stage_l2_persist_and_fp8() {
+        let l4 = SiliconSpec::nvidia_l4_24gb();
+        assert!(l4.is_l2_dominant());
+        assert!(l4.supports_l2_persistence());
+        assert!(l4.supports_fp8_mma);
+        let rec = recommend_arch_strategy(&l4, 4096, 4096, 4096);
+        assert_eq!(rec.sm_arch, "sm_89");
+        assert!(rec.use_l2_persistence);
+        assert_eq!(rec.recommended_l2_budget_bytes, 36 * 1024 * 1024);
+        assert!(rec.use_fp8_blockscaled_mma);
+        assert!(rec.predicted_fp8_speedup >= 1.7);
+        assert_eq!(rec.best_config.stages, 3);
+
+        // Compare against Turing sm_75: 2-stage sync, no L2 persistence, no native FP8 MMA.
+        let turing = rtx_2070_super_spec();
+        let rec_t = recommend_arch_strategy(&turing, 4096, 4096, 4096);
+        assert_eq!(rec_t.sm_arch, "sm_75");
+        assert!(!rec_t.use_l2_persistence);
+        assert!(!rec_t.use_fp8_blockscaled_mma);
+        assert_eq!(rec_t.best_config.stages, 2);
+
+        // Verify A100, H100, B200 all produce valid schedules.
+        for spec in [
+            SiliconSpec::nvidia_a100_80gb(),
+            SiliconSpec::nvidia_h100_sxm(),
+            SiliconSpec::nvidia_b200(),
+        ] {
+            let r = recommend_arch_strategy(&spec, 2048, 2048, 2048);
+            assert!(r.best_config.is_valid(&spec));
+            assert_eq!(r.best_config.stages, 3);
         }
     }
 

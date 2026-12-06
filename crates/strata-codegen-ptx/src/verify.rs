@@ -247,7 +247,9 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
         let operands_str = tokens.next().unwrap_or("").trim();
 
         // Target ISA & async barrier sequencing invariants.
-        if opcode.starts_with("cp.async.ca.shared.global") {
+        if opcode.starts_with("cp.async.ca.shared.global")
+            || opcode.starts_with("cp.async.cg.shared.global")
+        {
             if !target.supports_cp_async() {
                 errors.push(PtxVerifyError {
                     line: lineno,
@@ -267,7 +269,7 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
                 });
             }
             pending_cp_async = false;
-        } else if opcode == "cp.async.wait_group" {
+        } else if opcode == "cp.async.wait_group" || opcode == "cp.async.wait_all" {
             if pending_cp_async {
                 errors.push(PtxVerifyError {
                     line: lineno,

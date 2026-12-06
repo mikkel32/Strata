@@ -48,7 +48,7 @@ pub(crate) fn emit_fp8_kernels(target: PtxTarget, out: &mut String) {
 
 /// Emit inline exact bit-accurate `f32 -> u32 (low 8 bits)` OCP `E4M3FN` encoder (RNE + finite sat).
 /// Matches `strata_types::Fp8E4m3::from_f32` bit-for-bit on ALL encodings (normal, subnormal, sat, NaN).
-fn emit_f32_to_e4m3_u32(
+pub(crate) fn emit_f32_to_e4m3_u32(
     src_f: &str,
     dst_u: &str,
     u_tmps: [&str; 5],
@@ -113,7 +113,7 @@ fn emit_f32_to_e4m3_u32(
 }
 
 /// Emit inline exact bit-accurate `f32 -> u32 (low 8 bits)` IEEE `E5M2` encoder (RNE + finite sat).
-fn emit_f32_to_e5m2_u32(
+pub(crate) fn emit_f32_to_e5m2_u32(
     src_f: &str,
     dst_u: &str,
     u_tmps: [&str; 5],
@@ -171,6 +171,64 @@ fn emit_f32_to_e5m2_u32(
     let _ = writeln!(out, "    min.u32 {t3}, {t3}, 0x7b;");
     let _ = writeln!(out, "    or.b32 {dst_u}, {t1}, {t3};");
     let _ = writeln!(out, "{lbl}_DONE:");
+}
+
+/// Emit inline exact bit-accurate OCP `E4M3FN` (`src_u` low 8 bits) -> `f32` (`dst_f`).
+pub(crate) fn emit_e4m3_u32_to_f32(
+    src_u: &str,
+    dst_f: &str,
+    u_tmps: [&str; 4],
+    p0: &str,
+    lbl: &str,
+    out: &mut String,
+) {
+    let [t_sign, t_exp, t_mant, t_bits] = u_tmps;
+    let sub_unit = ptx_f32_hex(1.0 / 512.0);
+    let _ = writeln!(out, "    and.b32 {t_sign}, {src_u}, 0x80;");
+    let _ = writeln!(out, "    shl.b32 {t_sign}, {t_sign}, 24;");
+    let _ = writeln!(out, "    shr.u32 {t_exp}, {src_u}, 3;");
+    let _ = writeln!(out, "    and.b32 {t_exp}, {t_exp}, 0x0f;");
+    let _ = writeln!(out, "    and.b32 {t_mant}, {src_u}, 0x07;");
+    let _ = writeln!(out, "    setp.eq.u32 {p0}, {t_exp}, 0x0f;");
+    let _ = writeln!(out, "    setp.eq.and.u32 {p0}, {t_mant}, 0x07, {p0};");
+    let _ = writeln!(out, "    @!{p0} bra {lbl}_NN;");
+    let _ = writeln!(out, "    or.b32 {t_bits}, {t_sign}, 0x7fc00000;");
+    let _ = writeln!(out, "    mov.b32 {dst_f}, {t_bits};");
+    let _ = writeln!(out, "    bra {lbl}_DN;");
+    let _ = writeln!(out, "{lbl}_NN:");
+    let _ = writeln!(out, "    setp.eq.u32 {p0}, {t_exp}, 0;");
+    let _ = writeln!(out, "    @!{p0} bra {lbl}_NM;");
+    let _ = writeln!(out, "    cvt.rn.f32.u32 {dst_f}, {t_mant};");
+    let _ = writeln!(out, "    mul.f32 {dst_f}, {dst_f}, {sub_unit};");
+    let _ = writeln!(out, "    mov.b32 {t_bits}, {dst_f};");
+    let _ = writeln!(out, "    or.b32 {t_bits}, {t_bits}, {t_sign};");
+    let _ = writeln!(out, "    mov.b32 {dst_f}, {t_bits};");
+    let _ = writeln!(out, "    bra {lbl}_DN;");
+    let _ = writeln!(out, "{lbl}_NM:");
+    let _ = writeln!(out, "    add.u32 {t_exp}, {t_exp}, 120;");
+    let _ = writeln!(out, "    shl.b32 {t_exp}, {t_exp}, 23;");
+    let _ = writeln!(out, "    shl.b32 {t_mant}, {t_mant}, 20;");
+    let _ = writeln!(out, "    or.b32 {t_bits}, {t_sign}, {t_exp};");
+    let _ = writeln!(out, "    or.b32 {t_bits}, {t_bits}, {t_mant};");
+    let _ = writeln!(out, "    mov.b32 {dst_f}, {t_bits};");
+    let _ = writeln!(out, "{lbl}_DN:");
+}
+
+/// Emit inline exact bit-accurate IEEE `E5M2` (`src_u` low 8 bits) -> `f32` (`dst_f`).
+///
+/// Mathematical identity: IEEE E5M2 has identical 1-5-2 bit placement & bias (15) to the top 8 bits
+/// of IEEE FP16 (`binary16`), including zero, subnormals, normals, Inf, and NaN.
+pub(crate) fn emit_e5m2_u32_to_f32(
+    src_u: &str,
+    dst_f: &str,
+    tmp_u: &str,
+    tmp_h0: &str,
+    tmp_h1: &str,
+    out: &mut String,
+) {
+    let _ = writeln!(out, "    shl.b32 {tmp_u}, {src_u}, 8;");
+    let _ = writeln!(out, "    mov.b32 {{{tmp_h0}, {tmp_h1}}}, {tmp_u};");
+    let _ = writeln!(out, "    cvt.f32.f16 {dst_f}, {tmp_h0};");
 }
 
 /// Fused FP32 -> OCP `E4M3FN` Quantize + Exact Per-Tensor `amax` Reduction (`Grid=(ceil(N/256),1,1)`, `Block=(256,1,1)`).

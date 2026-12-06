@@ -16,8 +16,9 @@ pub use autotune::{
     generate_t158_tune_candidates, generate_tc_splitk_candidates, generate_tc_tune_candidates,
 };
 pub use superopt::{
-    EvolutionarySuperopt, SiliconSpec, SuperoptCache, SuperoptCacheEntry, SuperoptConfig,
-    SuperoptObservation, SurrogateEval, SwizzleMode, evaluate_surrogate,
+    EvolutionarySuperopt, SiliconSpec, SuperoptArchRecommendation, SuperoptCache,
+    SuperoptCacheEntry, SuperoptConfig, SuperoptObservation, SurrogateEval, SwizzleMode,
+    evaluate_surrogate, recommend_arch_strategy,
 };
 pub use vram_planner::{
     CheckpointPolicy, ModelMemorySpec, TeacherStorageMode, VramExecutionPlan, plan_vram_execution,
