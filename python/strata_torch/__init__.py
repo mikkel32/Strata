@@ -1,6 +1,12 @@
 """Strata zero-copy CUDA & PyTorch (`torch.library.custom_op`) extension package."""
 
 from ._ffi import StrataLib, StrataRuntimeError, find_library_path, get_lib
+from .memory import (
+    AsyncActivationOffloader,
+    AsyncPrefetcher,
+    VramArena,
+    cuda_view_tensor,
+)
 from .ops import (
     TORCH_OPS_REGISTERED,
     CompiledStrataAutograd,
@@ -33,16 +39,20 @@ from .ops import (
 )
 
 __all__ = [
+    "AsyncActivationOffloader",
+    "AsyncPrefetcher",
     "CompiledStrataAutograd",
     "CompiledStrataModule",
     "CudaBuffer",
     "StrataLib",
     "StrataRuntimeError",
     "TORCH_OPS_REGISTERED",
+    "VramArena",
     "adamw_step_ptrs",
     "autotune_for_device",
     "compile",
     "compile_autograd",
+    "cuda_view_tensor",
     "f32_to_half_ptrs",
     "find_library_path",
     "flash_attn_bwd_ptrs",

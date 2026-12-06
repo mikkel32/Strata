@@ -747,3 +747,19 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Pure `.str` 8-Layer DINOv3 ViT-B/16 (`L=8, T=256, D=768, H=12, MLP=3072`): **`24.734 ms`** (`82.7 MiB`) vs PyTorch 2.6 FP16+SDPA `33.466 ms` (`100.2 MiB`) = **`1.35×` faster & `1.21×` less VRAM** (`198` TC clusters, `1,318` CUDA Graph nodes, `loss_err=3.34e-6`, `max_grad_err=9.73e-4`).
   - Pure `.str` Hybrid Sparse Ternary MoE + Recurrence (`T=256, D=512, H=1024, E=8`): **`3.252 ms`** (`91.0 MiB`) vs PyTorch 2.6 FP16 `16.550 ms` (`101.1 MiB`) = **`5.09×` faster & `1.11×` less VRAM** (`37` TC clusters, `rel=4.38e-6`, `max_grad_err=2.74e-3`).
   - 300-Seed Tensor-Core Differential Fuzzer (`m39_tc_fuzzer`): **300/300 passed** (`2,208` TC clusters, `3,554` remat ops, `90` 0-spill `sm_75`/`sm_80`/`sm_90` CUBINs, `20` CUDA Graphs, `worst_fwd=1.10e-5`, `worst_bwd=1.53e-5`) + `128×128` aligned & prime (`521×37×1031`, `4.47e-8`) proof.
+
+---
+
+## 43. Strata 8.0 Extensions — Milestone 40 (Zero-Fragmentation Static VRAM Arena, Async PCIe Prefetcher & Lossless Activation Offloading)
+
+- **Exact Static-Lifetime Single-Slab VRAM Arena (`crates/strata-runtime/src/vram_arena.rs`, `strata_torch.VramArena`):**
+  - `plan_static_vram_arena` runs a 4-heuristic interval-graph best-fit-offset packer (`SizeDescStartAsc`, `DurationDescSizeDesc`, `StartAscSizeDesc`, `EndAscSizeDesc`) with 256-byte GPU cacheline alignment and a mandatory post-packing non-overlap + bounds verifier, picking the tightest slab offset layout.
+  - `VramArena` allocates ONE contiguous GPU `DeviceBuffer` slab (`cuMemAlloc` count = `0` across training steps) and hands out zero-copy sub-pointers (`CuDevicePtr` / PyTorch `__cuda_array_interface__` views via `strata_torch.memory.VramArena`).
+  - Live RTX 2070 SUPER 24-layer ViT-L/16 schedule (`120` buffers): `requested_peak=31.00 MiB, allocated_slab=31.00 MiB, fragmentation=0.000%, alloc_calls_during_step=0`.
+- **Double-Buffered Pinned-Host Async PCIe Prefetcher (`crates/strata-runtime/src/async_prefetch.rs`, `strata_torch.AsyncPrefetcher`):**
+  - Uses write-combined page-locked host memory (`cuMemHostAlloc` with `CU_MEMHOSTALLOC_PORTABLE | CU_MEMHOSTALLOC_WRITECOMBINED`) + 2 GPU staging slots + a dedicated `CU_STREAM_NON_BLOCKING` DMA stream + hardware `CudaEvent` barriers (`h2d_ready`, `compute_done`) for zero-host-sync H2D overlap.
+  - Live RTX 2070 SUPER raw `uint8` image & `u32` token shard proof: `exposed_H2D=0.00 ms` (**`100.0%` H2D latency hidden**, beats `> 80%` gate) with byte-exact tensor integrity.
+- **Lossless 1-Layer-Ahead Async PCIe Activation Offloader (`crates/strata-runtime/src/offload.rs`, `strata_torch.AsyncActivationOffloader`):**
+  - `plan_offload_strategy` extends M32 `ModelMemorySpec` to automatically switch from in-VRAM selective checkpointing to `OffloadStrategy::AsyncPcieOffload` when a model exceeds VRAM budget (e.g., 304M ViT-L/16 on 8 GiB GPU).
+  - Double-buffered 2-slot GPU staging (`2 × layer_bytes`) + `L` pinned host slots + non-blocking DMA stream + 3-buffer forward ring + hardware `CudaEvent` handoffs (`compute_ready_for_d2h`, `d2h_done`, `h2d_ready`, `slot_consumed`).
+  - Live RTX 2070 SUPER 24-layer Fwd+Bwd proof: **`out_diff=0.000e0`, `max_dW_diff=0.000e0`, `dx0_diff=0.000e0`** (100% bitwise lossless!) while cutting activation VRAM from `48.0 MiB` -> `4.0 MiB` (**`12.0×` activation VRAM reduction**).

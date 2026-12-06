@@ -17,6 +17,8 @@ pub type CuDevicePtr = u64;
 
 pub const CU_STREAM_NON_BLOCKING: c_uint = 1;
 pub const CU_STREAM_CAPTURE_MODE_THREAD_LOCAL: c_int = 1;
+pub const CU_MEMHOSTALLOC_PORTABLE: c_uint = 0x01;
+pub const CU_MEMHOSTALLOC_WRITECOMBINED: c_uint = 0x04;
 
 pub const CUDA_SUCCESS: CuResult = 0;
 pub const CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK: c_int = 1;
@@ -73,6 +75,8 @@ pub type FnCuDevicePrimaryCtxRelease = unsafe extern "system" fn(CuDevice) -> Cu
 pub type FnCuCtxSynchronize = unsafe extern "system" fn() -> CuResult;
 pub type FnCuMemAlloc = unsafe extern "system" fn(*mut CuDevicePtr, usize) -> CuResult;
 pub type FnCuMemFree = unsafe extern "system" fn(CuDevicePtr) -> CuResult;
+pub type FnCuMemHostAlloc = unsafe extern "system" fn(*mut *mut c_void, usize, c_uint) -> CuResult;
+pub type FnCuMemFreeHost = unsafe extern "system" fn(*mut c_void) -> CuResult;
 pub type FnCuMemcpyHtoD = unsafe extern "system" fn(CuDevicePtr, *const c_void, usize) -> CuResult;
 pub type FnCuMemcpyDtoH = unsafe extern "system" fn(*mut c_void, CuDevicePtr, usize) -> CuResult;
 pub type FnCuMemcpyDtoD = unsafe extern "system" fn(CuDevicePtr, CuDevicePtr, usize) -> CuResult;
@@ -238,6 +242,8 @@ pub struct CudaApi {
     pub cu_ctx_synchronize: FnCuCtxSynchronize,
     pub cu_mem_alloc: FnCuMemAlloc,
     pub cu_mem_free: FnCuMemFree,
+    pub cu_mem_host_alloc: FnCuMemHostAlloc,
+    pub cu_mem_free_host: FnCuMemFreeHost,
     pub cu_memcpy_htod: FnCuMemcpyHtoD,
     pub cu_memcpy_dtoh: FnCuMemcpyDtoH,
     pub cu_memcpy_dtod: FnCuMemcpyDtoD,
@@ -331,6 +337,8 @@ impl CudaApi {
                     cu_ctx_synchronize: load_fn(lib, c"cuCtxSynchronize", None)?,
                     cu_mem_alloc: load_fn(lib, c"cuMemAlloc_v2", Some(c"cuMemAlloc"))?,
                     cu_mem_free: load_fn(lib, c"cuMemFree_v2", Some(c"cuMemFree"))?,
+                    cu_mem_host_alloc: load_fn(lib, c"cuMemHostAlloc", None)?,
+                    cu_mem_free_host: load_fn(lib, c"cuMemFreeHost", None)?,
                     cu_memcpy_htod: load_fn(lib, c"cuMemcpyHtoD_v2", Some(c"cuMemcpyHtoD"))?,
                     cu_memcpy_dtoh: load_fn(lib, c"cuMemcpyDtoH_v2", Some(c"cuMemcpyDtoH"))?,
                     cu_memcpy_dtod: load_fn(lib, c"cuMemcpyDtoD_v2", Some(c"cuMemcpyDtoD"))?,

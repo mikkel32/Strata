@@ -679,6 +679,72 @@ class StrataLib:
         c.strata_py_free_autograd_module.argtypes = [_C_U64]
         c.strata_py_free_autograd_module.restype = _C_I32
 
+        # Milestone 40 — Static-Lifetime VramArena, Double-Buffered Async PCIe Prefetcher & Activation Offloader
+        c.strata_py_vram_arena_create.argtypes = [
+            ctypes.POINTER(_C_SIZE),
+            ctypes.POINTER(_C_U64),
+            ctypes.POINTER(_C_SIZE),
+            ctypes.POINTER(_C_SIZE),
+            _C_SIZE,
+            ctypes.POINTER(_C_U64),
+        ]
+        c.strata_py_vram_arena_create.restype = _C_I32
+
+        c.strata_py_vram_arena_ptr.argtypes = [_C_U64, _C_SIZE, ctypes.POINTER(_C_U64)]
+        c.strata_py_vram_arena_ptr.restype = _C_I32
+
+        c.strata_py_vram_arena_begin_step.argtypes = [_C_U64]
+        c.strata_py_vram_arena_begin_step.restype = _C_I32
+
+        c.strata_py_vram_arena_end_step_json.argtypes = [_C_U64, ctypes.c_void_p, _C_SIZE]
+        c.strata_py_vram_arena_end_step_json.restype = _C_I32
+
+        c.strata_py_vram_arena_free.argtypes = [_C_U64]
+        c.strata_py_vram_arena_free.restype = _C_I32
+
+        c.strata_py_prefetcher_create.argtypes = [_C_SIZE, ctypes.POINTER(_C_U64)]
+        c.strata_py_prefetcher_create.restype = _C_I32
+
+        c.strata_py_prefetcher_enqueue.argtypes = [_C_U64, _C_U64, _C_SIZE, ctypes.POINTER(_C_SIZE)]
+        c.strata_py_prefetcher_enqueue.restype = _C_I32
+
+        c.strata_py_prefetcher_acquire.argtypes = [
+            _C_U64, _C_U64, ctypes.POINTER(_C_SIZE), ctypes.POINTER(_C_U64), ctypes.POINTER(_C_SIZE),
+        ]
+        c.strata_py_prefetcher_acquire.restype = _C_I32
+
+        c.strata_py_prefetcher_release.argtypes = [_C_U64, _C_SIZE, _C_U64]
+        c.strata_py_prefetcher_release.restype = _C_I32
+
+        c.strata_py_prefetcher_free.argtypes = [_C_U64]
+        c.strata_py_prefetcher_free.restype = _C_I32
+
+        c.strata_py_offloader_create.argtypes = [_C_SIZE, _C_SIZE, ctypes.POINTER(_C_U64)]
+        c.strata_py_offloader_create.restype = _C_I32
+
+        c.strata_py_offloader_offload.argtypes = [_C_U64, _C_SIZE, _C_U64, _C_SIZE, _C_U64]
+        c.strata_py_offloader_offload.restype = _C_I32
+
+        c.strata_py_offloader_wait_offload.argtypes = [_C_U64, _C_SIZE, _C_U64]
+        c.strata_py_offloader_wait_offload.restype = _C_I32
+
+        c.strata_py_offloader_prefetch.argtypes = [_C_U64, _C_SIZE, ctypes.POINTER(_C_SIZE)]
+        c.strata_py_offloader_prefetch.restype = _C_I32
+
+        c.strata_py_offloader_acquire.argtypes = [
+            _C_U64, _C_SIZE, _C_U64, ctypes.POINTER(_C_U64), ctypes.POINTER(_C_SIZE),
+        ]
+        c.strata_py_offloader_acquire.restype = _C_I32
+
+        c.strata_py_offloader_release.argtypes = [_C_U64, _C_SIZE, _C_U64]
+        c.strata_py_offloader_release.restype = _C_I32
+
+        c.strata_py_offloader_telemetry_json.argtypes = [_C_U64, ctypes.c_void_p, _C_SIZE]
+        c.strata_py_offloader_telemetry_json.restype = _C_I32
+
+        c.strata_py_offloader_free.argtypes = [_C_U64]
+        c.strata_py_offloader_free.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

@@ -1,0 +1,22 @@
+{
+  "vram_arena": {
+    "requested_peak_bytes": 32505856,
+    "allocated_slab_bytes": 32505856,
+    "fragmentation_pct": 0.0,
+    "buffer_count": 120,
+    "alloc_calls_during_step": 0
+  },
+  "async_prefetch": {
+    "compute_only_ms": 59.224063873291016,
+    "sync_total_ms": 72.20950000919402,
+    "overlapped_total_ms": 59.63020003400743,
+    "h2d_hidden_pct": 96.87237181357735
+  },
+  "offload_24l": {
+    "out_diff": 0.0,
+    "max_dw_diff": 0.0,
+    "dx0_diff": 0.0,
+    "gpu_staging_bytes": 4194304,
+    "pinned_host_bytes": 50331648
+  }
+}

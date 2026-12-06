@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod async_prefetch;
 pub mod autotuner;
 pub mod autotuner_tc;
 pub mod bitcos;
@@ -16,6 +17,7 @@ mod gpu_ops_nd;
 mod gpu_ops_vision;
 pub mod hw_probe;
 pub mod nccl;
+pub mod offload;
 pub mod pretrain;
 pub mod safetensors;
 pub mod sampler;
@@ -23,6 +25,7 @@ pub mod shard;
 pub mod superopt_runner;
 pub mod trainer;
 mod trainer_cpu;
+pub mod vram_arena;
 
 pub use cuda_graph::{CudaEvent, CudaGraphExec, CudaStream};
 pub use executor_fused::{CompiledFusedModule, GpuExecMode};
@@ -212,6 +215,7 @@ pub(crate) struct SessionInner {
     ownership: CtxOwnership,
     current_vram: Cell<u64>,
     peak_vram: Cell<u64>,
+    alloc_calls: Cell<u64>,
 }
 
 impl fmt::Debug for SessionInner {
@@ -276,6 +280,7 @@ impl CudaSession {
                 ownership: CtxOwnership::Created,
                 current_vram: Cell::new(0),
                 peak_vram: Cell::new(0),
+                alloc_calls: Cell::new(0),
             }),
             device,
         })
@@ -304,6 +309,7 @@ impl CudaSession {
                     ownership: CtxOwnership::Borrowed,
                     current_vram: Cell::new(0),
                     peak_vram: Cell::new(0),
+                    alloc_calls: Cell::new(0),
                 }),
                 device,
             });
@@ -327,6 +333,7 @@ impl CudaSession {
                 ownership: CtxOwnership::Primary(dev),
                 current_vram: Cell::new(0),
                 peak_vram: Cell::new(0),
+                alloc_calls: Cell::new(0),
             }),
             device,
         })
@@ -347,6 +354,83 @@ impl CudaSession {
         self.inner.peak_vram.get()
     }
 
+    /// Exact count of `cuMemAlloc` driver calls issued on this session since creation or last reset.
+    #[must_use]
+    pub fn alloc_calls(&self) -> u64 {
+        self.inner.alloc_calls.get()
+    }
+
+    /// Reset the `cuMemAlloc` telemetry counter (e.g. immediately before steady-state training steps).
+    pub fn reset_alloc_calls(&self) {
+        self.inner.alloc_calls.set(0);
+    }
+
+    /// Allocate a page-locked (pinned) host memory buffer via `cuMemHostAlloc` for asynchronous
+    /// overlapped PCIe DMA (`cuMemcpyHtoDAsync` / `cuMemcpyDtoHAsync`).
+    pub fn alloc_pinned_host(
+        &self,
+        bytes: usize,
+        write_combined: bool,
+    ) -> Result<PinnedHostBuffer, RuntimeError> {
+        let alloc_size = bytes.max(1);
+        let flags = if write_combined {
+            crate::ffi::CU_MEMHOSTALLOC_PORTABLE | crate::ffi::CU_MEMHOSTALLOC_WRITECOMBINED
+        } else {
+            crate::ffi::CU_MEMHOSTALLOC_PORTABLE
+        };
+        let mut host_ptr: *mut c_void = ptr::null_mut();
+        check_cu("cuMemHostAlloc", unsafe {
+            (self.inner.api.cu_mem_host_alloc)(&mut host_ptr, alloc_size, flags)
+        })?;
+        Ok(PinnedHostBuffer {
+            session: Rc::clone(&self.inner),
+            ptr: host_ptr.cast::<u8>(),
+            bytes: alloc_size,
+        })
+    }
+
+    /// Asynchronously copy `bytes` from pinned host pointer `src_host` to device pointer `dst_dev`
+    /// on `stream` (returns immediately on host; hardware DMA engine performs PCIe transfer).
+    ///
+    /// # Safety
+    /// `src_host` must remain valid & unmutated until DMA completes on `stream`; `dst_dev` must
+    /// point to at least `bytes` of valid device memory; `stream` must be null or valid on this context.
+    pub unsafe fn copy_htod_async(
+        &self,
+        dst_dev: CuDevicePtr,
+        src_host: *const u8,
+        bytes: usize,
+        stream: CuStream,
+    ) -> Result<(), RuntimeError> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemcpyHtoDAsync", unsafe {
+            (self.inner.api.cu_memcpy_htod_async)(dst_dev, src_host.cast::<c_void>(), bytes, stream)
+        })
+    }
+
+    /// Asynchronously copy `bytes` from device pointer `src_dev` to pinned host pointer `dst_host`
+    /// on `stream` (returns immediately on host; hardware DMA engine performs PCIe transfer).
+    ///
+    /// # Safety
+    /// `dst_host` must remain valid & untouched until DMA completes on `stream`; `src_dev` must
+    /// point to at least `bytes` of valid device memory; `stream` must be null or valid on this context.
+    pub unsafe fn copy_dtoh_async(
+        &self,
+        dst_host: *mut u8,
+        src_dev: CuDevicePtr,
+        bytes: usize,
+        stream: CuStream,
+    ) -> Result<(), RuntimeError> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemcpyDtoHAsync", unsafe {
+            (self.inner.api.cu_memcpy_dtoh_async)(dst_host.cast::<c_void>(), src_dev, bytes, stream)
+        })
+    }
+
     pub fn synchronize(&self) -> Result<(), RuntimeError> {
         check_cu("cuCtxSynchronize", unsafe {
             (self.inner.api.cu_ctx_synchronize)()
@@ -359,6 +443,9 @@ impl CudaSession {
         check_cu("cuMemAlloc", unsafe {
             (self.inner.api.cu_mem_alloc)(&mut ptr_dev, alloc_size)
         })?;
+        self.inner
+            .alloc_calls
+            .set(self.inner.alloc_calls.get().saturating_add(1));
         let cur = self
             .inner
             .current_vram
@@ -398,6 +485,9 @@ impl CudaSession {
         check_cu("cuMemAlloc", unsafe {
             (self.inner.api.cu_mem_alloc)(&mut ptr_dev, alloc_size)
         })?;
+        self.inner
+            .alloc_calls
+            .set(self.inner.alloc_calls.get().saturating_add(1));
         Ok(ptr_dev)
     }
 
@@ -1169,6 +1259,128 @@ impl Drop for DeviceBuffer {
                 .saturating_sub(self.bytes as u64);
             self.session.current_vram.set(cur);
             self.ptr = 0;
+        }
+    }
+}
+
+/// RAII page-locked (pinned) host memory buffer (`cuMemHostAlloc` / `cuMemFreeHost`) enabling
+/// true hardware-overlapped asynchronous PCIe DMA transfers on non-blocking CUDA streams.
+pub struct PinnedHostBuffer {
+    session: Rc<SessionInner>,
+    ptr: *mut u8,
+    bytes: usize,
+}
+
+impl fmt::Debug for PinnedHostBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PinnedHostBuffer")
+            .field("ptr", &(self.ptr as usize))
+            .field("bytes", &self.bytes)
+            .finish()
+    }
+}
+
+impl PinnedHostBuffer {
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.bytes
+    }
+
+    #[must_use]
+    pub const fn as_ptr(&self) -> *const u8 {
+        self.ptr
+    }
+
+    #[must_use]
+    pub const fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.ptr
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `self.ptr` was allocated by `cuMemHostAlloc` for `self.bytes` bytes and is valid for `&self`.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.bytes) }
+    }
+
+    #[must_use]
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: `self.ptr` was allocated by `cuMemHostAlloc` for `self.bytes` bytes and uniquely borrowed via `&mut self`.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.bytes) }
+    }
+
+    /// Copy `src` bytes into this pinned host staging buffer starting at byte offset 0.
+    pub fn write_bytes(&mut self, src: &[u8]) -> Result<(), RuntimeError> {
+        if src.len() > self.bytes {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "pinned host write overflow: {} > {}",
+                src.len(),
+                self.bytes
+            )));
+        }
+        self.as_bytes_mut()[..src.len()].copy_from_slice(src);
+        Ok(())
+    }
+
+    /// Asynchronously DMA `len` bytes from this pinned host buffer to `dst_dev` on `stream`.
+    ///
+    /// # Safety
+    /// Caller must ensure `dst_dev` has at least `len` valid bytes and must not overwrite this
+    /// host buffer until a CUDA event recorded after this copy on `stream` completes.
+    pub unsafe fn copy_to_device_async(
+        &self,
+        dst_dev: CuDevicePtr,
+        len: usize,
+        stream: CuStream,
+    ) -> Result<(), RuntimeError> {
+        if len > self.bytes {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "pinned H2D copy length {len} exceeds buffer size {}",
+                self.bytes
+            )));
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemcpyHtoDAsync", unsafe {
+            (self.session.api.cu_memcpy_htod_async)(dst_dev, self.ptr.cast::<c_void>(), len, stream)
+        })
+    }
+
+    /// Asynchronously DMA `len` bytes from `src_dev` into this pinned host buffer on `stream`.
+    ///
+    /// # Safety
+    /// Caller must ensure `src_dev` has at least `len` valid bytes and must not read/write this
+    /// host buffer until a CUDA event recorded after this copy on `stream` completes.
+    pub unsafe fn copy_from_device_async(
+        &mut self,
+        src_dev: CuDevicePtr,
+        len: usize,
+        stream: CuStream,
+    ) -> Result<(), RuntimeError> {
+        if len > self.bytes {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "pinned D2H copy length {len} exceeds buffer size {}",
+                self.bytes
+            )));
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        check_cu("cuMemcpyDtoHAsync", unsafe {
+            (self.session.api.cu_memcpy_dtoh_async)(self.ptr.cast::<c_void>(), src_dev, len, stream)
+        })
+    }
+}
+
+impl Drop for PinnedHostBuffer {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            let mut cur_ctx: CuContext = ptr::null_mut();
+            let code = unsafe { (self.session.api.cu_ctx_get_current)(&mut cur_ctx) };
+            if code == CUDA_SUCCESS && cur_ctx == self.session.ctx {
+                let _ = unsafe { (self.session.api.cu_mem_free_host)(self.ptr.cast::<c_void>()) };
+            }
+            self.ptr = ptr::null_mut();
         }
     }
 }

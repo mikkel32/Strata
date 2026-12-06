@@ -111,6 +111,26 @@ impl CudaEvent {
         })
     }
 
+    /// Record this event onto an arbitrary raw `CUstream` (zero host sync!).
+    ///
+    /// # Safety
+    /// `raw_stream` must be null (default stream) or a valid `CUstream` on this CUDA context.
+    pub unsafe fn record_on_raw_stream(&self, raw_stream: CuStream) -> Result<(), RuntimeError> {
+        check_cu("cuEventRecord(raw)", unsafe {
+            (self.session.api.cu_event_record)(self.event, raw_stream)
+        })
+    }
+
+    /// Make an arbitrary raw `CUstream` wait on this event purely on GPU hardware (zero host sync!).
+    ///
+    /// # Safety
+    /// `raw_stream` must be null (default stream) or a valid `CUstream` on this CUDA context.
+    pub unsafe fn wait_on_raw_stream(&self, raw_stream: CuStream) -> Result<(), RuntimeError> {
+        check_cu("cuStreamWaitEvent(raw)", unsafe {
+            (self.session.api.cu_stream_wait_event)(raw_stream, self.event, 0)
+        })
+    }
+
     /// Record this event onto the default null CUDA stream (`stream = 0`).
     pub fn record_default(&self) -> Result<(), RuntimeError> {
         check_cu("cuEventRecord(default)", unsafe {

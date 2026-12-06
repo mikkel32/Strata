@@ -18,13 +18,17 @@ use std::ptr;
 
 use strata_ir::{Module, lower_program};
 use strata_opt::TcFusionConfig;
+use strata_runtime::async_prefetch::AsyncPciePrefetcher;
 use strata_runtime::bitcos::BitcosBlockedMoE;
 use strata_runtime::executor::{CompiledZeroCopyAutograd, run_compiled_f32_zero_copy};
 use strata_runtime::gpu_ops::GpuKernelLib;
+use strata_runtime::offload::AsyncActivationOffloader;
+use strata_runtime::vram_arena::VramArena;
 use strata_runtime::{CompiledFusedModule, CuStream, CudaSession};
 use strata_syntax::parse_with_imports;
 use strata_types::check_program;
 
+mod memory_ffi;
 mod vision_ffi;
 
 struct CompiledStrModule {
@@ -35,9 +39,12 @@ struct CompiledStrModule {
 pub(crate) struct StrataPyState {
     modules: ManuallyDrop<HashMap<u64, CompiledStrModule>>,
     autograd_modules: ManuallyDrop<HashMap<u64, CompiledZeroCopyAutograd>>,
-    next_handle: u64,
+    pub(crate) vram_arenas: ManuallyDrop<HashMap<u64, VramArena>>,
+    pub(crate) prefetchers: ManuallyDrop<HashMap<u64, AsyncPciePrefetcher>>,
+    pub(crate) offloaders: ManuallyDrop<HashMap<u64, AsyncActivationOffloader>>,
+    pub(crate) next_handle: u64,
     pub(crate) kernels: ManuallyDrop<GpuKernelLib<'static>>,
-    session_ptr: *mut CudaSession,
+    pub(crate) session_ptr: *mut CudaSession,
 }
 
 impl StrataPyState {
@@ -54,6 +61,9 @@ impl Drop for StrataPyState {
         unsafe {
             ManuallyDrop::drop(&mut self.modules);
             ManuallyDrop::drop(&mut self.autograd_modules);
+            ManuallyDrop::drop(&mut self.vram_arenas);
+            ManuallyDrop::drop(&mut self.prefetchers);
+            ManuallyDrop::drop(&mut self.offloaders);
             ManuallyDrop::drop(&mut self.kernels);
             if !self.session_ptr.is_null() {
                 drop(Box::from_raw(self.session_ptr));
@@ -123,6 +133,9 @@ fn init_state_internal(device_ordinal: i32) -> Result<StrataPyState, String> {
     Ok(StrataPyState {
         modules: ManuallyDrop::new(HashMap::new()),
         autograd_modules: ManuallyDrop::new(HashMap::new()),
+        vram_arenas: ManuallyDrop::new(HashMap::new()),
+        prefetchers: ManuallyDrop::new(HashMap::new()),
+        offloaders: ManuallyDrop::new(HashMap::new()),
         next_handle: 1,
         kernels: ManuallyDrop::new(kernels),
         session_ptr,
@@ -1301,7 +1314,11 @@ pub unsafe extern "C" fn strata_py_adamw_step(
     })
 }
 
-fn write_c_string_buf(text: &str, buf: *mut c_char, buf_len: usize) -> Result<(), String> {
+pub(crate) fn write_c_string_buf(
+    text: &str,
+    buf: *mut c_char,
+    buf_len: usize,
+) -> Result<(), String> {
     if buf.is_null() || buf_len == 0 {
         return Err("output buffer is null or zero-length".to_owned());
     }
