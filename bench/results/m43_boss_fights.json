@@ -1,0 +1,116 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "vram_gib": 8.0,
+  "boss_fight_a_vit_b16": {
+    "b8": {
+      "strata": {
+        "status": "ok",
+        "params_m": 131.82,
+        "step_ms": 202.31,
+        "images_per_sec": 39.54,
+        "crops_per_sec": 395.4,
+        "peak_vram_mib": 2730.4,
+        "achieved_tflops": 21.85,
+        "pct_probed_tc_ceiling": 67.7,
+        "last_loss": 22.9824
+      },
+      "pytorch": {
+        "status": "ok",
+        "params_m": 131.82,
+        "step_ms": 408.52,
+        "images_per_sec": 19.58,
+        "crops_per_sec": 195.8,
+        "peak_vram_mib": 5961.7,
+        "last_loss": 23.8442
+      },
+      "speedup": 2.02,
+      "vram_reduction_x": 2.18
+    },
+    "b16": {
+      "strata": {
+        "status": "ok",
+        "params_m": 131.82,
+        "step_ms": 499.66,
+        "images_per_sec": 32.02,
+        "crops_per_sec": 320.2,
+        "peak_vram_mib": 2881.4,
+        "last_loss": 23.1237
+      },
+      "pytorch": {
+        "status": "OOM",
+        "error": "CUDA out of memory. Tried to allocate 464.00 MiB. GPU 0 has a total capacity of 8.00 GiB of which 0 bytes is free. 7.60 GiB allowed; Of the allocated memory 7.18 GiB is allocated by PyTorch, and 382.87 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)",
+        "peak_vram_mib_before_oom": 7357.1
+      }
+    }
+  },
+  "boss_fight_b_vit_l16_1b_live": {
+    "backbone_params_m": 303.15,
+    "student_params_m": 350.35,
+    "total_live_params_m": 1003.85,
+    "strata": {
+      "status": "ok",
+      "batch_imgs": 2,
+      "crops_per_step": 20,
+      "step_ms": 965.21,
+      "images_per_sec": 2.07,
+      "crops_per_sec": 20.72,
+      "peak_vram_mib": 4194.4,
+      "losses": [
+        23.252,
+        23.1383,
+        23.0515,
+        22.9834,
+        22.9187
+      ],
+      "grad_norms": [
+        9.2538,
+        5.3749,
+        3.3413,
+        2.585,
+        2.15
+      ],
+      "loss_decreased": true
+    },
+    "pytorch": {
+      "status": "OOM",
+      "error": "CUDA out of memory. Tried to allocate 64.00 MiB. GPU 0 has a total capacity of 8.00 GiB of which 0 bytes is free. 7.60 GiB allowed; Of the allocated memory 7.14 GiB is allocated by PyTorch, and 427.98 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)",
+      "peak_vram_mib_before_oom": 7316.0
+    }
+  },
+  "boss_fight_c_1024px_gram": {
+    "strata": {
+      "status": "ok",
+      "batch_crops": 4,
+      "resolution": "1024x1024",
+      "patches_per_crop": 4096,
+      "total_tokens": 16404,
+      "step_ms": 1102.02,
+      "crops_per_sec": 3.63,
+      "peak_vram_mib": 2526.0,
+      "last_loss": 0.000354,
+      "last_grad_norm": 0.000237,
+      "standalone_1024px_gram_ms": 14.5,
+      "standalone_1024px_gram_extra_vram_mib": 48.1
+    },
+    "pytorch": {
+      "status": "OOM",
+      "error": "CUDA out of memory. Tried to allocate 14.00 MiB. GPU 0 has a total capacity of 8.00 GiB of which 0 bytes is free. 7.60 GiB allowed; Of the allocated memory 7.32 GiB is allocated by PyTorch, and 280.88 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)",
+      "peak_vram_mib_before_oom": 7499.1
+    }
+  },
+  "boss_fight_d_convnext_v2_base": {
+    "params_m": 111.31,
+    "strata": {
+      "step_ms": 104.75,
+      "peak_vram_mib": 2880.1,
+      "last_loss": 11.0766
+    },
+    "pytorch": {
+      "step_ms": 240.05,
+      "peak_vram_mib": 4623.5,
+      "last_loss": 11.1423
+    },
+    "speedup": 2.29,
+    "vram_reduction_x": 1.61
+  }
+}

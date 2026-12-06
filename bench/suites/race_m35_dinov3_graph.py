@@ -183,6 +183,7 @@ def main() -> int:
         (tr_graph.gram_teacher, tr_eager.gram_teacher),
     ]:
         a.load_state_dict(b.state_dict())
+    tr_graph.sync_all_half_mirrors()
 
     gen_e = torch.Generator(device="cpu").manual_seed(2026)
     gen_g = torch.Generator(device="cpu").manual_seed(2026)

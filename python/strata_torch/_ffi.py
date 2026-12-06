@@ -526,6 +526,11 @@ class StrataLib:
         ]
         c.strata_py_multi_adamw_ema_step.restype = _C_I32
 
+        c.strata_py_multi_adamw_ema_step_q16.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_multi_adamw_ema_step_q16.restype = _C_I32
+
         # Milestone 37: Fused TC 65k DINOv3 Proto Fwd/Bwd & Half->F32 L2 Bwd
         c.strata_py_dinov3_proto_lse_tc.argtypes = [
             _C_U64, _C_U64, _C_U64, _C_U64,

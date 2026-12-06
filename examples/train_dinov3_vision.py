@@ -176,15 +176,17 @@ def eval_representations(
     p = (sv * sv) / (sv * sv).sum().clamp_min(1e-12)
     eff_rank = float(torch.exp(-(p * torch.log(p.clamp_min(1e-12))).sum()).item())
 
-    # 2. Frozen k-NN (k=5, cosine similarity)
+    # 2. Frozen k-NN (k=5, standard DINOv3 cosine-weighted voting, T=0.07)
+    n_cls = int(y_tr.max().item()) + 1
     sims = te_feat @ tr_feat.t()
-    topk_idx = sims.topk(5, dim=-1).indices
+    topk_vals, topk_idx = sims.topk(5, dim=-1)
     topk_lbl = y_tr[topk_idx]
-    preds = torch.mode(topk_lbl, dim=-1).values
+    weights = torch.exp(topk_vals / 0.07).unsqueeze(-1)
+    votes = (F.one_hot(topk_lbl, num_classes=n_cls).float() * weights).sum(dim=1)
+    preds = votes.argmax(dim=-1)
     knn_acc = float((preds == y_te).float().mean().item())
 
     # 3. Frozen Linear Probe (exact closed-form ridge classifier on frozen features)
-    n_cls = int(y_tr.max().item()) + 1
     y_oh = F.one_hot(y_tr, num_classes=n_cls).float()
     d_f = tr_feat.shape[1]
     w_lin = torch.linalg.solve(

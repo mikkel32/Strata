@@ -905,8 +905,77 @@ def vit_ls_dp_res_ln(
     )
 
 
+class _MirroredLinearFn(torch.autograd.Function):
+    """M43 Zero-Weight-Cast TC Linear using a pre-mirrored FP16/BF16 weight tensor updated by AdamW+EMA.
+
+    Forward and backward `dX` read `w_half` directly (eliminating 2 full FP32->FP16 weight casts
+    per linear layer per step!), while returning exact FP32-accumulated `dw` to `w_f32`.
+    """
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        x: torch.Tensor,
+        w_f32: torch.Tensor,
+        w_half: torch.Tensor | None,
+        bias: torch.Tensor | None,
+    ) -> torch.Tensor:
+        dev = x.device
+        hdtype = _tc_half_dtype(dev)
+        xh = x if (x.dtype == hdtype and x.is_contiguous()) else x.contiguous().to(hdtype)
+        wh = (
+            w_half
+            if (w_half is not None and w_half.dtype == hdtype and w_half.is_contiguous())
+            else (w_f32 if (w_f32.dtype == hdtype and w_f32.is_contiguous()) else w_f32.contiguous().to(hdtype))
+        )
+        if bias is not None:
+            bh = bias if (bias.dtype == hdtype and bias.is_contiguous()) else bias.contiguous().to(hdtype)
+            out = torch.addmm(bh, xh, wh.t())
+        else:
+            out = torch.mm(xh, wh.t())
+        if ctx.needs_input_grad[0] or ctx.needs_input_grad[1] or ctx.needs_input_grad[3]:
+            ctx.save_for_backward(xh, wh)
+        ctx.x_dtype = x.dtype
+        ctx.w_dtype = w_f32.dtype
+        ctx.b_dtype = bias.dtype if bias is not None else torch.float32
+        ctx.has_bias = bias is not None
+        ctx.hdtype = hdtype
+        return out if out.dtype == x.dtype else out.to(x.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        xh, wh = ctx.saved_tensors
+        hdtype = ctx.hdtype
+        dy = grad_out if (grad_out.dtype == hdtype and grad_out.is_contiguous()) else grad_out.contiguous().to(hdtype)
+        dx = torch.mm(dy, wh) if ctx.needs_input_grad[0] else None
+        if ctx.needs_input_grad[1]:
+            if int(xh.shape[0]) <= 256 and ctx.w_dtype == torch.float32:
+                dw = torch.mm(dy.float().t(), xh.float())
+            else:
+                dw = torch.mm(dy.t(), xh)
+        else:
+            dw = None
+        db = dy.float().sum(dim=0) if (ctx.has_bias and ctx.needs_input_grad[3]) else None
+        return (
+            (dx if dx.dtype == ctx.x_dtype else dx.to(ctx.x_dtype)) if dx is not None else None,
+            (dw if dw.dtype == ctx.w_dtype else dw.to(ctx.w_dtype)) if dw is not None else None,
+            None,
+            (db if db.dtype == ctx.b_dtype else db.to(ctx.b_dtype)) if db is not None else None,
+        )
+
+
+def mirrored_linear(
+    x: torch.Tensor,
+    w_f32: torch.Tensor,
+    w_half: torch.Tensor | None = None,
+    bias: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Zero-weight-cast TC linear using `w_half` mirror updated in single-pass AdamW+EMA."""
+    return _MirroredLinearFn.apply(x, w_f32, w_half, bias)
+
+
 class _VitFusedMlpFn(torch.autograd.Function):
-    """M38 Super-Fused ViT MLP (`128x128` TC `FC1+Bias+GELU` + `FC2` + zero stored `m1`!)."""
+    """M38/M43 Super-Fused ViT MLP (cuBLAS `addmm` `FC1+Bias` + `GELU` + `FC2`, zero stored `m1` & zero weight casts!)."""
 
     @staticmethod
     def forward(  # type: ignore[override]
@@ -915,53 +984,42 @@ class _VitFusedMlpFn(torch.autograd.Function):
         w1: torch.Tensor,
         b1: torch.Tensor | None,
         w2: torch.Tensor,
+        w1_half: torch.Tensor | None,
+        w2_half: torch.Tensor | None,
     ) -> torch.Tensor:
         if not x.is_cuda:
             raise StrataRuntimeError("vit_fused_mlp requires CUDA tensors")
         dev = x.device
         hdtype = _tc_half_dtype(dev)
         xh = x if (x.dtype == hdtype and x.is_contiguous()) else x.contiguous().to(hdtype)
-        w1h = w1 if (w1.dtype == hdtype and w1.is_contiguous()) else w1.contiguous().to(hdtype)
-        w2h = w2 if (w2.dtype == hdtype and w2.is_contiguous()) else w2.contiguous().to(hdtype)
-        b1f = b1.contiguous().float() if b1 is not None else None
-
-        m, k = int(xh.shape[0]), int(xh.shape[1])
-        n_mlp = int(w1h.shape[0])
+        w1h = (
+            w1_half
+            if (w1_half is not None and w1_half.dtype == hdtype and w1_half.is_contiguous())
+            else (w1 if (w1.dtype == hdtype and w1.is_contiguous()) else w1.contiguous().to(hdtype))
+        )
+        w2h = (
+            w2_half
+            if (w2_half is not None and w2_half.dtype == hdtype and w2_half.is_contiguous())
+            else (w2 if (w2.dtype == hdtype and w2.is_contiguous()) else w2.contiguous().to(hdtype))
+        )
         need_grad = ctx.needs_input_grad[0] or ctx.needs_input_grad[1] or ctx.needs_input_grad[2] or ctx.needs_input_grad[3]
 
-        m1 = torch.empty((m, n_mlp), dtype=hdtype, device=dev)
-        m1_pre = torch.empty((m, n_mlp), dtype=hdtype, device=dev) if need_grad else None
-
-        lib = get_lib()
-        if k % 8 == 0 and n_mlp % 2 == 0:
-            lib.check(
-                lib.cdll.strata_py_vit_fc1_gelu_tc_fwd(
-                    xh.data_ptr(),
-                    w1h.data_ptr(),
-                    b1f.data_ptr() if b1f is not None else 0,
-                    m1_pre.data_ptr() if m1_pre is not None else 0,
-                    m1.data_ptr(),
-                    m,
-                    k,
-                    n_mlp,
-                    _cur_stream(xh),
-                ),
-                "strata_py_vit_fc1_gelu_tc_fwd",
-            )
+        if b1 is not None:
+            b1h = b1 if (b1.dtype == hdtype and b1.is_contiguous()) else b1.contiguous().to(hdtype)
+            m1_pre = torch.addmm(b1h, xh, w1h.t())
         else:
-            pre = torch.matmul(xh, w1h.t())
-            if b1f is not None:
-                pre = pre + b1f.to(hdtype)
-            if m1_pre is not None:
-                m1_pre.copy_(pre)
-            m1 = torch.nn.functional.gelu(pre, approximate="tanh")
+            m1_pre = torch.mm(xh, w1h.t())
+        m1 = torch.nn.functional.gelu(m1_pre, approximate="tanh")
+        if not need_grad:
+            del m1_pre
+            m1_pre = None
 
-        out = torch.matmul(m1, w2h.t())
+        out = torch.mm(m1, w2h.t())
         del m1  # NEVER saved across layers (-861 MiB on 12L ViT-B/16!)
 
         if need_grad:
             assert m1_pre is not None
-            ctx.save_for_backward(xh, w1, w2, m1_pre)
+            ctx.save_for_backward(xh, w1h, w2h, m1_pre)
         ctx.has_b1 = b1 is not None
         ctx.b1_dtype = b1.dtype if b1 is not None else torch.float32
         ctx.x_dtype = x.dtype
@@ -972,14 +1030,12 @@ class _VitFusedMlpFn(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
-        xh, w1, w2, m1_pre = ctx.saved_tensors
+        xh, w1h, w2h, m1_pre = ctx.saved_tensors
         hdtype = ctx.hdtype
         dy = grad_out if (grad_out.dtype == hdtype and grad_out.is_contiguous()) else grad_out.contiguous().to(hdtype)
-        w1h = w1 if (w1.dtype == hdtype and w1.is_contiguous()) else w1.contiguous().to(hdtype)
-        w2h = w2 if (w2.dtype == hdtype and w2.is_contiguous()) else w2.contiguous().to(hdtype)
 
         m, n_mlp = int(m1_pre.shape[0]), int(m1_pre.shape[1])
-        d_m1 = torch.matmul(dy, w2h)
+        d_m1 = torch.mm(dy, w2h)
         d_pre = torch.empty_like(m1_pre)
         m1_recomp = torch.empty_like(m1_pre) if ctx.needs_input_grad[3] else None
         db1 = torch.empty((n_mlp,), dtype=torch.float32, device=xh.device) if (ctx.has_b1 and ctx.needs_input_grad[2]) else None
@@ -1000,16 +1056,32 @@ class _VitFusedMlpFn(torch.autograd.Function):
             "strata_py_vit_gelu_bwd_recompute",
         )
         del d_m1
-        dw2 = torch.matmul(dy.t(), m1_recomp) if m1_recomp is not None else None
+        if m1_recomp is not None:
+            dw2 = (
+                torch.mm(dy.float().t(), m1_recomp.float())
+                if (m <= 256 and ctx.w2_dtype == torch.float32)
+                else torch.mm(dy.t(), m1_recomp)
+            )
+        else:
+            dw2 = None
         del m1_recomp
-        dx = torch.matmul(d_pre, w1h) if ctx.needs_input_grad[0] else None
-        dw1 = torch.matmul(d_pre.t(), xh) if ctx.needs_input_grad[1] else None
+        dx = torch.mm(d_pre, w1h) if ctx.needs_input_grad[0] else None
+        if ctx.needs_input_grad[1]:
+            dw1 = (
+                torch.mm(d_pre.float().t(), xh.float())
+                if (m <= 256 and ctx.w1_dtype == torch.float32)
+                else torch.mm(d_pre.t(), xh)
+            )
+        else:
+            dw1 = None
         del d_pre
         return (
             (dx if dx.dtype == ctx.x_dtype else dx.to(ctx.x_dtype)) if dx is not None else None,
             (dw1 if dw1.dtype == ctx.w1_dtype else dw1.to(ctx.w1_dtype)) if dw1 is not None else None,
             (db1 if db1.dtype == ctx.b1_dtype else db1.to(ctx.b1_dtype)) if db1 is not None else None,
             (dw2 if dw2.dtype == ctx.w2_dtype else dw2.to(ctx.w2_dtype)) if dw2 is not None else None,
+            None,
+            None,
         )
 
 
@@ -1018,9 +1090,11 @@ def vit_fused_mlp(
     w1: torch.Tensor,
     b1: torch.Tensor | None,
     w2: torch.Tensor,
+    w1_half: torch.Tensor | None = None,
+    w2_half: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Super-fused ViT MLP (`128x128` TC `FC1+Bias+GELU` + `FC2` + single-pass `GELU-Bwd` & `m1` recompute)."""
-    return _VitFusedMlpFn.apply(x, w1, b1, w2)
+    """Super-fused ViT MLP (zero-cast mirrored TC `FC1+Bias+GELU` + `FC2` + single-pass `GELU-Bwd` & `m1` recompute)."""
+    return _VitFusedMlpFn.apply(x, w1, b1, w2, w1_half, w2_half)
 
 
 class _VitSwiGluFn(torch.autograd.Function):
@@ -1371,6 +1445,106 @@ class _Dinov3ProtoLossFn(torch.autograd.Function):
             pt_raw_f = ps_raw_f if p_t.data_ptr() == p_s.data_ptr() else p_t.detach().contiguous().float()
             same_p = p_t.data_ptr() == p_s.data_ptr()
             inv_ps = torch.empty((k_tot,), dtype=torch.float32, device=dev) if need_dp else None
+
+            # =================================================================
+            # M43 Ultra-Fast Small-N DINO [CLS] Path (e.g. N_s=80, N_t=16, K=65536 -> 10 MiB Z_s!):
+            # Single L2(P_s) + single L2(P_t) + single cuBLAS Z_t (2 MiB) + single Sinkhorn +
+            # single cuBLAS Z_s (10 MiB) + in-place dZ_s + cuBLAS dX/dP (~1.1 ms vs 4.5 ms!).
+            # =================================================================
+            if is_1to1_i == 0 and need_grad and (n_s * k_tot * 2 <= 16_777_216):
+                if inv_ps is None:
+                    inv_ps = torch.empty((k_tot,), dtype=torch.float32, device=dev)
+                ps_h_full = torch.empty((k_tot, d), dtype=chunk_dtype, device=dev)
+                _l2_norm_into_cuda(ps_raw_f, ps_h_full, inv_ps, eps)
+                if same_p:
+                    pt_h_full = ps_h_full
+                else:
+                    pt_h_full = torch.empty((k_tot, d), dtype=chunk_dtype, device=dev)
+                    _l2_norm_into_cuda(pt_raw_f, pt_h_full, None, eps)
+                zt_full = torch.mm(xt_h, pt_h_full.t())
+                if not same_p:
+                    del pt_h_full
+
+                u_t = torch.ones((n_t,), dtype=torch.float32, device=dev)
+                n_sk = int(n_sinkhorn)
+                v_k = torch.empty((k_tot,), dtype=torch.float32, device=dev) if n_sk > 0 else torch.ones((k_tot,), dtype=torch.float32, device=dev)
+                row_sum = torch.empty((n_t,), dtype=torch.float32, device=dev)
+                if n_sk > 0:
+                    zt_arr = (ctypes.c_uint64 * 1)(int(zt_full.data_ptr()))
+                    ko_arr = (ctypes.c_uint32 * 1)(0)
+                    cl_arr = (ctypes.c_uint32 * 1)(int(k_tot))
+                    lib.check(
+                        lib.cdll.strata_py_sinkhorn_slices(
+                            zt_arr, ko_arr, cl_arr, 1,
+                            u_t.data_ptr(), v_k.data_ptr(), row_sum.data_ptr(),
+                            n_t, k_tot, n_sk, inv_tau_t, shift, 1, stream,
+                        ),
+                        "strata_py_sinkhorn_slices",
+                    )
+
+                zs_full = torch.mm(xs_h, ps_h_full.t())
+                m_s = torch.full((n_s,), -1e30, dtype=torch.float32, device=dev)
+                l_s = torch.zeros((n_s,), dtype=torch.float32, device=dev)
+                dot_sum = torch.zeros((1,), dtype=torch.float32, device=dev)
+                lse_s = torch.empty((n_s,), dtype=torch.float32, device=dev)
+                loss_out = torch.empty((1,), dtype=torch.float32, device=dev)
+                lib.check(
+                    lib.cdll.strata_py_dinov3_proto_fwd_chunk(
+                        zs_full.data_ptr(), zt_full.data_ptr(), u_t.data_ptr(), v_k.data_ptr(),
+                        po_c.data_ptr(), pt_c.data_ptr(), pw_c.data_ptr(),
+                        m_s.data_ptr(), l_s.data_ptr(), dot_sum.data_ptr(),
+                        n_s, k_tot, 0, inv_tau_s, inv_tau_t, shift, 1, stream,
+                    ),
+                    "strata_py_dinov3_proto_fwd_chunk",
+                )
+                lib.check(
+                    lib.cdll.strata_py_dinov3_proto_finalize_loss(
+                        m_s.data_ptr(), l_s.data_ptr(), rw_c.data_ptr(), dot_sum.data_ptr(),
+                        lse_s.data_ptr(), loss_out.data_ptr(), n_s, stream,
+                    ),
+                    "strata_py_dinov3_proto_finalize_loss",
+                )
+
+                boost = min(64.0 * max(n_s, 1) / max(inv_tau_s, 1.0), 65536.0)
+                inv_boost = 1.0 / boost
+                ones_gl = torch.ones((1,), dtype=torch.float32, device=dev)
+                lib.check(
+                    lib.cdll.strata_py_dinov3_proto_bwd_chunk(
+                        zs_full.data_ptr(), zt_full.data_ptr(), u_t.data_ptr(), v_k.data_ptr(),
+                        po_c.data_ptr(), pt_c.data_ptr(), pw_c.data_ptr(), rw_c.data_ptr(),
+                        lse_s.data_ptr(), n_s, k_tot, 0, inv_tau_s, inv_tau_t, shift,
+                        ones_gl.data_ptr(), float(boost), 1, stream,
+                    ),
+                    "strata_py_dinov3_proto_bwd_chunk",
+                )
+                del zt_full
+                dxs_hat = torch.mm(zs_full, ps_h_full).float() if need_dx else None
+                del ps_h_full
+                dp_h = torch.mm(zs_full.t(), xs_h) if need_dp else None
+                del zs_full
+
+                empty_t = torch.empty((0,), device=dev)
+                xs_raw_f = x_s.contiguous().float() if need_dx else empty_t
+                saved_dp = [dp_h] if (need_dp and dp_h is not None) else []
+                ctx.fast_precomputed = True
+                ctx.fast_dxs_scaled = False
+                ctx.need_dx = need_dx
+                ctx.need_dp = need_dp
+                ctx.fast_ranges = [(0, k_tot)]
+                ctx.fast_k_tot = k_tot
+                ctx.fast_d = d
+                ctx.fast_inv_boost = float(inv_boost)
+                ctx.xs_dtype = x_s.dtype
+                ctx.ps_dtype = p_s.dtype
+                ctx.save_for_backward(
+                    dxs_hat if dxs_hat is not None else empty_t,
+                    xs_raw_f,
+                    inv_xs if inv_xs is not None else empty_t,
+                    ps_raw_f if need_dp else empty_t,
+                    inv_ps if need_dp else empty_t,
+                    *saved_dp,
+                )
+                return loss_out.squeeze(0)
             # =================================================================
             # M37 Silicon-Roofline Zero-Materialization 1-to-1 iBOT Engine:
             # 1. Single-launch `128x128` Additive Shifted-LSE BEFORE `Z_t` is allocated
@@ -2525,6 +2699,8 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
         w2: torch.Tensor,
         eps: float,
         use_half_tc: bool,
+        w1_half: torch.Tensor | None,
+        w2_half: torch.Tensor | None,
     ) -> torch.Tensor:
         if not x.is_cuda:
             raise StrataRuntimeError("convnext_fused_mlp requires CUDA tensors")
@@ -2536,8 +2712,16 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
         is_half = 1 if work_dt != torch.float32 else 0
 
         xm = x if (x.dtype == work_dt and x.is_contiguous()) else x.contiguous().to(work_dt)
-        w1m = w1 if (w1.dtype == work_dt and w1.is_contiguous()) else w1.contiguous().to(work_dt)
-        w2m = w2 if (w2.dtype == work_dt and w2.is_contiguous()) else w2.contiguous().to(work_dt)
+        w1m = (
+            w1_half
+            if (w1_half is not None and w1_half.dtype == work_dt and w1_half.is_contiguous())
+            else (w1 if (w1.dtype == work_dt and w1.is_contiguous()) else w1.contiguous().to(work_dt))
+        )
+        w2m = (
+            w2_half
+            if (w2_half is not None and w2_half.dtype == work_dt and w2_half.is_contiguous())
+            else (w2 if (w2.dtype == work_dt and w2.is_contiguous()) else w2.contiguous().to(work_dt))
+        )
         b1f = b1.contiguous().float() if b1 is not None else None
         gf = grn_gamma.contiguous().float()
         btf = grn_beta.contiguous().float()
@@ -2570,7 +2754,7 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
 
         need_grad = any(ctx.needs_input_grad[:6])
         if need_grad:
-            saved = [xm, w1, w2, x_pre, gx, inv_mean, gf, btf]
+            saved = [xm, w1m, w2m, x_pre, gx, inv_mean, gf, btf]
             if b1f is not None:
                 saved.append(b1f)
             ctx.save_for_backward(*saved)
@@ -2588,7 +2772,7 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
         saved = ctx.saved_tensors
-        xm, w1, w2, x_pre, gx, inv_mean, gf, btf = saved[:8]
+        xm, w1m, w2m, x_pre, gx, inv_mean, gf, btf = saved[:8]
         b1f = saved[8] if ctx.has_b1 else None
         work_dt = ctx.work_dt
         dev = xm.device
@@ -2601,8 +2785,6 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
             if (grad_out.dtype == work_dt and grad_out.is_contiguous())
             else grad_out.contiguous().to(work_dt)
         )
-        w1m = w1 if (w1.dtype == work_dt and w1.is_contiguous()) else w1.contiguous().to(work_dt)
-        w2m = w2 if (w2.dtype == work_dt and w2.is_contiguous()) else w2.contiguous().to(work_dt)
 
         dy_2d = dy.view(n * hw, c)
         d_ygrn = torch.mm(dy_2d, w2m).view(n, h, w_dim, c4)
@@ -2655,12 +2837,14 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
         dw1 = torch.mm(d_xpre_2d.t(), xm.view(n * hw, c)) if ctx.needs_input_grad[1] else None
         del d_xpre
         return (
-            dx.to(ctx.x_dtype) if dx is not None else None,
-            dw1.to(ctx.w1_dtype) if dw1 is not None else None,
-            db1.to(ctx.b1_dtype) if db1 is not None else None,
-            dg.to(ctx.g_dtype) if ctx.needs_input_grad[3] else None,
-            dbt.to(ctx.bt_dtype) if ctx.needs_input_grad[4] else None,
-            dw2.to(ctx.w2_dtype) if dw2 is not None else None,
+            (dx if dx.dtype == ctx.x_dtype else dx.to(ctx.x_dtype)) if dx is not None else None,
+            (dw1 if dw1.dtype == ctx.w1_dtype else dw1.to(ctx.w1_dtype)) if dw1 is not None else None,
+            (db1 if db1.dtype == ctx.b1_dtype else db1.to(ctx.b1_dtype)) if db1 is not None else None,
+            (dg if dg.dtype == ctx.g_dtype else dg.to(ctx.g_dtype)) if ctx.needs_input_grad[3] else None,
+            (dbt if dbt.dtype == ctx.bt_dtype else dbt.to(ctx.bt_dtype)) if ctx.needs_input_grad[4] else None,
+            (dw2 if dw2.dtype == ctx.w2_dtype else dw2.to(ctx.w2_dtype)) if dw2 is not None else None,
+            None,
+            None,
             None,
             None,
         )
@@ -2675,10 +2859,12 @@ def convnext_fused_mlp(
     w2: torch.Tensor,
     eps: float = 1e-6,
     use_half_tc: bool = True,
+    w1_half: torch.Tensor | None = None,
+    w2_half: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Super-fused ConvNeXt-V2 inverted bottleneck (`1x1 FC1 -> GELU+GRN -> 1x1 FC2`, 0 saved `y_grn`)."""
     return _ConvNeXtFusedMlpFn.apply(
-        x, w1, b1, grn_gamma, grn_beta, w2, float(eps), bool(use_half_tc)
+        x, w1, b1, grn_gamma, grn_beta, w2, float(eps), bool(use_half_tc), w1_half, w2_half
     )
 
 

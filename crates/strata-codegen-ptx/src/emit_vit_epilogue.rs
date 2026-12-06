@@ -754,14 +754,14 @@ fn emit_vit_layerscale_droppath_res_bwd(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    add.u32 %r4, %r4, %r17;");
     let _ = writeln!(out, "    bra L_VLSB_LOOP;");
 
-    // Flush register-accumulated dgamma & dbias ONCE per CTA!
+    // Flush register-accumulated dgamma & dbias ONCE per CTA (fire-and-forget red.global.add)!
     let _ = writeln!(out, "L_VLSB_FLUSH:");
     let _ = writeln!(out, "    add.u64 %rd10, %rd6, %rd11;");
-    let _ = writeln!(out, "    atom.global.add.f32 %f9, [%rd10], %f11;");
+    let _ = writeln!(out, "    red.global.add.f32 [%rd10], %f11;");
     let _ = writeln!(out, "    setp.ne.u64 %p2, %rd7, 0;");
     let _ = writeln!(out, "    @!%p2 bra L_VLSB_EXIT;");
     let _ = writeln!(out, "    add.u64 %rd10, %rd7, %rd11;");
-    let _ = writeln!(out, "    atom.global.add.f32 %f9, [%rd10], %f12;");
+    let _ = writeln!(out, "    red.global.add.f32 [%rd10], %f12;");
     let _ = writeln!(out, "L_VLSB_EXIT:");
     let _ = writeln!(out, "    ret;");
     let _ = writeln!(out, "}}");

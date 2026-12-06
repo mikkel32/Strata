@@ -603,6 +603,7 @@ def race_varlen_attn_and_vit_b16(dev: torch.device) -> None:
     strata_bb_dp = StrataDINOv3Backbone(
         embed_dim=embed_dim, depth=12, num_heads=heads, mlp_ratio=4.0, drop_path_rate=0.1
     ).to(dev).train()
+    strata_bb_dp.attach_half_mirrors(dev)
     pt_bb_dp = PyTorchDenseViTB(strata_bb_dp, drop_path_rate=0.1).to(dev).train()
 
     for b_race in (2, 4, 8, 16):

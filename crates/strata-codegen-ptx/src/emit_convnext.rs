@@ -1308,7 +1308,8 @@ fn emit_dwconv7_bwd_dw(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    setp.ne.u32 %p0, %r4, 0;"); // is_half
 
     let _ = writeln!(out, "    mov.u32 %r5, %ctaid.x;"); // c_tile
-    let _ = writeln!(out, "    mov.u32 %r6, %ctaid.y;"); // oh (0..H-1)
+    let _ = writeln!(out, "    mov.u32 %r6, %ctaid.y;"); // oh_start
+    let _ = writeln!(out, "    mov.u32 %r22, %nctaid.y;"); // oh_stride
     let _ = writeln!(out, "    mov.u32 %r7, %ctaid.z;"); // n (0..N-1)
     let _ = writeln!(out, "    setp.ge.u32 %p7, %r7, %r0;");
     let _ = writeln!(out, "    @%p7 bra L_CNXDW_EXIT;");
@@ -1324,29 +1325,33 @@ fn emit_dwconv7_bwd_dw(target: PtxTarget, out: &mut String) {
 
     let _ = writeln!(out, "    setp.lt.u32 %p2, %r9, 7;"); // is_kh_warp
     let _ = writeln!(out, "    setp.ne.u64 %p3, %rd3, 0;"); // has_bias
+    let _ = writeln!(out, "    mul.lo.u32 %r13, %r7, %r1;"); // n * H
+    let _ = writeln!(out, "    mov.u64 %rd5, smem_dy;");
+
+    // 7 accumulators %f0..%f6 (warp 7 reuses %f0 for dbias!) accumulated across ALL grid-strided rows!
+    for k in 0_u32..7 {
+        let _ = writeln!(out, "    mov.f32 %f{k}, {zero};");
+    }
+
+    // Outer grid-stride row loop over oh = ctaid.y, ctaid.y + nctaid.y, ... < H (cuts atomics 7x-14x!)
+    let _ = writeln!(out, "L_CNXDW_OH:");
+    let _ = writeln!(out, "    setp.lt.u32 %p7, %r6, %r1;");
+    let _ = writeln!(out, "    @!%p7 bra L_CNXDW_STORE;");
     let _ = writeln!(out, "    add.u32 %r12, %r6, %r9;");
     let _ = writeln!(out, "    sub.u32 %r12, %r12, 3;"); // ih = oh + kh - 3
     let _ = writeln!(out, "    setp.lt.u32 %p4, %r12, %r1;"); // ih_valid
     let _ = writeln!(out, "    and.pred %p4, %p4, %p2;");
     let _ = writeln!(out, "    and.pred %p4, %p4, %p1;"); // kh_active
-
-    let _ = writeln!(out, "    mul.lo.u32 %r13, %r7, %r1;"); // n * H
     let _ = writeln!(out, "    add.u32 %r14, %r13, %r6;");
     let _ = writeln!(out, "    mul.lo.u32 %r14, %r14, %r2;"); // dy_row_base = (n*H + oh)*W
     let _ = writeln!(out, "    add.u32 %r15, %r13, %r12;");
     let _ = writeln!(out, "    mul.lo.u32 %r15, %r15, %r2;"); // x_row_base = (n*H + ih)*W
-    let _ = writeln!(out, "    mov.u64 %rd5, smem_dy;");
-
-    // 7 accumulators %f0..%f6 (warp 7 reuses %f0 for dbias!)
-    for k in 0_u32..7 {
-        let _ = writeln!(out, "    mov.f32 %f{k}, {zero};");
-    }
 
     // Stream ow in chunks of 64 pixels!
     let _ = writeln!(out, "    mov.u32 %r16, 0;"); // ow0 = 0
     let _ = writeln!(out, "L_CNXDW_CH:");
     let _ = writeln!(out, "    setp.lt.u32 %p5, %r16, %r2;");
-    let _ = writeln!(out, "    @!%p5 bra L_CNXDW_STORE;");
+    let _ = writeln!(out, "    @!%p5 bra L_CNXDW_OH_NEXT;");
     let _ = writeln!(out, "    sub.u32 %r17, %r2, %r16;");
     let _ = writeln!(out, "    min.u32 %r17, %r17, 64;"); // chunk_len
 
@@ -1467,7 +1472,11 @@ fn emit_dwconv7_bwd_dw(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    add.u32 %r16, %r16, 64;");
     let _ = writeln!(out, "    bra L_CNXDW_CH;");
 
-    // Write row partials to global dW[c, kh*7 + kw] and db[c]
+    let _ = writeln!(out, "L_CNXDW_OH_NEXT:");
+    let _ = writeln!(out, "    add.u32 %r6, %r6, %r22;");
+    let _ = writeln!(out, "    bra L_CNXDW_OH;");
+
+    // Write CTA-accumulated partials ONCE per CTA to global dW[c, kh*7 + kw] and db[c]
     let _ = writeln!(out, "L_CNXDW_STORE:");
     let _ = writeln!(out, "    @%p2 bra L_CNXDW_ST_DW;");
     let _ = writeln!(out, "    and.pred %p5, %p3, %p1;");
@@ -1478,7 +1487,7 @@ fn emit_dwconv7_bwd_dw(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    bra L_CNXDW_EXIT;");
 
     let _ = writeln!(out, "L_CNXDW_ST_DW:");
-    let _ = writeln!(out, "    @!%p4 bra L_CNXDW_EXIT;");
+    let _ = writeln!(out, "    @!%p1 bra L_CNXDW_EXIT;");
     let _ = writeln!(out, "    mul.lo.u32 %r21, %r11, 49;");
     let _ = writeln!(out, "    mad.lo.u32 %r21, %r9, 7, %r21;"); // c*49 + kh*7
     let _ = writeln!(out, "    mul.wide.u32 %rd4, %r21, 4;");

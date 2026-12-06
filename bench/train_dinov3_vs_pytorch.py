@@ -263,8 +263,8 @@ def run_pytorch_dinov3_arena(
         torch.nn.utils.clip_grad_norm_(s_params, max_norm=3.0)
         opt.step()
         with torch.no_grad():
-            for sp, tp in zip(s_params, t_params):
-                tp.mul_(0.996).add_(sp, alpha=0.004)
+            torch._foreach_mul_(t_params, 0.996)
+            torch._foreach_add_(t_params, s_params, alpha=0.004)
         return float(loss.item())
 
     torch.cuda.empty_cache()
@@ -345,6 +345,10 @@ def run_strata_dinov3_arena(
         gram_compress_mode="fp16",
         use_checkpoint=False,
         use_tc_half=True,
+        optimizer_state_mode="q16",
+        dynamic_grad=(not use_graph),
+        use_half_mirrors=False,
+        offload_heavy_acts=(not use_graph),
         device=device,
     )
     n_params = sum(p.numel() for p in trainer.optimizer._s_params)

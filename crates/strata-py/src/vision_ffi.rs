@@ -954,6 +954,44 @@ pub unsafe extern "C" fn strata_py_multi_adamw_ema_step(
     })
 }
 
+/// M43 Block-Scaled 16-Bit (`i16` `m` + `u16` `sqrt(v)`) Multi-Tensor `AdamW + GradClip + EMA`.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_multi_adamw_ema_step_q16(
+    param_desc: u64,
+    scales_ptrs: u64,
+    chunk_map: u64,
+    sched_f32: u64,
+    clip_scale_ptr: u64,
+    n_chunks: u32,
+    zero_grad: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(param_desc, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(scales_ptrs, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(chunk_map, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(sched_f32, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.multi_adamw_ema_step_q16_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            clip_scale_ptr,
+            n_chunks,
+            zero_grad != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
 // =============================================================================
 // Milestone 37 — Roofline-Optimal Fused TC 65k DINOv3 Proto, Sinkhorn & KoLeo
 // =============================================================================

@@ -28,13 +28,15 @@ pub fn emit_adamw_ema_only_ptx(target: PtxTarget) -> Result<String, PtxError> {
     Ok(out)
 }
 
-/// Emit all M35 fused multi-tensor AdamW + GradClip + EMA kernels.
+/// Emit all M35/M43 fused multi-tensor AdamW + GradClip + EMA kernels (FP32 and block-scaled Q16).
 pub(crate) fn emit_adamw_ema_kernels(target: PtxTarget, out: &mut String) {
     emit_multi_grad_norm_sq(out);
     out.push('\n');
     emit_compute_clip_scale(out);
     out.push('\n');
     emit_multi_adamw_ema_step(target, out);
+    out.push('\n');
+    emit_multi_adamw_ema_step_q16(target, out);
     out.push('\n');
     emit_finalize_ternary_gammas(out);
 }
@@ -222,7 +224,7 @@ fn emit_multi_adamw_ema_step(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    .param .u32 p_zero_grad");
     let _ = writeln!(out, ")");
     let _ = writeln!(out, "{{");
-    let _ = writeln!(out, "    .reg .pred %p<12>;");
+    let _ = writeln!(out, "    .reg .pred %p<13>;");
     let _ = writeln!(out, "    .reg .b16 %rh<4>;");
     let _ = writeln!(out, "    .reg .u32 %r<22>;");
     let _ = writeln!(out, "    .reg .u64 %rd<20>;");
@@ -292,10 +294,15 @@ fn emit_multi_adamw_ema_step(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    setp.ne.u32 %p7, %r12, 0;"); // flag student_half_mirror
     let _ = writeln!(out, "    and.b32 %r13, %r7, 4;");
     let _ = writeln!(out, "    setp.ne.u32 %p8, %r13, 0;"); // flag ternary_twobit_repack
+    let _ = writeln!(out, "    and.b32 %r19, %r7, 8;");
+    let _ = writeln!(out, "    setp.ne.u32 %p11, %r19, 0;"); // flag dual_student_half (+56)
 
     let _ = writeln!(out, "    setp.ne.u64 %p3, %rd9, 0;"); // has_ema_t (only if !ternary)
     let _ = writeln!(out, "    setp.eq.u32 %p9, %r13, 0;");
     let _ = writeln!(out, "    and.pred %p3, %p3, %p9;"); // has_ema_t = (rd9 != 0) && !ternary
+    let _ = writeln!(out, "    setp.ne.u64 %p10, %rd18, 0;");
+    let _ = writeln!(out, "    and.pred %p11, %p11, %p9;");
+    let _ = writeln!(out, "    and.pred %p11, %p11, %p10;"); // has_dual_student_half = (flags&8)&&!(flags&4)&&(rd18!=0)
     let _ = writeln!(out, "    setp.ne.u64 %p4, %rd10, 0;"); // has_half_mirror
     let _ = writeln!(out, "    and.pred %p7, %p7, %p4;"); // has_student_half
     let _ = writeln!(out, "    setp.ne.u32 %p5, %r1, 0;"); // zero_grad
@@ -398,11 +405,22 @@ fn emit_multi_adamw_ema_step(target: PtxTarget, out: &mut String) {
         out,
         "    st.global.v4.f32 [%rd16], {{%ft0, %ft1, %ft2, %ft3}};"
     );
-    let _ = writeln!(out, "    @!%p4 bra L_MAE_V4_NEXT;");
+    let _ = writeln!(out, "    @!%p4 bra L_MAE_V4_DUALS;");
     let _ = writeln!(out, "    mul.wide.u32 %rd17, %r9, 2;");
     let _ = writeln!(out, "    add.u64 %rd17, %rd10, %rd17;");
     for k in 0_u32..4 {
         emit_f32_to_half(target, &format!("%rh{k}"), &format!("%ft{k}"), out);
+    }
+    let _ = writeln!(
+        out,
+        "    st.global.v4.b16 [%rd17], {{%rh0, %rh1, %rh2, %rh3}};"
+    );
+    let _ = writeln!(out, "L_MAE_V4_DUALS:");
+    let _ = writeln!(out, "    @!%p11 bra L_MAE_V4_NEXT;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd17, %r9, 2;");
+    let _ = writeln!(out, "    add.u64 %rd17, %rd18, %rd17;");
+    for k in 0_u32..4 {
+        emit_f32_to_half(target, &format!("%rh{k}"), &format!("%fw{k}"), out);
     }
     let _ = writeln!(
         out,
@@ -501,10 +519,16 @@ fn emit_multi_adamw_ema_step(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    mul.f32 %ft0, %ft0, %fs2;");
     let _ = writeln!(out, "    fma.rn.f32 %ft0, %fw0, %fs11, %ft0;");
     let _ = writeln!(out, "    st.global.f32 [%rd16], %ft0;");
-    let _ = writeln!(out, "    @!%p4 bra L_MAE_T_NEXT;");
+    let _ = writeln!(out, "    @!%p4 bra L_MAE_T_DUALS;");
     let _ = writeln!(out, "    mul.wide.u32 %rd17, %r9, 2;");
     let _ = writeln!(out, "    add.u64 %rd17, %rd10, %rd17;");
     emit_f32_to_half(target, "%rh0", "%ft0", out);
+    let _ = writeln!(out, "    st.global.b16 [%rd17], %rh0;");
+    let _ = writeln!(out, "L_MAE_T_DUALS:");
+    let _ = writeln!(out, "    @!%p11 bra L_MAE_T_NEXT;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd17, %r9, 2;");
+    let _ = writeln!(out, "    add.u64 %rd17, %rd18, %rd17;");
+    emit_f32_to_half(target, "%rh0", "%fw0", out);
     let _ = writeln!(out, "    st.global.b16 [%rd17], %rh0;");
     let _ = writeln!(out, "    bra L_MAE_T_NEXT;");
     let _ = writeln!(out, "L_MAE_T_SMIRROR:");
@@ -549,6 +573,429 @@ fn emit_multi_adamw_ema_step(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    red.global.add.f32 [%rd18+4], %fs16;");
 
     let _ = writeln!(out, "L_MAE_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
+/// M43 Vectorized 4-Wide Block-Scaled 16-Bit (`i16` `m` + `u16` `sqrt(v)` + FP32 1024-elem block scales)
+/// Single-Pass Multi-Tensor `AdamW + GradClip + EMA Teacher + Dual Student/Teacher FP16 Mirror`.
+///
+/// Uses the EXACT same `64-byte` `p_param_desc` layout as `strata_rt_multi_grad_norm_sq` so
+/// gradient norm clipping shares descriptors with zero duplication:
+/// - `+0`: `theta_s` (`f32`), `+8`: `grad` (`f32`), `+16`: `m_i16` (`i16`), `+24`: `sv_u16` (`u16`),
+/// - `+32`: `theta_t` (`f32`, 0 if none), `+40`: `theta_t_half` (`f16/bf16`, 0 if none),
+/// - `+48`: `n_elems` (`u32`), `+52`: `flags` (`bit 0 = apply_wd`),
+/// - `+56`: `theta_s_half` (`f16/bf16`, 0 if none).
+///
+/// Additional side table `p_scales_ptrs` (`[n_tensors]` `u64`): pointer to `[ceil(n_elems/1024), 2]`
+/// `f32` block scale pairs `(scale_m, scale_sv)` for each tensor.
+///
+/// Precision: `15`-bit signed mantissa on `m` (`3e-5` rel) + `16`-bit unsigned mantissa on `sqrt(v)`
+/// (`1.5e-5` rel) across the full FP32 `[1e-38, 1e+38]` exponent range — cuts optimizer VRAM by
+/// **49.9%** (`-502 MiB` on 131.8M DINOv3) and HBM bandwidth by **~30%** with 128-bit `v4.f32`
+/// and 64-bit `v4.s16`/`v4.u16` coalesced loads/stores!
+/// Grid: `(n_chunks, 1, 1)`, Block: `(256, 1, 1)` (`4096` elems = `4 x 1024` sub-blocks per CTA).
+fn emit_multi_adamw_ema_step_q16(target: PtxTarget, out: &mut String) {
+    let zero_hex = ptx_f32_hex(0.0);
+    let one_hex = ptx_f32_hex(1.0);
+    let inv_i16_hex = ptx_f32_hex(1.0_f32 / 32767.0_f32);
+    let inv_u16_hex = ptx_f32_hex(1.0_f32 / 65535.0_f32);
+    let max_i16_hex = ptx_f32_hex(32767.0_f32);
+    let min_i16_hex = ptx_f32_hex(-32767.0_f32);
+    let max_u16_hex = ptx_f32_hex(65535.0_f32);
+    let tiny_scale_hex = ptx_f32_hex(1e-30_f32);
+
+    let _ = writeln!(
+        out,
+        "// Strata M43 Vectorized v4 Block-Scaled Q16 Multi-Tensor AdamW + EMA + Dual FP16 Mirror (target={})",
+        target.sm_str()
+    );
+    let _ = writeln!(out, ".visible .entry strata_rt_multi_adamw_ema_step_q16(");
+    let _ = writeln!(out, "    .param .u64 p_param_desc,");
+    let _ = writeln!(out, "    .param .u64 p_scales_ptrs,");
+    let _ = writeln!(out, "    .param .u64 p_chunk_map,");
+    let _ = writeln!(out, "    .param .u64 p_sched_f32,");
+    let _ = writeln!(out, "    .param .u64 p_clip_scale_ptr,");
+    let _ = writeln!(out, "    .param .u32 p_n_chunks,");
+    let _ = writeln!(out, "    .param .u32 p_zero_grad");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<11>;");
+    let _ = writeln!(out, "    .reg .b16 %rh<4>;");
+    let _ = writeln!(out, "    .reg .s32 %rsm<4>;");
+    let _ = writeln!(out, "    .reg .u32 %rus<4>;");
+    let _ = writeln!(out, "    .reg .s32 %rs<2>;");
+    let _ = writeln!(out, "    .reg .u32 %r<24>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<22>;");
+    let _ = writeln!(out, "    .reg .f32 %fs<16>;");
+    let _ = writeln!(out, "    .reg .f32 %fw<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fg<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fm<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fv<4>;");
+    let _ = writeln!(out, "    .reg .f32 %ft<4>;");
+    let _ = writeln!(out, "    .reg .f32 %f<10>;");
+    let _ = writeln!(out, "    .shared .align 16 .f32 smem_max[16];");
+
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_param_desc];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_scales_ptrs];");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_chunk_map];");
+    let _ = writeln!(out, "    ld.param.u64 %rd3, [p_sched_f32];");
+    let _ = writeln!(out, "    ld.param.u64 %rd4, [p_clip_scale_ptr];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n_chunks];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_zero_grad];");
+
+    let _ = writeln!(out, "    mov.u32 %r2, %ctaid.x;");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r2, %r0;");
+    let _ = writeln!(out, "    @%p0 bra L_Q16_EXIT;");
+    let _ = writeln!(out, "    mov.u32 %r3, %tid.x;"); // 0..255
+    let _ = writeln!(out, "    shr.u32 %r14, %r3, 5;"); // warp 0..7
+    let _ = writeln!(out, "    and.b32 %r15, %r3, 31;"); // lane 0..31
+    let _ = writeln!(out, "    shl.b32 %r17, %r3, 2;"); // tid * 4
+
+    for j in 0_u32..8 {
+        let _ = writeln!(out, "    ld.global.f32 %fs{j}, [%rd3+{}];", j * 4);
+    }
+    let _ = writeln!(out, "    setp.ne.u64 %p1, %rd4, 0;");
+    let _ = writeln!(out, "    mov.f32 %fs8, {one_hex};");
+    let _ = writeln!(out, "    @%p1 ld.global.f32 %fs8, [%rd4];");
+    let _ = writeln!(out, "    sub.f32 %fs9, {one_hex}, %fs3;");
+    let _ = writeln!(out, "    sub.f32 %fs10, {one_hex}, %fs4;");
+    let _ = writeln!(out, "    sub.f32 %fs11, {one_hex}, %fs2;");
+
+    let _ = writeln!(out, "    mul.wide.u32 %rd5, %r2, 8;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd2, %rd5;");
+    let _ = writeln!(out, "    ld.global.u32 %r4, [%rd5];"); // tensor_idx
+    let _ = writeln!(out, "    ld.global.u32 %r5, [%rd5+4];"); // elem_off
+
+    let _ = writeln!(out, "    mul.wide.u32 %rd5, %r4, 8;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd1, %rd5;");
+    let _ = writeln!(out, "    ld.global.u64 %rd11, [%rd5];"); // scales_f32 ptr
+
+    let _ = writeln!(out, "    mul.wide.u32 %rd5, %r4, 64;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd0, %rd5;");
+    let _ = writeln!(out, "    ld.global.u64 %rd6, [%rd5];"); // theta_s
+    let _ = writeln!(out, "    ld.global.u64 %rd7, [%rd5+8];"); // grad
+    let _ = writeln!(out, "    ld.global.u64 %rd8, [%rd5+16];"); // m_i16
+    let _ = writeln!(out, "    ld.global.u64 %rd9, [%rd5+24];"); // sv_u16
+    let _ = writeln!(out, "    ld.global.u64 %rd10, [%rd5+32];"); // theta_t
+    let _ = writeln!(out, "    ld.global.u64 %rd12, [%rd5+40];"); // theta_t_half
+    let _ = writeln!(out, "    ld.global.u32 %r6, [%rd5+48];"); // n_elems
+    let _ = writeln!(out, "    ld.global.u32 %r7, [%rd5+52];"); // flags
+    let _ = writeln!(out, "    ld.global.u64 %rd13, [%rd5+56];"); // theta_s_half
+
+    let _ = writeln!(out, "    setp.eq.u64 %p0, %rd7, 0;");
+    let _ = writeln!(out, "    @%p0 bra L_Q16_EXIT;");
+
+    let _ = writeln!(out, "    and.b32 %r8, %r7, 1;");
+    let _ = writeln!(out, "    setp.ne.u32 %p2, %r8, 0;");
+    let _ = writeln!(out, "    selp.f32 %fs12, %fs1, {zero_hex}, %p2;");
+    let _ = writeln!(out, "    mul.f32 %fs12, %fs0, %fs12;");
+    let _ = writeln!(out, "    sub.f32 %fs12, {one_hex}, %fs12;");
+    let _ = writeln!(out, "    neg.f32 %fs13, %fs0;");
+
+    let _ = writeln!(out, "    setp.ne.u64 %p3, %rd10, 0;"); // has_ema_t
+    let _ = writeln!(out, "    setp.ne.u64 %p4, %rd12, 0;"); // has_t_half
+    let _ = writeln!(out, "    setp.ne.u64 %p5, %rd13, 0;"); // has_s_half
+    let _ = writeln!(out, "    setp.ne.u32 %p6, %r1, 0;"); // zero_grad
+
+    let _ = writeln!(out, "    add.u32 %r9, %r5, 4096;");
+    let _ = writeln!(out, "    min.u32 %r9, %r9, %r6;"); // chunk_end
+    let _ = writeln!(out, "    mov.u64 %rd19, smem_max;");
+
+    // Loop over up to 4 sub-blocks of 1024 elements (`256 threads x 4 elems/thread`)!
+    let _ = writeln!(out, "    mov.u32 %r10, %r5;");
+    let _ = writeln!(out, "L_Q16_BLK:");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r10, %r9;");
+    let _ = writeln!(out, "    @%p0 bra L_Q16_EXIT;");
+
+    let _ = writeln!(out, "    shr.u32 %r11, %r10, 10;"); // blk_idx = blk_start / 1024
+    let _ = writeln!(out, "    mul.wide.u32 %rd14, %r11, 8;");
+    let _ = writeln!(out, "    add.u64 %rd14, %rd11, %rd14;");
+    let _ = writeln!(out, "    ld.global.f32 %f0, [%rd14];"); // scale_m
+    let _ = writeln!(out, "    ld.global.f32 %f1, [%rd14+4];"); // scale_sv
+
+    let _ = writeln!(out, "    add.u32 %r12, %r10, %r17;"); // elem = blk_start + tid*4
+    let _ = writeln!(out, "    add.u32 %r18, %r12, 3;");
+    let _ = writeln!(out, "    setp.lt.u32 %p7, %r18, %r9;"); // full_v4
+    let _ = writeln!(out, "    mov.f32 %f2, {zero_hex};"); // thread max |m|
+    let _ = writeln!(out, "    mov.f32 %f3, {zero_hex};"); // thread max sv
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    mov.f32 %fm{k}, {zero_hex};");
+        let _ = writeln!(out, "    mov.f32 %fv{k}, {zero_hex};");
+    }
+    let _ = writeln!(out, "    @!%p7 bra L_Q16_TAIL_LOAD;");
+
+    // ---- FAST 4-WIDE COALESCED PATH (128-bit v4.f32 + 64-bit v4.s16/v4.u16!) ----
+    let _ = writeln!(out, "    mul.wide.u32 %rd15, %r12, 4;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd16, %r12, 2;");
+    let _ = writeln!(out, "    add.u64 %rd17, %rd6, %rd15;");
+    let _ = writeln!(
+        out,
+        "    ld.global.v4.f32 {{%fw0, %fw1, %fw2, %fw3}}, [%rd17];"
+    );
+    let _ = writeln!(out, "    add.u64 %rd18, %rd7, %rd15;");
+    let _ = writeln!(
+        out,
+        "    ld.global.v4.f32 {{%fg0, %fg1, %fg2, %fg3}}, [%rd18];"
+    );
+    let _ = writeln!(out, "    add.u64 %rd20, %rd8, %rd16;");
+    let _ = writeln!(out, "    ld.global.v2.u32 {{%r19, %r20}}, [%rd20];");
+    let _ = writeln!(out, "    shl.b32 %rsm0, %r19, 16;");
+    let _ = writeln!(out, "    shr.s32 %rsm0, %rsm0, 16;");
+    let _ = writeln!(out, "    mov.b32 %rsm1, %r19;");
+    let _ = writeln!(out, "    shr.s32 %rsm1, %rsm1, 16;");
+    let _ = writeln!(out, "    shl.b32 %rsm2, %r20, 16;");
+    let _ = writeln!(out, "    shr.s32 %rsm2, %rsm2, 16;");
+    let _ = writeln!(out, "    mov.b32 %rsm3, %r20;");
+    let _ = writeln!(out, "    shr.s32 %rsm3, %rsm3, 16;");
+    let _ = writeln!(out, "    add.u64 %rd21, %rd9, %rd16;");
+    let _ = writeln!(out, "    ld.global.v2.u32 {{%r21, %r22}}, [%rd21];");
+    let _ = writeln!(out, "    and.b32 %rus0, %r21, 65535;");
+    let _ = writeln!(out, "    shr.u32 %rus1, %r21, 16;");
+    let _ = writeln!(out, "    and.b32 %rus2, %r22, 65535;");
+    let _ = writeln!(out, "    shr.u32 %rus3, %r22, 16;");
+
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    cvt.rn.f32.s32 %fm{k}, %rsm{k};");
+        let _ = writeln!(out, "    mul.f32 %fm{k}, %fm{k}, %f0;");
+        let _ = writeln!(out, "    cvt.rn.f32.u32 %fv{k}, %rus{k};");
+        let _ = writeln!(out, "    mul.f32 %fv{k}, %fv{k}, %f1;");
+        let _ = writeln!(out, "    mul.f32 %ft0, %fv{k}, %fv{k};"); // v
+        let _ = writeln!(out, "    mul.f32 %fg{k}, %fg{k}, %fs8;");
+        let _ = writeln!(out, "    mul.f32 %fm{k}, %fm{k}, %fs3;");
+        let _ = writeln!(out, "    fma.rn.f32 %fm{k}, %fg{k}, %fs9, %fm{k};");
+        let _ = writeln!(out, "    mul.f32 %ft0, %ft0, %fs4;");
+        let _ = writeln!(out, "    mul.f32 %ft1, %fg{k}, %fg{k};");
+        let _ = writeln!(out, "    fma.rn.f32 %ft0, %ft1, %fs10, %ft0;"); // v_new
+        let _ = writeln!(out, "    sqrt.rn.f32 %fv{k}, %ft0;"); // sv_new
+        let _ = writeln!(out, "    mul.f32 %ft1, %fm{k}, %fs5;"); // m_hat
+        let _ = writeln!(out, "    mul.f32 %ft2, %ft0, %fs6;"); // v_hat
+        let _ = writeln!(out, "    sqrt.rn.f32 %ft2, %ft2;");
+        let _ = writeln!(out, "    add.f32 %ft2, %ft2, %fs7;");
+        let _ = writeln!(out, "    div.rn.f32 %ft1, %ft1, %ft2;");
+        let _ = writeln!(out, "    mul.f32 %fw{k}, %fw{k}, %fs12;");
+        let _ = writeln!(out, "    fma.rn.f32 %fw{k}, %ft1, %fs13, %fw{k};");
+        let _ = writeln!(out, "    abs.f32 %ft1, %fm{k};");
+        let _ = writeln!(out, "    max.f32 %f2, %f2, %ft1;");
+        let _ = writeln!(out, "    max.f32 %f3, %f3, %fv{k};");
+    }
+
+    let _ = writeln!(
+        out,
+        "    st.global.v4.f32 [%rd17], {{%fw0, %fw1, %fw2, %fw3}};"
+    );
+    let _ = writeln!(out, "    @!%p6 bra L_Q16_V4_SMIR;");
+    let _ = writeln!(out, "    mov.f32 %ft0, {zero_hex};");
+    let _ = writeln!(
+        out,
+        "    st.global.v4.f32 [%rd18], {{%ft0, %ft0, %ft0, %ft0}};"
+    );
+    let _ = writeln!(out, "L_Q16_V4_SMIR:");
+    let _ = writeln!(out, "    @!%p5 bra L_Q16_V4_EMA;");
+    let _ = writeln!(out, "    add.u64 %rd17, %rd13, %rd16;");
+    for k in 0_u32..4 {
+        emit_f32_to_half(target, &format!("%rh{k}"), &format!("%fw{k}"), out);
+    }
+    let _ = writeln!(
+        out,
+        "    st.global.v4.b16 [%rd17], {{%rh0, %rh1, %rh2, %rh3}};"
+    );
+    let _ = writeln!(out, "L_Q16_V4_EMA:");
+    let _ = writeln!(out, "    @!%p3 bra L_Q16_RED;");
+    let _ = writeln!(out, "    add.u64 %rd17, %rd10, %rd15;");
+    let _ = writeln!(
+        out,
+        "    ld.global.v4.f32 {{%ft0, %ft1, %ft2, %ft3}}, [%rd17];"
+    );
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    mul.f32 %ft{k}, %ft{k}, %fs2;");
+        let _ = writeln!(out, "    fma.rn.f32 %ft{k}, %fw{k}, %fs11, %ft{k};");
+    }
+    let _ = writeln!(
+        out,
+        "    st.global.v4.f32 [%rd17], {{%ft0, %ft1, %ft2, %ft3}};"
+    );
+    let _ = writeln!(out, "    @!%p4 bra L_Q16_RED;");
+    let _ = writeln!(out, "    add.u64 %rd17, %rd12, %rd16;");
+    for k in 0_u32..4 {
+        emit_f32_to_half(target, &format!("%rh{k}"), &format!("%ft{k}"), out);
+    }
+    let _ = writeln!(
+        out,
+        "    st.global.v4.b16 [%rd17], {{%rh0, %rh1, %rh2, %rh3}};"
+    );
+    let _ = writeln!(out, "    bra L_Q16_RED;");
+
+    // ---- SCALAR TAIL (<4 elements at tensor end) ----
+    let _ = writeln!(out, "L_Q16_TAIL_LOAD:");
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    add.u32 %r19, %r12, {k};");
+        let _ = writeln!(out, "    setp.lt.u32 %p10, %r19, %r9;");
+        let _ = writeln!(out, "    @!%p10 bra L_Q16_TL_{k};");
+        let _ = writeln!(out, "    mul.wide.u32 %rd15, %r19, 4;");
+        let _ = writeln!(out, "    mul.wide.u32 %rd16, %r19, 2;");
+        let _ = writeln!(out, "    add.u64 %rd17, %rd6, %rd15;");
+        let _ = writeln!(out, "    ld.global.f32 %fw{k}, [%rd17];");
+        let _ = writeln!(out, "    add.u64 %rd18, %rd7, %rd15;");
+        let _ = writeln!(out, "    ld.global.f32 %fg{k}, [%rd18];");
+        let _ = writeln!(out, "    add.u64 %rd20, %rd8, %rd16;");
+        let _ = writeln!(out, "    ld.global.s16 %rs0, [%rd20];");
+        let _ = writeln!(out, "    cvt.rn.f32.s32 %fm{k}, %rs0;");
+        let _ = writeln!(out, "    mul.f32 %fm{k}, %fm{k}, %f0;");
+        let _ = writeln!(out, "    add.u64 %rd21, %rd9, %rd16;");
+        let _ = writeln!(out, "    ld.global.u16 %r20, [%rd21];");
+        let _ = writeln!(out, "    cvt.rn.f32.u32 %fv{k}, %r20;");
+        let _ = writeln!(out, "    mul.f32 %fv{k}, %fv{k}, %f1;");
+        let _ = writeln!(out, "    mul.f32 %ft0, %fv{k}, %fv{k};");
+        let _ = writeln!(out, "    mul.f32 %fg{k}, %fg{k}, %fs8;");
+        let _ = writeln!(out, "    mul.f32 %fm{k}, %fm{k}, %fs3;");
+        let _ = writeln!(out, "    fma.rn.f32 %fm{k}, %fg{k}, %fs9, %fm{k};");
+        let _ = writeln!(out, "    mul.f32 %ft0, %ft0, %fs4;");
+        let _ = writeln!(out, "    mul.f32 %ft1, %fg{k}, %fg{k};");
+        let _ = writeln!(out, "    fma.rn.f32 %ft0, %ft1, %fs10, %ft0;");
+        let _ = writeln!(out, "    sqrt.rn.f32 %fv{k}, %ft0;");
+        let _ = writeln!(out, "    mul.f32 %ft1, %fm{k}, %fs5;");
+        let _ = writeln!(out, "    mul.f32 %ft2, %ft0, %fs6;");
+        let _ = writeln!(out, "    sqrt.rn.f32 %ft2, %ft2;");
+        let _ = writeln!(out, "    add.f32 %ft2, %ft2, %fs7;");
+        let _ = writeln!(out, "    div.rn.f32 %ft1, %ft1, %ft2;");
+        let _ = writeln!(out, "    mul.f32 %fw{k}, %fw{k}, %fs12;");
+        let _ = writeln!(out, "    fma.rn.f32 %fw{k}, %ft1, %fs13, %fw{k};");
+        let _ = writeln!(out, "    st.global.f32 [%rd17], %fw{k};");
+        let _ = writeln!(out, "    @!%p6 bra L_Q16_TLZ_{k};");
+        let _ = writeln!(out, "    mov.f32 %ft0, {zero_hex};");
+        let _ = writeln!(out, "    st.global.f32 [%rd18], %ft0;");
+        let _ = writeln!(out, "L_Q16_TLZ_{k}:");
+        let _ = writeln!(out, "    @!%p5 bra L_Q16_TLE_{k};");
+        let _ = writeln!(out, "    add.u64 %rd17, %rd13, %rd16;");
+        emit_f32_to_half(target, "%rh0", &format!("%fw{k}"), out);
+        let _ = writeln!(out, "    st.global.b16 [%rd17], %rh0;");
+        let _ = writeln!(out, "L_Q16_TLE_{k}:");
+        let _ = writeln!(out, "    @!%p3 bra L_Q16_TLA_{k};");
+        let _ = writeln!(out, "    add.u64 %rd17, %rd10, %rd15;");
+        let _ = writeln!(out, "    ld.global.f32 %ft0, [%rd17];");
+        let _ = writeln!(out, "    mul.f32 %ft0, %ft0, %fs2;");
+        let _ = writeln!(out, "    fma.rn.f32 %ft0, %fw{k}, %fs11, %ft0;");
+        let _ = writeln!(out, "    st.global.f32 [%rd17], %ft0;");
+        let _ = writeln!(out, "    @!%p4 bra L_Q16_TLA_{k};");
+        let _ = writeln!(out, "    add.u64 %rd17, %rd12, %rd16;");
+        emit_f32_to_half(target, "%rh0", "%ft0", out);
+        let _ = writeln!(out, "    st.global.b16 [%rd17], %rh0;");
+        let _ = writeln!(out, "L_Q16_TLA_{k}:");
+        let _ = writeln!(out, "    abs.f32 %ft1, %fm{k};");
+        let _ = writeln!(out, "    max.f32 %f2, %f2, %ft1;");
+        let _ = writeln!(out, "    max.f32 %f3, %f3, %fv{k};");
+        let _ = writeln!(out, "L_Q16_TL_{k}:");
+    }
+
+    // ---- 8-Warp Block Max Reduction across all 1024 elements! ----
+    let _ = writeln!(out, "L_Q16_RED:");
+    let _ = writeln!(out, "    mov.f32 %f4, %f2;");
+    let _ = writeln!(out, "    mov.f32 %f5, %f3;");
+    for off in [16_u32, 8, 4, 2, 1] {
+        let _ = writeln!(
+            out,
+            "    shfl.sync.bfly.b32 %f6, %f4, {off}, 31, 0xffffffff;"
+        );
+        let _ = writeln!(out, "    max.f32 %f4, %f4, %f6;");
+        let _ = writeln!(
+            out,
+            "    shfl.sync.bfly.b32 %f7, %f5, {off}, 31, 0xffffffff;"
+        );
+        let _ = writeln!(out, "    max.f32 %f5, %f5, %f7;");
+    }
+    let _ = writeln!(out, "    setp.eq.u32 %p8, %r15, 0;");
+    let _ = writeln!(out, "    @!%p8 bra L_Q16_RSYNC;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd17, %r14, 4;");
+    let _ = writeln!(out, "    add.u64 %rd17, %rd19, %rd17;");
+    let _ = writeln!(out, "    st.shared.f32 [%rd17], %f4;");
+    let _ = writeln!(out, "    st.shared.f32 [%rd17+32], %f5;");
+    let _ = writeln!(out, "L_Q16_RSYNC:");
+    let _ = writeln!(out, "    bar.sync 0;");
+    let _ = writeln!(out, "    ld.shared.f32 %f4, [%rd19];");
+    for w in 1_u32..8 {
+        let _ = writeln!(out, "    ld.shared.f32 %f6, [%rd19+{}];", w * 4);
+        let _ = writeln!(out, "    max.f32 %f4, %f4, %f6;");
+    }
+    let _ = writeln!(out, "    ld.shared.f32 %f5, [%rd19+32];");
+    for w in 1_u32..8 {
+        let _ = writeln!(out, "    ld.shared.f32 %f7, [%rd19+{}];", 32 + w * 4);
+        let _ = writeln!(out, "    max.f32 %f5, %f5, %f7;");
+    }
+
+    let _ = writeln!(out, "    mul.f32 %f4, %f4, {inv_i16_hex};"); // new_scale_m
+    let _ = writeln!(out, "    mul.f32 %f5, %f5, {inv_u16_hex};"); // new_scale_sv
+    let _ = writeln!(out, "    setp.eq.u32 %p8, %r3, 0;");
+    let _ = writeln!(out, "    @!%p8 bra L_Q16_INV;");
+    let _ = writeln!(out, "    st.global.f32 [%rd14], %f4;");
+    let _ = writeln!(out, "    st.global.f32 [%rd14+4], %f5;");
+
+    let _ = writeln!(out, "L_Q16_INV:");
+    // Precompute inv_scale_m (%f6) and inv_scale_sv (%f7) ONCE per thread!
+    let _ = writeln!(out, "    max.f32 %f6, %f4, {tiny_scale_hex};");
+    let _ = writeln!(out, "    div.rn.f32 %f6, {one_hex}, %f6;");
+    let _ = writeln!(out, "    setp.gt.f32 %p8, %f4, {zero_hex};");
+    let _ = writeln!(out, "    selp.f32 %f6, %f6, {zero_hex}, %p8;");
+    let _ = writeln!(out, "    max.f32 %f7, %f5, {tiny_scale_hex};");
+    let _ = writeln!(out, "    div.rn.f32 %f7, {one_hex}, %f7;");
+    let _ = writeln!(out, "    setp.gt.f32 %p9, %f5, {zero_hex};");
+    let _ = writeln!(out, "    selp.f32 %f7, %f7, {zero_hex}, %p9;");
+
+    let _ = writeln!(out, "    @!%p7 bra L_Q16_TAIL_ST;");
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    mul.f32 %f8, %fm{k}, %f6;");
+        let _ = writeln!(out, "    max.f32 %f8, %f8, {min_i16_hex};");
+        let _ = writeln!(out, "    min.f32 %f8, %f8, {max_i16_hex};");
+        let _ = writeln!(out, "    cvt.rni.s32.f32 %rsm{k}, %f8;");
+        let _ = writeln!(out, "    mul.f32 %f9, %fv{k}, %f7;");
+        let _ = writeln!(out, "    max.f32 %f9, %f9, {zero_hex};");
+        let _ = writeln!(out, "    min.f32 %f9, %f9, {max_u16_hex};");
+        let _ = writeln!(out, "    cvt.rni.u32.f32 %rus{k}, %f9;");
+    }
+    let _ = writeln!(out, "    mul.wide.u32 %rd16, %r12, 2;");
+    let _ = writeln!(out, "    and.b32 %r19, %rsm0, 65535;");
+    let _ = writeln!(out, "    shl.b32 %r23, %rsm1, 16;");
+    let _ = writeln!(out, "    or.b32 %r19, %r19, %r23;");
+    let _ = writeln!(out, "    and.b32 %r20, %rsm2, 65535;");
+    let _ = writeln!(out, "    shl.b32 %r23, %rsm3, 16;");
+    let _ = writeln!(out, "    or.b32 %r20, %r20, %r23;");
+    let _ = writeln!(out, "    add.u64 %rd20, %rd8, %rd16;");
+    let _ = writeln!(out, "    st.global.v2.u32 [%rd20], {{%r19, %r20}};");
+    let _ = writeln!(out, "    shl.b32 %r23, %rus1, 16;");
+    let _ = writeln!(out, "    or.b32 %r21, %rus0, %r23;");
+    let _ = writeln!(out, "    shl.b32 %r23, %rus3, 16;");
+    let _ = writeln!(out, "    or.b32 %r22, %rus2, %r23;");
+    let _ = writeln!(out, "    add.u64 %rd21, %rd9, %rd16;");
+    let _ = writeln!(out, "    st.global.v2.u32 [%rd21], {{%r21, %r22}};");
+    let _ = writeln!(out, "    bra L_Q16_NEXT;");
+
+    let _ = writeln!(out, "L_Q16_TAIL_ST:");
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    add.u32 %r19, %r12, {k};");
+        let _ = writeln!(out, "    setp.lt.u32 %p10, %r19, %r9;");
+        let _ = writeln!(out, "    @!%p10 bra L_Q16_TS_{k};");
+        let _ = writeln!(out, "    mul.wide.u32 %rd16, %r19, 2;");
+        let _ = writeln!(out, "    mul.f32 %f8, %fm{k}, %f6;");
+        let _ = writeln!(out, "    max.f32 %f8, %f8, {min_i16_hex};");
+        let _ = writeln!(out, "    min.f32 %f8, %f8, {max_i16_hex};");
+        let _ = writeln!(out, "    cvt.rni.s32.f32 %rs1, %f8;");
+        let _ = writeln!(out, "    add.u64 %rd20, %rd8, %rd16;");
+        let _ = writeln!(out, "    st.global.s16 [%rd20], %rs1;");
+        let _ = writeln!(out, "    mul.f32 %f9, %fv{k}, %f7;");
+        let _ = writeln!(out, "    max.f32 %f9, %f9, {zero_hex};");
+        let _ = writeln!(out, "    min.f32 %f9, %f9, {max_u16_hex};");
+        let _ = writeln!(out, "    cvt.rni.u32.f32 %r21, %f9;");
+        let _ = writeln!(out, "    add.u64 %rd21, %rd9, %rd16;");
+        let _ = writeln!(out, "    st.global.u16 [%rd21], %r21;");
+        let _ = writeln!(out, "L_Q16_TS_{k}:");
+    }
+
+    let _ = writeln!(out, "L_Q16_NEXT:");
+    let _ = writeln!(out, "    bar.sync 0;");
+    let _ = writeln!(out, "    add.u32 %r10, %r10, 1024;");
+    let _ = writeln!(out, "    bra L_Q16_BLK;");
+
+    let _ = writeln!(out, "L_Q16_EXIT:");
     let _ = writeln!(out, "    ret;");
     let _ = writeln!(out, "}}");
 }

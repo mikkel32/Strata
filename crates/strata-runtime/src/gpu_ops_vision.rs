@@ -638,9 +638,11 @@ impl<'a> GpuKernelLib<'a> {
             (&mut ps1 as *mut u32).cast(),
             (&mut pih as *mut u32).cast(),
         ];
+        let d_tiles = d.div_ceil(128).max(1);
+        let y_grid = 160_u32.div_ceil(d_tiles).clamp(1, n_tokens.min(32));
         self.launch_vision(
             "strata_rt_vit_layerscale_droppath_res_bwd",
-            (d.div_ceil(128), n_tokens.min(64), 1),
+            (d_tiles, y_grid, 1),
             (128, 1, 1),
             &mut params,
         )
@@ -1767,6 +1769,42 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// M43 Block-Scaled 16-Bit (`i16` `m` + `u16` `sqrt(v)` + FP32 block scales) Single-Pass
+    /// Multi-Tensor `AdamW + GradClip + EMA Teacher + Dual Student/Teacher FP16 Mirror`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn multi_adamw_ema_step_q16_async(
+        &self,
+        param_desc: &DeviceBuffer,
+        scales_ptrs: &DeviceBuffer,
+        chunk_map: &DeviceBuffer,
+        sched_f32: &DeviceBuffer,
+        clip_scale_ptr: u64,
+        n_chunks: u32,
+        zero_grad: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = param_desc.as_device_ptr();
+        let mut p1 = scales_ptrs.as_device_ptr();
+        let mut p2 = chunk_map.as_device_ptr();
+        let mut p3 = sched_f32.as_device_ptr();
+        let mut p4 = clip_scale_ptr;
+        let (mut p5, mut p6) = (n_chunks, u32::from(zero_grad));
+        let mut params: [*mut c_void; 7] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u32).cast(),
+            (&mut p6 as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_multi_adamw_ema_step_q16",
+            (n_chunks.max(1), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
     // -------------------------------------------------------------------------
     // Milestone 38 — Cross-Op Super-Fused ViT & Transformer Block Kernels
     // -------------------------------------------------------------------------
@@ -1918,7 +1956,7 @@ impl<'a> GpuKernelLib<'a> {
         ];
         self.launch_vision(
             "strata_rt_vit_ls_dp_res_ln_bwd",
-            (n.min(80), 1, 1),
+            (n.min(160), 1, 1),
             (256, 1, 1),
             &mut params,
         )
@@ -2253,9 +2291,13 @@ impl<'a> GpuKernelLib<'a> {
                 (&mut pc as *mut u32).cast(),
                 (&mut pih as *mut u32).cast(),
             ];
+            // Target ~128-256 CTAs total to saturate SMs while slashing global atomic contention 7x-14x!
+            let c_tiles = c.div_ceil(32);
+            let base_ctas = c_tiles.saturating_mul(n).max(1);
+            let h_grid = (160_u32.div_ceil(base_ctas)).clamp(1, h);
             self.launch_vision(
                 "strata_rt_convnext_dwconv7_bwd_dw",
-                (c.div_ceil(32), h, n),
+                (c_tiles, h_grid, n),
                 (256, 1, 1),
                 &mut params,
             )
