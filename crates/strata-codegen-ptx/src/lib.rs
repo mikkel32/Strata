@@ -1,5 +1,6 @@
 mod emit_adamw_ema;
 mod emit_chunked_ce;
+mod emit_compiled_tc;
 mod emit_dinov3_proto_loss;
 mod emit_dinov3_proto_tc;
 mod emit_flash_attn;

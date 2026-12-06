@@ -1,0 +1,70 @@
+{
+  "dinov3": {
+    "block": "dinov3_vit_b16_native_str",
+    "strata_ms": 25.574655532836914,
+    "pytorch_ms": 32.83763122558594,
+    "speedup": 1.283991144413407,
+    "strata_work_mib": 82.65137100219727,
+    "pytorch_work_mib": 100.15576171875,
+    "vram_ratio": 1.211785848247906,
+    "loss_err": 3.337860107421875e-06,
+    "max_grad_err": 0.0009726956486701965,
+    "stats": {
+      "grad_fn": "dinov3_vit_b16_loss_grad",
+      "tc_clusters": 198,
+      "elem_clusters": 295,
+      "reduce_clusters": 37,
+      "total_clusters": 530,
+      "remat_ops": 772,
+      "cuda_graph_nodes": 1318,
+      "arena_slab_bytes": 57522176,
+      "top_slabs": [
+        3145728,
+        3145728,
+        3145728,
+        3145728,
+        3145728,
+        3145728,
+        3145728,
+        3145728,
+        3145728,
+        3145728
+      ]
+    }
+  },
+  "hybrid_moe": {
+    "block": "hybrid_moe_block_native_str",
+    "strata_ms": 3.3924479484558105,
+    "pytorch_ms": 16.416831970214844,
+    "speedup": 4.839228845850835,
+    "strata_work_mib": 91.04199600219727,
+    "strata_arena_mib": 38.5205078125,
+    "strata_phys_mib": 142.0,
+    "pytorch_work_mib": 101.1123046875,
+    "vram_ratio": 1.110611686117467,
+    "loss_err": 0.0005950927734375,
+    "max_grad_err": 0.002743840217590332,
+    "stats": {
+      "grad_fn": "hybrid_moe_block_loss_grad",
+      "tc_clusters": 37,
+      "elem_clusters": 30,
+      "reduce_clusters": 8,
+      "total_clusters": 75,
+      "remat_ops": 48,
+      "cuda_graph_nodes": 0,
+      "arena_slab_bytes": 40391680,
+      "top_slabs": [
+        8388608,
+        8388608,
+        2097152,
+        2097152,
+        2097152,
+        2097152,
+        1048576,
+        1048576,
+        1048576,
+        524288
+      ]
+    }
+  }
+}

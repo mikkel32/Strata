@@ -8,9 +8,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use strata_ir::BinaryOp;
-use strata_opt::{FunctionFusionPlan, FusedElemCluster, FusedOp, FusedRowReduceCluster};
+use strata_opt::{
+    BroadcastMode, FunctionFusionPlan, FusedElemCluster, FusedOp, FusedRowReduceCluster,
+};
 use strata_types::{DType, ReduceKind};
 
+use crate::emit_compiled_tc::emit_fused_tc_gemm_cluster;
 use crate::emit_gemm::{emit_unary_in_reg, ptx_f32_hex, sanitize_symbol};
 use crate::target::{PtxError, PtxTarget};
 use crate::verify::verify_ptx;
@@ -35,6 +38,11 @@ pub fn emit_fused_plans_ptx(
             out.push('\n');
             count += 1;
         }
+        for tc in plan.all_tc_gemm_clusters() {
+            emit_fused_tc_gemm_cluster(tc, target, &mut out);
+            out.push('\n');
+            count += 1;
+        }
     }
 
     if count == 0 {
@@ -47,27 +55,36 @@ pub fn emit_fused_plans_ptx(
 
 /// Emit a single register-resident multi-input, multi-output fused elementwise DAG PTX kernel.
 ///
-/// ABI:
-/// `(.param .u64 p_in_0, ..., .param .u64 p_out_0, ..., .param .u32 p_n)`
-/// Grid: `(ceil(n / 256), 1, 1)`, Block: `(256, 1, 1)`.
+/// Supports zero-div `Full`, `Scalar`, `RowLastDim` (`[1, C]`), and `ColRepeatLast` (`[R, 1]`)
+/// broadcasts!
+/// - When no 2D broadcast is present: ABI `(p_in_*, p_out_*, p_n)`, Grid `(ceil(n/256), 1, 1)`.
+/// - When 2D broadcast is present:    ABI `(p_in_*, p_out_*, p_rows, p_cols)`, Grid `(rows, ceil(cols/256), 1)`.
 pub(crate) fn emit_fused_elem_cluster(cluster: &FusedElemCluster, out: &mut String) {
     let sym = sanitize_symbol(&cluster.symbol);
     let n_in = cluster.inputs.len();
     let n_out = cluster.outputs.len();
     let n_nodes = cluster.nodes.len();
-    // Reserve `%f0..%f{n_nodes-1}` for SSA nodes + 10 scratch registers for unary/ste/bf16 ops!
+    let use_2d = cluster.inputs.iter().any(|i| {
+        matches!(
+            i.broadcast,
+            BroadcastMode::RowLastDim | BroadcastMode::ColRepeatLast
+        )
+    });
+    // Reserve `%f0..%f{n_nodes-1}` for SSA nodes + 12 scratch registers.
     let f_regs = n_nodes + 12;
-    let rd_regs = n_in + n_out + 6;
+    // `%rd0` = full byte off, `%rd1` = col byte off, `%rd2` = row byte off, `%rd3..` = ptrs + addr
+    let in_rd_base = 3_usize;
+    let rd_regs = in_rd_base + n_in + n_out + 4;
     let r_regs = 16;
 
     let _ = writeln!(
         out,
-        "// Strata M18 Fused Elem DAG Kernel: @{} | ops={} | ins={} | outs={} | intermediates_in_reg={}",
+        "// Strata M18/M39 Fused Elem DAG Kernel: @{} | ops={} | ins={} | outs={} | 2d_bcast={}",
         sym,
         cluster.fused_insts.len(),
         n_in,
         n_out,
-        cluster.fused_insts.len().saturating_sub(n_out)
+        use_2d
     );
     let _ = writeln!(out, ".visible .entry {sym}(");
     for i in 0..n_in {
@@ -76,7 +93,12 @@ pub(crate) fn emit_fused_elem_cluster(cluster: &FusedElemCluster, out: &mut Stri
     for o in 0..n_out {
         let _ = writeln!(out, "    .param .u64 p_out_{o},");
     }
-    let _ = writeln!(out, "    .param .u32 p_n");
+    if use_2d {
+        let _ = writeln!(out, "    .param .u32 p_rows,");
+        let _ = writeln!(out, "    .param .u32 p_cols");
+    } else {
+        let _ = writeln!(out, "    .param .u32 p_n");
+    }
     let _ = writeln!(out, ")");
     let _ = writeln!(out, "{{");
     let _ = writeln!(out, "    .reg .pred %p<6>;");
@@ -84,34 +106,56 @@ pub(crate) fn emit_fused_elem_cluster(cluster: &FusedElemCluster, out: &mut Stri
     let _ = writeln!(out, "    .reg .u64 %rd<{rd_regs}>;");
     let _ = writeln!(out, "    .reg .f32 %f<{f_regs}>;");
 
-    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n];");
-    let _ = writeln!(out, "    mov.u32 %r1, %ctaid.x;");
-    let _ = writeln!(out, "    mov.u32 %r2, %ntid.x;");
-    let _ = writeln!(out, "    mov.u32 %r3, %tid.x;");
-    let _ = writeln!(out, "    mad.lo.u32 %r4, %r1, %r2, %r3;"); // tid
-    let _ = writeln!(out, "    setp.ge.u32 %p0, %r4, %r0;");
-    let _ = writeln!(out, "    @%p0 bra L_FE_EXIT;");
-    let _ = writeln!(out, "    mul.wide.u32 %rd0, %r4, 4;"); // byte offset
+    if use_2d {
+        let _ = writeln!(out, "    ld.param.u32 %r0, [p_rows];");
+        let _ = writeln!(out, "    ld.param.u32 %r1, [p_cols];");
+        let _ = writeln!(out, "    mov.u32 %r2, %ctaid.x;"); // row
+        let _ = writeln!(out, "    mov.u32 %r3, %ctaid.y;");
+        let _ = writeln!(out, "    mov.u32 %r5, %ntid.x;");
+        let _ = writeln!(out, "    mov.u32 %r6, %tid.x;");
+        let _ = writeln!(out, "    mad.lo.u32 %r4, %r3, %r5, %r6;"); // col
+        let _ = writeln!(out, "    setp.ge.u32 %p0, %r2, %r0;");
+        let _ = writeln!(out, "    setp.ge.u32 %p1, %r4, %r1;");
+        let _ = writeln!(out, "    or.pred %p0, %p0, %p1;");
+        let _ = writeln!(out, "    @%p0 bra L_FE_EXIT;");
+        let _ = writeln!(out, "    mad.lo.u32 %r7, %r2, %r1, %r4;"); // row * cols + col
+        let _ = writeln!(out, "    mul.wide.u32 %rd0, %r7, 4;"); // full byte offset
+        let _ = writeln!(out, "    mul.wide.u32 %rd1, %r4, 4;"); // col byte offset (RowLastDim)
+        let _ = writeln!(out, "    mul.wide.u32 %rd2, %r2, 4;"); // row byte offset (ColRepeatLast)
+    } else {
+        let _ = writeln!(out, "    ld.param.u32 %r0, [p_n];");
+        let _ = writeln!(out, "    mov.u32 %r1, %ctaid.x;");
+        let _ = writeln!(out, "    mov.u32 %r2, %ntid.x;");
+        let _ = writeln!(out, "    mov.u32 %r3, %tid.x;");
+        let _ = writeln!(out, "    mad.lo.u32 %r4, %r1, %r2, %r3;"); // tid
+        let _ = writeln!(out, "    setp.ge.u32 %p0, %r4, %r0;");
+        let _ = writeln!(out, "    @%p0 bra L_FE_EXIT;");
+        let _ = writeln!(out, "    mul.wide.u32 %rd0, %r4, 4;"); // full byte offset
+        let _ = writeln!(out, "    mov.u64 %rd1, %rd0;");
+        let _ = writeln!(out, "    mov.u64 %rd2, %rd0;");
+    }
 
     for i in 0..n_in {
-        let rd = 2 + i;
+        let rd = in_rd_base + i;
         let _ = writeln!(out, "    ld.param.u64 %rd{rd}, [p_in_{i}];");
     }
     for o in 0..n_out {
-        let rd = 2 + n_in + o;
+        let rd = in_rd_base + n_in + o;
         let _ = writeln!(out, "    ld.param.u64 %rd{rd}, [p_out_{o}];");
     }
 
     let tmp_f_base = n_nodes;
-    let addr_rd = format!("%rd{}", 2 + n_in + n_out);
+    let addr_rd = format!("%rd{}", in_rd_base + n_in + n_out);
 
     for (idx, node) in cluster.nodes.iter().enumerate() {
         let dst = format!("%f{idx}");
-        emit_fused_op_node(node, &dst, tmp_f_base, &addr_rd, "%rd0", 2, false, out);
+        emit_fused_op_node_shifted(
+            node, &dst, 0, tmp_f_base, &addr_rd, "%rd0", "%rd1", "%rd2", in_rd_base, out,
+        );
     }
 
     for (o_idx, fo) in cluster.outputs.iter().enumerate() {
-        let base_rd = 2 + n_in + o_idx;
+        let base_rd = in_rd_base + n_in + o_idx;
         let src_f = format!("%f{}", fo.local_node);
         let _ = writeln!(out, "    add.u64 {addr_rd}, %rd{base_rd}, %rd0;");
         let _ = writeln!(out, "    st.global.f32 [{addr_rd}], {src_f};");
@@ -195,13 +239,17 @@ pub(crate) fn emit_fused_row_reduce_cluster(cluster: &FusedRowReduceCluster, out
     let _ = writeln!(out, "    setp.ge.u32 %p1, %r5, %r1;");
     let _ = writeln!(out, "    @%p1 bra L_FR_SHFL;");
     let _ = writeln!(out, "    add.u32 %r6, %r4, %r5;"); // elem_idx
-    let _ = writeln!(out, "    mul.wide.u32 %rd0, %r6, 4;"); // byte_off
+    let _ = writeln!(out, "    mul.wide.u32 %rd0, %r6, 4;"); // full byte_off
+    let _ = writeln!(out, "    mul.wide.u32 %rd1, %r5, 4;"); // col byte_off (RowLastDim)
+    let _ = writeln!(out, "    mul.wide.u32 %rd2, %r2, 4;"); // row byte_off (ColRepeatLast)
 
     let tmp_f_base = max_nodes + 2;
     // Emit pre-reduction elementwise DAG into `%f1..%f{n_pre_nodes}`!
     for (idx, node) in cluster.pre_nodes.iter().enumerate() {
         let dst = format!("%f{}", 1 + idx);
-        emit_fused_op_node_shifted(node, &dst, 1, tmp_f_base, &addr_rd, "%rd0", 3, out);
+        emit_fused_op_node_shifted(
+            node, &dst, 1, tmp_f_base, &addr_rd, "%rd0", "%rd1", "%rd2", 3, out,
+        );
     }
     let val_f = format!("%f{}", 1 + cluster.reduce_src_node);
     match cluster.reduce_kind {
@@ -253,6 +301,8 @@ pub(crate) fn emit_fused_row_reduce_cluster(cluster: &FusedRowReduceCluster, out
             tmp_f_base,
             &addr_rd,
             "%rd1",
+            "%rd1",
+            "%rd1",
             post_in_rd_base,
             out,
         );
@@ -270,27 +320,15 @@ pub(crate) fn emit_fused_row_reduce_cluster(cluster: &FusedRowReduceCluster, out
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_fused_op_node(
-    node: &FusedOp,
-    dst: &str,
-    tmp_f_base: usize,
-    addr_rd: &str,
-    off_rd: &str,
-    in_rd_base: usize,
-    _shifted: bool,
-    out: &mut String,
-) {
-    emit_fused_op_node_shifted(node, dst, 0, tmp_f_base, addr_rd, off_rd, in_rd_base, out);
-}
-
-#[allow(clippy::too_many_arguments)]
 fn emit_fused_op_node_shifted(
     node: &FusedOp,
     dst: &str,
     node_f_shift: usize,
     tmp_f_base: usize,
     addr_rd: &str,
-    off_rd: &str,
+    full_off_rd: &str,
+    col_off_rd: &str,
+    row_off_rd: &str,
     in_rd_base: usize,
     out: &mut String,
 ) {
@@ -304,14 +342,25 @@ fn emit_fused_op_node_shifted(
     match node {
         FusedOp::LoadInput {
             input_idx,
-            is_scalar,
+            broadcast,
         } => {
             let base_rd = in_rd_base + input_idx;
-            if *is_scalar {
-                let _ = writeln!(out, "    ld.global.f32 {dst}, [%rd{base_rd}];");
-            } else {
-                let _ = writeln!(out, "    add.u64 {addr_rd}, %rd{base_rd}, {off_rd};");
-                let _ = writeln!(out, "    ld.global.f32 {dst}, [{addr_rd}];");
+            match broadcast {
+                BroadcastMode::Scalar => {
+                    let _ = writeln!(out, "    ld.global.f32 {dst}, [%rd{base_rd}];");
+                }
+                BroadcastMode::Full => {
+                    let _ = writeln!(out, "    add.u64 {addr_rd}, %rd{base_rd}, {full_off_rd};");
+                    let _ = writeln!(out, "    ld.global.f32 {dst}, [{addr_rd}];");
+                }
+                BroadcastMode::RowLastDim => {
+                    let _ = writeln!(out, "    add.u64 {addr_rd}, %rd{base_rd}, {col_off_rd};");
+                    let _ = writeln!(out, "    ld.global.f32 {dst}, [{addr_rd}];");
+                }
+                BroadcastMode::ColRepeatLast => {
+                    let _ = writeln!(out, "    add.u64 {addr_rd}, %rd{base_rd}, {row_off_rd};");
+                    let _ = writeln!(out, "    ld.global.f32 {dst}, [{addr_rd}];");
+                }
             }
         }
         FusedOp::ConstF32(v) => {
@@ -392,15 +441,31 @@ fn emit_fused_op_node_shifted(
 
 /// Bit-exact IEEE-754 RNE `f32 -> bf16 -> f32` rounding in registers using `%r8..%r13` and `%p5`.
 fn emit_inline_bf16_round(reg_f: &str, out: &mut String) {
-    let _ = writeln!(out, "    mov.b32 %r8, {reg_f};");
-    let _ = writeln!(out, "    and.b32 %r9, %r8, 0x7F800000;");
-    let _ = writeln!(out, "    setp.eq.u32 %p5, %r9, 0x7F800000;");
-    let _ = writeln!(out, "    shr.u32 %r10, %r8, 16;");
-    let _ = writeln!(out, "    and.b32 %r10, %r10, 1;");
-    let _ = writeln!(out, "    add.u32 %r11, %r10, 0x7FFF;");
-    let _ = writeln!(out, "    add.u32 %r12, %r8, %r11;");
-    let _ = writeln!(out, "    and.b32 %r12, %r12, 0xFFFF0000;");
-    let _ = writeln!(out, "    and.b32 %r13, %r8, 0xFFFF0000;");
-    let _ = writeln!(out, "    selp.u32 %r12, %r13, %r12, %p5;");
-    let _ = writeln!(out, "    mov.b32 {reg_f}, %r12;");
+    emit_inline_bf16_round_with_base(reg_f, 8, "%p5", out);
+}
+
+/// Bit-exact IEEE-754 RNE `f32 -> bf16 -> f32` rounding using 6 scratch regs `%r{base}..%r{base+5}`.
+pub(crate) fn emit_inline_bf16_round_with_base(
+    reg_f: &str,
+    r_base: usize,
+    pred: &str,
+    out: &mut String,
+) {
+    let r0 = r_base;
+    let r1 = r_base + 1;
+    let r2 = r_base + 2;
+    let r3 = r_base + 3;
+    let r4 = r_base + 4;
+    let r5 = r_base + 5;
+    let _ = writeln!(out, "    mov.b32 %r{r0}, {reg_f};");
+    let _ = writeln!(out, "    and.b32 %r{r1}, %r{r0}, 0x7F800000;");
+    let _ = writeln!(out, "    setp.eq.u32 {pred}, %r{r1}, 0x7F800000;");
+    let _ = writeln!(out, "    shr.u32 %r{r2}, %r{r0}, 16;");
+    let _ = writeln!(out, "    and.b32 %r{r2}, %r{r2}, 1;");
+    let _ = writeln!(out, "    add.u32 %r{r3}, %r{r2}, 0x7FFF;");
+    let _ = writeln!(out, "    add.u32 %r{r4}, %r{r0}, %r{r3};");
+    let _ = writeln!(out, "    and.b32 %r{r4}, %r{r4}, 0xFFFF0000;");
+    let _ = writeln!(out, "    and.b32 %r{r5}, %r{r0}, 0xFFFF0000;");
+    let _ = writeln!(out, "    selp.u32 %r{r4}, %r{r5}, %r{r4}, {pred};");
+    let _ = writeln!(out, "    mov.b32 {reg_f}, %r{r4};");
 }

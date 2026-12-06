@@ -1,0 +1,178 @@
+// Milestone 39 — Pure `.str` Native DINOv3 / ViT Transformer Block (`examples/dinov3_block_native.str`)
+//
+// ZERO Rust model bypasses: 100% of this ViT block (Pre-LN, Q/K/V TC projections, 2D Axial RoPE,
+// Multi-Head Bidirectional Attention, OutProj+Bias+LayerScale+Residual, Pre-LN2, FC1+Bias+GELU,
+// FC2+Bias+LayerScale+Residual) is compiled directly by the Strata compiler through:
+//   TensorIR -> strata-autodiff (VJP + remat) -> M39 tc_fusion (superopt ldmatrix.x4 + mma.sync)
+//   -> 0-spill ELF64 CUBINs -> Hardware CUDA Graph!
+fn dinov3_block_fwd<T, H, Dh, M>(
+    x_hbm: Tensor<f32, [T, H * Dh], HBM>,
+    ln1_w_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    ln1_b_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    wq_hbm: Tensor<f32, [H * Dh, H * Dh], HBM>,
+    bq_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    wk_hbm: Tensor<f32, [H * Dh, H * Dh], HBM>,
+    bk_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    wv_hbm: Tensor<f32, [H * Dh, H * Dh], HBM>,
+    bv_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    cos_hbm: Tensor<f32, [T, H * Dh / 2], HBM>,
+    sin_hbm: Tensor<f32, [T, H * Dh / 2], HBM>,
+    scale_hbm: Tensor<f32, [1, 1, 1], HBM>,
+    wo_hbm: Tensor<f32, [H * Dh, H * Dh], HBM>,
+    bo_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    ls1_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    ln2_w_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    ln2_b_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    w1_hbm: Tensor<f32, [M, H * Dh], HBM>,
+    b1_hbm: Tensor<f32, [1, M], HBM>,
+    w2_hbm: Tensor<f32, [H * Dh, M], HBM>,
+    b2_hbm: Tensor<f32, [1, H * Dh], HBM>,
+    ls2_hbm: Tensor<f32, [1, H * Dh], HBM>,
+) -> Tensor<f32, [T, H * Dh], HBM> {
+    let x = load_reg(load_sram(x_hbm));
+    let ln1_w = load_reg(load_sram(ln1_w_hbm));
+    let ln1_b = load_reg(load_sram(ln1_b_hbm));
+    let wq = load_reg(load_sram(wq_hbm));
+    let bq = load_reg(load_sram(bq_hbm));
+    let wk = load_reg(load_sram(wk_hbm));
+    let bk = load_reg(load_sram(bk_hbm));
+    let wv = load_reg(load_sram(wv_hbm));
+    let bv = load_reg(load_sram(bv_hbm));
+    let c = load_reg(load_sram(cos_hbm));
+    let s = load_reg(load_sram(sin_hbm));
+    let scale = load_reg(load_sram(scale_hbm));
+    let wo = load_reg(load_sram(wo_hbm));
+    let bo = load_reg(load_sram(bo_hbm));
+    let ls1 = load_reg(load_sram(ls1_hbm));
+    let ln2_w = load_reg(load_sram(ln2_w_hbm));
+    let ln2_b = load_reg(load_sram(ln2_b_hbm));
+    let w1 = load_reg(load_sram(w1_hbm));
+    let b1 = load_reg(load_sram(b1_hbm));
+    let w2 = load_reg(load_sram(w2_hbm));
+    let b2 = load_reg(load_sram(b2_hbm));
+    let ls2 = load_reg(load_sram(ls2_hbm));
+    // 1. Pre-Attention LayerNorm
+    let mu1 = reduce_mean(x, 1);
+    let cen1 = sub(x, broadcast<[T, H * Dh]>(mu1));
+    let var1 = add(reduce_mean(mul(cen1, cen1), 1), fill<f32, [T, 1], REG>(0.00001));
+    let xn1 = add(mul(mul(cen1, broadcast<[T, H * Dh]>(rsqrt(var1))), broadcast<[T, H * Dh]>(ln1_w)), broadcast<[T, H * Dh]>(ln1_b));
+    // 2. Compiler-synthesized TC Q/K/V Projections + Bias
+    let q_raw = add(matmul(xn1, transpose(wq)), broadcast<[T, H * Dh]>(bq));
+    let k_raw = add(matmul(xn1, transpose(wk)), broadcast<[T, H * Dh]>(bk));
+    let v_raw = add(matmul(xn1, transpose(wv)), broadcast<[T, H * Dh]>(bv));
+    // 3. 2D Axial RoPE (half-split rotary pairs; identity cos=1,sin=0 on [CLS]+register tokens)
+    let q0 = slice(q_raw, 1, 0, H * Dh / 2);
+    let q1 = slice(q_raw, 1, H * Dh / 2, H * Dh / 2);
+    let q_rot = concat(sub(mul(q0, c), mul(q1, s)), add(mul(q0, s), mul(q1, c)), 1);
+    let k0 = slice(k_raw, 1, 0, H * Dh / 2);
+    let k1 = slice(k_raw, 1, H * Dh / 2, H * Dh / 2);
+    let k_rot = concat(sub(mul(k0, c), mul(k1, s)), add(mul(k0, s), mul(k1, c)), 1);
+    // 4. Multi-Head Bidirectional Self-Attention `[H, T, Dh]`
+    let qh = transpose(reshape<[T, H, Dh]>(q_rot), 0, 1);
+    let kh = transpose(reshape<[T, H, Dh]>(k_rot), 0, 1);
+    let vh = transpose(reshape<[T, H, Dh]>(v_raw), 0, 1);
+    let scores = mul(matmul(qh, transpose(kh, 1, 2)), broadcast<[H, T, T]>(scale));
+    let smax = reduce_max(scores, 2);
+    let ex = exp(sub(scores, broadcast<[H, T, T]>(smax)));
+    let ssum = reduce_sum(ex, 2);
+    let probs = div(ex, broadcast<[H, T, T]>(ssum));
+    let ctx_h = matmul(probs, vh);
+    let ctx = reshape<[T, H * Dh]>(transpose(ctx_h, 0, 1));
+    // 5. Super-Fused TC OutProj + Bias + LayerScale1 + Residual1
+    let h1 = add(x, mul(add(matmul(ctx, transpose(wo)), broadcast<[T, H * Dh]>(bo)), broadcast<[T, H * Dh]>(ls1)));
+    // 6. Pre-MLP LayerNorm
+    let mu2 = reduce_mean(h1, 1);
+    let cen2 = sub(h1, broadcast<[T, H * Dh]>(mu2));
+    let var2 = add(reduce_mean(mul(cen2, cen2), 1), fill<f32, [T, 1], REG>(0.00001));
+    let xn2 = add(mul(mul(cen2, broadcast<[T, H * Dh]>(rsqrt(var2))), broadcast<[T, H * Dh]>(ln2_w)), broadcast<[T, H * Dh]>(ln2_b));
+    // 7. Super-Fused TC FC1 + Bias + GELU -> Super-Fused TC FC2 + Bias + LayerScale2 + Residual2
+    let m1 = gelu(add(matmul(xn2, transpose(w1)), broadcast<[T, M]>(b1)));
+    let y = add(h1, mul(add(matmul(m1, transpose(w2)), broadcast<[T, H * Dh]>(b2)), broadcast<[T, H * Dh]>(ls2)));
+    return store_hbm(store_sram(y));
+}
+
+// Concrete 8-Layer ViT-B/16 DINOv3 Stack (`L=8, T=256, D=768, H=12, Dh=64, MLP=3072`) scalar loss
+// entrypoint differentiated end-to-end by `strata-autodiff` with automatic `ForLoop`-boundary
+// activation checkpointing!
+fn dinov3_vit_b16_loss(
+    x_hbm: Tensor<f32, [256, 768], HBM>,
+    ln1_w_hbm: Tensor<f32, [1, 768], HBM>,
+    ln1_b_hbm: Tensor<f32, [1, 768], HBM>,
+    wq_hbm: Tensor<f32, [768, 768], HBM>,
+    bq_hbm: Tensor<f32, [1, 768], HBM>,
+    wk_hbm: Tensor<f32, [768, 768], HBM>,
+    bk_hbm: Tensor<f32, [1, 768], HBM>,
+    wv_hbm: Tensor<f32, [768, 768], HBM>,
+    bv_hbm: Tensor<f32, [1, 768], HBM>,
+    cos_hbm: Tensor<f32, [256, 384], HBM>,
+    sin_hbm: Tensor<f32, [256, 384], HBM>,
+    scale_hbm: Tensor<f32, [1, 1, 1], HBM>,
+    wo_hbm: Tensor<f32, [768, 768], HBM>,
+    bo_hbm: Tensor<f32, [1, 768], HBM>,
+    ls1_hbm: Tensor<f32, [1, 768], HBM>,
+    ln2_w_hbm: Tensor<f32, [1, 768], HBM>,
+    ln2_b_hbm: Tensor<f32, [1, 768], HBM>,
+    w1_hbm: Tensor<f32, [3072, 768], HBM>,
+    b1_hbm: Tensor<f32, [1, 3072], HBM>,
+    w2_hbm: Tensor<f32, [768, 3072], HBM>,
+    b2_hbm: Tensor<f32, [1, 768], HBM>,
+    ls2_hbm: Tensor<f32, [1, 768], HBM>,
+) -> Tensor<f32, [1, 1], HBM> {
+    let x_init = load_reg(load_sram(x_hbm));
+    let ln1_w = load_reg(load_sram(ln1_w_hbm));
+    let ln1_b = load_reg(load_sram(ln1_b_hbm));
+    let wq = load_reg(load_sram(wq_hbm));
+    let bq = load_reg(load_sram(bq_hbm));
+    let wk = load_reg(load_sram(wk_hbm));
+    let bk = load_reg(load_sram(bk_hbm));
+    let wv = load_reg(load_sram(wv_hbm));
+    let bv = load_reg(load_sram(bv_hbm));
+    let c = load_reg(load_sram(cos_hbm));
+    let s = load_reg(load_sram(sin_hbm));
+    let scale = load_reg(load_sram(scale_hbm));
+    let wo = load_reg(load_sram(wo_hbm));
+    let bo = load_reg(load_sram(bo_hbm));
+    let ls1 = load_reg(load_sram(ls1_hbm));
+    let ln2_w = load_reg(load_sram(ln2_w_hbm));
+    let ln2_b = load_reg(load_sram(ln2_b_hbm));
+    let w1 = load_reg(load_sram(w1_hbm));
+    let b1 = load_reg(load_sram(b1_hbm));
+    let w2 = load_reg(load_sram(w2_hbm));
+    let b2 = load_reg(load_sram(b2_hbm));
+    let ls2 = load_reg(load_sram(ls2_hbm));
+    let y = for layer in 0..8 init(x = x_init) {
+        let mu1 = reduce_mean(x, 1);
+        let cen1 = sub(x, broadcast<[256, 768]>(mu1));
+        let var1 = add(reduce_mean(mul(cen1, cen1), 1), fill<f32, [256, 1], REG>(0.00001));
+        let xn1 = add(mul(mul(cen1, broadcast<[256, 768]>(rsqrt(var1))), broadcast<[256, 768]>(ln1_w)), broadcast<[256, 768]>(ln1_b));
+        let q_raw = add(matmul(xn1, transpose(wq)), broadcast<[256, 768]>(bq));
+        let k_raw = add(matmul(xn1, transpose(wk)), broadcast<[256, 768]>(bk));
+        let v_raw = add(matmul(xn1, transpose(wv)), broadcast<[256, 768]>(bv));
+        let q0 = slice(q_raw, 1, 0, 384);
+        let q1 = slice(q_raw, 1, 384, 384);
+        let q_rot = concat(sub(mul(q0, c), mul(q1, s)), add(mul(q0, s), mul(q1, c)), 1);
+        let k0 = slice(k_raw, 1, 0, 384);
+        let k1 = slice(k_raw, 1, 384, 384);
+        let k_rot = concat(sub(mul(k0, c), mul(k1, s)), add(mul(k0, s), mul(k1, c)), 1);
+        let qh = transpose(reshape<[256, 12, 64]>(q_rot), 0, 1);
+        let kh = transpose(reshape<[256, 12, 64]>(k_rot), 0, 1);
+        let vh = transpose(reshape<[256, 12, 64]>(v_raw), 0, 1);
+        let scores = mul(matmul(qh, transpose(kh, 1, 2)), broadcast<[12, 256, 256]>(scale));
+        let smax = reduce_max(scores, 2);
+        let ex = exp(sub(scores, broadcast<[12, 256, 256]>(smax)));
+        let ssum = reduce_sum(ex, 2);
+        let probs = div(ex, broadcast<[12, 256, 256]>(ssum));
+        let ctx_h = matmul(probs, vh);
+        let ctx = reshape<[256, 768]>(transpose(ctx_h, 0, 1));
+        let h1 = add(x, mul(add(matmul(ctx, transpose(wo)), broadcast<[256, 768]>(bo)), broadcast<[256, 768]>(ls1)));
+        let mu2 = reduce_mean(h1, 1);
+        let cen2 = sub(h1, broadcast<[256, 768]>(mu2));
+        let var2 = add(reduce_mean(mul(cen2, cen2), 1), fill<f32, [256, 1], REG>(0.00001));
+        let xn2 = add(mul(mul(cen2, broadcast<[256, 768]>(rsqrt(var2))), broadcast<[256, 768]>(ln2_w)), broadcast<[256, 768]>(ln2_b));
+        let m1 = gelu(add(matmul(xn2, transpose(w1)), broadcast<[256, 3072]>(b1)));
+        let next_x = add(h1, mul(add(matmul(m1, transpose(w2)), broadcast<[256, 768]>(b2)), broadcast<[256, 768]>(ls2)));
+        yield next_x;
+    };
+    let loss = reduce_mean(reduce_mean(mul(y, y), 1), 0);
+    return store_hbm(store_sram(loss));
+}

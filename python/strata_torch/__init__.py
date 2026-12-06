@@ -3,11 +3,13 @@
 from ._ffi import StrataLib, StrataRuntimeError, find_library_path, get_lib
 from .ops import (
     TORCH_OPS_REGISTERED,
+    CompiledStrataAutograd,
     CompiledStrataModule,
     CudaBuffer,
     adamw_step_ptrs,
     autotune_for_device,
     compile,
+    compile_autograd,
     f32_to_half_ptrs,
     flash_attn_bwd_ptrs,
     flash_attn_fwd_ptrs,
@@ -31,6 +33,7 @@ from .ops import (
 )
 
 __all__ = [
+    "CompiledStrataAutograd",
     "CompiledStrataModule",
     "CudaBuffer",
     "StrataLib",
@@ -39,6 +42,7 @@ __all__ = [
     "adamw_step_ptrs",
     "autotune_for_device",
     "compile",
+    "compile_autograd",
     "f32_to_half_ptrs",
     "find_library_path",
     "flash_attn_bwd_ptrs",

@@ -196,6 +196,21 @@ impl<'a> CompiledGpuTrainer<'a> {
                 GpuExecMode::Fused | GpuExecMode::FusedCudaGraph => Some(
                     CompiledFusedModule::compile(session, &grad_module, kernels.target)?,
                 ),
+                GpuExecMode::TensorCoreFused | GpuExecMode::TensorCoreCudaGraph => {
+                    let silicon = crate::hw_probe::probe_live_hardware(
+                        session,
+                        Path::new(".strata-cache/hw_profile.json"),
+                        false,
+                    )
+                    .ok()
+                    .map(|p| p.to_silicon_spec());
+                    Some(CompiledFusedModule::compile_with_config(
+                        session,
+                        &grad_module,
+                        kernels.target,
+                        &strata_opt::TcFusionConfig::force_tc(silicon),
+                    )?)
+                }
             };
         let mut params = Vec::with_capacity(wrt_indices.len());
         for &p_idx in wrt_indices {
@@ -339,7 +354,7 @@ impl<'a> CompiledGpuTrainer<'a> {
             &mut dry_launches,
         );
         self.kernels.set_active_stream(ptr::null_mut());
-        let _dry_out = dry_res?;
+        drop(dry_res?);
         stream.synchronize()?;
 
         // Pass 2 (Capture): replay deterministic allocations inside `cuStreamBeginCapture` (0 cuMemAlloc!).
@@ -464,9 +479,7 @@ impl<'a> CompiledGpuTrainer<'a> {
         lr: f32,
         wd: f32,
     ) -> Result<(f32, u64), RuntimeError> {
-        if self.exec_mode == GpuExecMode::FusedCudaGraph
-            && !module_has_host_routing(&self.grad_module)
-        {
+        if self.exec_mode.uses_cuda_graph() && !module_has_host_routing(&self.grad_module) {
             self.ensure_captured_graph(batch_inputs, lr, wd)?;
             let cache = self.graph_cache.as_ref().ok_or_else(|| {
                 RuntimeError::InvalidArgument("missing captured CUDA Graph".to_owned())

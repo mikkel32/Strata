@@ -652,6 +652,33 @@ class StrataLib:
         ]
         c.strata_py_vit_swiglu_bwd.restype = _C_I32
 
+        # Milestone 39 — True Native `.str` Tensor-Core Megakernel Compiler & Autograd Bridge
+        c.strata_py_compile_str_tc.argtypes = [
+            _C_CHAR_P, _C_SIZE, _C_U32, ctypes.POINTER(_C_U64),
+        ]
+        c.strata_py_compile_str_tc.restype = _C_I32
+
+        c.strata_py_compile_autograd_str.argtypes = [
+            _C_CHAR_P, _C_SIZE, _C_CHAR_P, ctypes.POINTER(_C_SIZE), _C_SIZE,
+            _C_U64, _C_U32, ctypes.POINTER(_C_U64),
+        ]
+        c.strata_py_compile_autograd_str.restype = _C_I32
+
+        c.strata_py_run_compiled_autograd.argtypes = [
+            _C_U64, _C_SIZE, ctypes.POINTER(_C_U64), ctypes.POINTER(_C_SIZE),
+            ctypes.POINTER(_C_SIZE), _C_SIZE, ctypes.POINTER(_C_U64),
+            ctypes.POINTER(_C_SIZE), _C_U32, _C_U64,
+        ]
+        c.strata_py_run_compiled_autograd.restype = _C_I32
+
+        c.strata_py_compiled_autograd_stats_json.argtypes = [
+            _C_U64, ctypes.c_void_p, _C_SIZE,
+        ]
+        c.strata_py_compiled_autograd_stats_json.restype = _C_I32
+
+        c.strata_py_free_autograd_module.argtypes = [_C_U64]
+        c.strata_py_free_autograd_module.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

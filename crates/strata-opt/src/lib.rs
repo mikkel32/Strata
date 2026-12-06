@@ -4,6 +4,7 @@ pub mod passes;
 mod rewrite;
 pub mod sched_lower;
 pub mod superopt;
+pub mod tc_fusion;
 pub mod tiling;
 pub mod vram_planner;
 
@@ -25,9 +26,14 @@ pub use vram_planner::{
 pub use fuse_gpu::{
     BlockFusionPlan, ExecStep, FunctionFusionPlan, FusedElemCluster, FusedGemmCluster, FusedInput,
     FusedOp, FusedOutput, FusedRowReduceCluster, plan_module_gpu_fusion,
+    plan_module_gpu_fusion_with_config,
 };
 pub use passes::{cse, dce, eliminate_redundant_moves_and_fuse, sink_bit_unpack};
 pub use sched_lower::{SchedLowerError, lower_to_sched_ir};
+pub use tc_fusion::{
+    BroadcastMode, FusedNormCluster, FusedTcGemmCluster, NormKind, TcEpilogueInput, TcEpilogueOp,
+    TcFusionConfig, TcFusionPolicy, TcPrologue, classify_broadcast, select_tc_schedule,
+};
 pub use tiling::{TileLowerError, lower_to_tile_ir, search_best_schedule};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

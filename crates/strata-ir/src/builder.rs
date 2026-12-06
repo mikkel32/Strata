@@ -255,6 +255,11 @@ impl FunctionBuilder {
         self.values.get(vid).map(|v| v.ty)
     }
 
+    #[must_use]
+    pub fn emitted_entry_inst_count(&self) -> usize {
+        self.entry_insts.len()
+    }
+
     pub fn finish(self, return_value: ValueId) -> Result<Function, IrBuildError> {
         if !self.loop_stack.is_empty() {
             return Err(IrBuildError::Internal(

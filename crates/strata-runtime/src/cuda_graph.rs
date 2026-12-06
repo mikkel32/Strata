@@ -234,6 +234,16 @@ impl CudaGraphExec {
         })
     }
 
+    /// Launch the entire captured CUDA Graph asynchronously onto an external raw `CUstream`.
+    ///
+    /// # Safety
+    /// `raw_stream` must be null (default stream) or a valid `CUstream` on this CUDA context.
+    pub unsafe fn launch_on_raw_stream(&self, raw_stream: CuStream) -> Result<(), RuntimeError> {
+        check_cu("cuGraphLaunch", unsafe {
+            (self.session.api.cu_graph_launch)(self.exec, raw_stream)
+        })
+    }
+
     /// Launch the captured CUDA Graph onto `stream` and return hardware GPU elapsed time (`us`)
     /// measured via `cuEventRecord` / `cuEventElapsedTime` on `stream`.
     pub fn launch_timed(&self, stream: &CudaStream) -> Result<f64, RuntimeError> {

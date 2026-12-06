@@ -367,7 +367,52 @@ fn emit_gemm_tc_splitk(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    shr.u32 %r8, %r6, 1;"); // warp_m
     let _ = writeln!(out, "    and.b32 %r9, %r6, 1;"); // warp_n
 
-    // Compute Split-K range [k_start, k_end) aligned to BK=32
+    // Dispatch by `p_split_k`:
+    //   - `p_split_k == 0xFFFFFFFF`: Jagged CSR Dense TC MoE (`expert = %ctaid.z`, `p_bias = offsets_u32`).
+    //   - `p_split_k == 0`:          3D-grid Batched TC GEMM (`batch = %ctaid.z`, full K `[0, K)`).
+    //   - `p_split_k >= 1`:          Split-K TC GEMM (`split_id = %ctaid.z`, aligned BK=32 K-slice).
+    let _ = writeln!(out, "    setp.eq.u32 %p6, %r40, 0xffffffff;");
+    let _ = writeln!(out, "    @!%p6 bra L_SK_CHK_BATCH;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd21, %r42, 4;");
+    let _ = writeln!(out, "    add.u64 %rd21, %rd2, %rd21;");
+    let _ = writeln!(out, "    ld.global.u32 %r43, [%rd21];"); // row_start
+    let _ = writeln!(out, "    ld.global.u32 %r44, [%rd21+4];"); // row_end
+    let _ = writeln!(out, "    sub.u32 %r0, %r44, %r43;"); // m_expert
+    let _ = writeln!(out, "    setp.ge.u32 %p6, %r5, %r0;"); // cta_m >= m_expert -> uniform CTA exit!
+    let _ = writeln!(out, "    @%p6 bra L_SK_EARLY_RET;");
+    let _ = writeln!(out, "    mov.u32 %r45, 0;"); // k_start = 0
+    let _ = writeln!(out, "    mov.u32 %r46, %r1;"); // k_end = K
+    let _ = writeln!(out, "    mul.wide.u32 %rd21, %r43, %r1;");
+    let _ = writeln!(out, "    shl.b64 %rd21, %rd21, 1;");
+    let _ = writeln!(out, "    add.u64 %rd0, %rd0, %rd21;"); // p_a += row_start * K * 2
+    let _ = writeln!(out, "    cvt.u64.u32 %rd22, %r42;"); // expert_id
+    let _ = writeln!(out, "    mul.wide.u32 %rd21, %r1, %r2;");
+    let _ = writeln!(out, "    mul.lo.u64 %rd21, %rd21, %rd22;");
+    let _ = writeln!(out, "    shl.b64 %rd21, %rd21, 1;");
+    let _ = writeln!(out, "    add.u64 %rd1, %rd1, %rd21;"); // p_b += expert * K * N * 2
+    let _ = writeln!(out, "    mul.wide.u32 %rd21, %r43, %r2;");
+    let _ = writeln!(out, "    shl.b64 %rd21, %rd21, 2;");
+    let _ = writeln!(out, "    add.u64 %rd3, %rd3, %rd21;"); // p_out += row_start * N * 4
+    let _ = writeln!(out, "    mov.u32 %r40, 1;");
+    let _ = writeln!(out, "    mov.u32 %r41, 0;");
+    let _ = writeln!(out, "    mov.u64 %rd2, 0;");
+    let _ = writeln!(out, "    bra L_SK_POST_OUT_OFF;");
+    let _ = writeln!(out, "L_SK_CHK_BATCH:");
+    let _ = writeln!(out, "    setp.eq.u32 %p6, %r40, 0;");
+    let _ = writeln!(out, "    @!%p6 bra L_SK_SPLIT_RANGE;");
+    let _ = writeln!(out, "    mov.u32 %r45, 0;"); // k_start = 0
+    let _ = writeln!(out, "    mov.u32 %r46, %r1;"); // k_end = K
+    let _ = writeln!(out, "    cvt.u64.u32 %rd22, %r42;"); // batch
+    let _ = writeln!(out, "    mul.wide.u32 %rd21, %r0, %r1;");
+    let _ = writeln!(out, "    mul.lo.u64 %rd21, %rd21, %rd22;");
+    let _ = writeln!(out, "    shl.b64 %rd21, %rd21, 1;");
+    let _ = writeln!(out, "    add.u64 %rd0, %rd0, %rd21;"); // p_a += batch * M * K * 2
+    let _ = writeln!(out, "    mul.wide.u32 %rd21, %r1, %r2;");
+    let _ = writeln!(out, "    mul.lo.u64 %rd21, %rd21, %rd22;");
+    let _ = writeln!(out, "    shl.b64 %rd21, %rd21, 1;");
+    let _ = writeln!(out, "    add.u64 %rd1, %rd1, %rd21;"); // p_b += batch * K * N * 2
+    let _ = writeln!(out, "    bra L_SK_RANGE_DONE;");
+    let _ = writeln!(out, "L_SK_SPLIT_RANGE:");
     let _ = writeln!(out, "    add.u32 %r43, %r1, 31;");
     let _ = writeln!(out, "    shr.u32 %r43, %r43, 5;");
     let _ = writeln!(out, "    add.u32 %r44, %r43, %r40;");
@@ -379,12 +424,14 @@ fn emit_gemm_tc_splitk(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    mul.lo.u32 %r46, %r46, %r44;");
     let _ = writeln!(out, "    shl.b32 %r46, %r46, 5;");
     let _ = writeln!(out, "    min.u32 %r46, %r46, %r1;"); // k_end
+    let _ = writeln!(out, "L_SK_RANGE_DONE:");
 
     let _ = writeln!(out, "    mul.wide.u32 %rd21, %r0, %r2;");
     let _ = writeln!(out, "    cvt.u64.u32 %rd22, %r42;");
     let _ = writeln!(out, "    mul.lo.u64 %rd21, %rd21, %rd22;");
     let _ = writeln!(out, "    shl.b64 %rd21, %rd21, 2;");
     let _ = writeln!(out, "    add.u64 %rd3, %rd3, %rd21;");
+    let _ = writeln!(out, "L_SK_POST_OUT_OFF:");
 
     let _ = writeln!(out, "    and.b32 %r10, %r1, 7;");
     let _ = writeln!(out, "    setp.eq.u32 %p0, %r10, 0;");
@@ -553,7 +600,7 @@ fn emit_gemm_tc_splitk(target: PtxTarget, out: &mut String) {
 
     // ---- FUSED REGISTER EPILOGUE & STORE ----
     let _ = writeln!(out, "L_SK_DONE:");
-    let _ = writeln!(out, "    setp.eq.u32 %p12, %r40, 1;");
+    let _ = writeln!(out, "    setp.le.u32 %p12, %r40, 1;");
     let _ = writeln!(out, "    and.b32 %r36, %r41, 1;");
     let _ = writeln!(out, "    setp.ne.u32 %p13, %r36, 0;");
     let _ = writeln!(out, "    and.pred %p13, %p12, %p13;");
@@ -629,6 +676,7 @@ fn emit_gemm_tc_splitk(target: PtxTarget, out: &mut String) {
             }
         }
     }
+    let _ = writeln!(out, "L_SK_EARLY_RET:");
     let _ = writeln!(out, "    ret;");
     let _ = writeln!(out, "}}");
 }

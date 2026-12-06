@@ -18,17 +18,21 @@ use strata_ir::{
 };
 use strata_types::{DType, ReduceKind, Shape, TernaryLayout};
 
+use crate::tc_fusion::{
+    BroadcastMode, FusedTcGemmCluster, TcFusionConfig, classify_broadcast, plan_tc_gemm_clusters,
+};
+
 /// Maximum external pointer inputs per fused PTX kernel (keeps `.param` footprint compact).
 pub const MAX_FUSED_INPUTS: usize = 16;
 /// Maximum live-out pointer outputs per fused PTX kernel (prevents register spills in `ptxas`).
 pub const MAX_FUSED_OUTPUTS: usize = 8;
 
-/// An external input to a fused cluster, distinguishing full-shape element loads from 1-element
-/// scalar broadcasts (which avoid separate broadcast HBM allocations and kernels).
+/// An external input to a fused cluster, distinguishing full-shape element loads from zero-div
+/// scalar, row (`[1, C]`), and column (`[R, 1]`) broadcasts (eliminating standalone broadcast HBM).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FusedInput {
     pub value: ValueId,
-    pub is_scalar: bool,
+    pub broadcast: BroadcastMode,
 }
 
 /// One live-out tensor written by a fused cluster to HBM.
@@ -42,8 +46,11 @@ pub struct FusedOutput {
 /// Pure register-level SSA operation inside a fused GPU kernel body.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FusedOp {
-    /// Load element `[tid]` (or `[0]` if scalar) from external input `input_idx`.
-    LoadInput { input_idx: usize, is_scalar: bool },
+    /// Load element from external input `input_idx` using zero-div `broadcast` addressing.
+    LoadInput {
+        input_idx: usize,
+        broadcast: BroadcastMode,
+    },
     /// Immediate f32 constant (folded from `Op::Fill` with zero HBM traffic).
     ConstF32(f32),
     /// Binary float op on two local node registers.
@@ -118,8 +125,10 @@ pub enum ExecStep {
     FusedElem(usize),
     /// Launch a bespoke fused row-reduction PTX kernel (`pre -> reduce -> post` in 1 launch!).
     FusedRowReduce(usize),
-    /// Launch a fused 2D transposed-input / accumulate-epilogue GEMM kernel (1 launch for 2-4 ops!).
+    /// Launch a fused 2D transposed-input / accumulate-epilogue FP32 GEMM kernel.
     FusedGemm(usize),
+    /// Launch a compiler-synthesized M39 Tensor Core (`ldmatrix.x4` + `mma.sync`) prologue+epilogue kernel!
+    FusedTcGemm(usize),
 }
 
 /// Complete cycle-free fusion plan for one linear instruction block (function entry or loop body).
@@ -129,6 +138,7 @@ pub struct BlockFusionPlan {
     pub elem_clusters: Vec<FusedElemCluster>,
     pub reduce_clusters: Vec<FusedRowReduceCluster>,
     pub gemm_clusters: Vec<FusedGemmCluster>,
+    pub tc_gemm_clusters: Vec<FusedTcGemmCluster>,
     pub unfused_op_count: usize,
     pub fused_op_count: usize,
     pub eliminated_intermediates: usize,
@@ -170,11 +180,29 @@ impl FunctionFusionPlan {
         }
         out
     }
+
+    #[must_use]
+    pub fn all_tc_gemm_clusters(&self) -> Vec<&FusedTcGemmCluster> {
+        let mut out: Vec<&FusedTcGemmCluster> = self.entry.tc_gemm_clusters.iter().collect();
+        for lp in self.loop_bodies.values() {
+            out.extend(lp.tc_gemm_clusters.iter());
+        }
+        out
+    }
 }
 
-/// Build verified cycle-free GPU fusion plans for every function in `module`.
+/// Build verified cycle-free GPU fusion plans for every function in `module` (default `AutoBf16` TC policy).
 pub fn plan_module_gpu_fusion(
     module: &Module,
+) -> Result<BTreeMap<String, FunctionFusionPlan>, String> {
+    plan_module_gpu_fusion_with_config(module, &TcFusionConfig::default())
+}
+
+/// Build verified cycle-free GPU fusion plans for every function in `module` under an explicit
+/// Milestone 39 `TcFusionConfig` (controlling Tensor Core lowering & live `SiliconSpec` superopt).
+pub fn plan_module_gpu_fusion_with_config(
+    module: &Module,
+    cfg: &TcFusionConfig,
 ) -> Result<BTreeMap<String, FunctionFusionPlan>, String> {
     strata_ir::verify(module).map_err(|errs| {
         errs.iter()
@@ -185,7 +213,7 @@ pub fn plan_module_gpu_fusion(
     let mut plans = BTreeMap::new();
     let mut next_cluster_id = 0_usize;
     for (_, func) in module.functions.iter() {
-        let plan = plan_function_gpu_fusion(module, func, &mut next_cluster_id)?;
+        let plan = plan_function_gpu_fusion(module, func, cfg, &mut next_cluster_id)?;
         plans.insert(func.name.clone(), plan);
     }
     Ok(plans)
@@ -194,6 +222,7 @@ pub fn plan_module_gpu_fusion(
 fn plan_function_gpu_fusion(
     module: &Module,
     func: &Function,
+    cfg: &TcFusionConfig,
     next_cluster_id: &mut usize,
 ) -> Result<FunctionFusionPlan, String> {
     let entry = func
@@ -209,6 +238,7 @@ fn plan_function_gpu_fusion(
         func,
         &entry.insts,
         &external_live,
+        cfg,
         next_cluster_id,
         &func.name,
     );
@@ -218,6 +248,7 @@ fn plan_function_gpu_fusion(
         module,
         func,
         &entry.insts,
+        cfg,
         next_cluster_id,
         &mut loop_bodies,
     );
@@ -233,6 +264,7 @@ fn collect_loop_plans(
     module: &Module,
     func: &Function,
     insts: &[InstId],
+    cfg: &TcFusionConfig,
     next_cluster_id: &mut usize,
     out: &mut BTreeMap<InstId, BlockFusionPlan>,
 ) {
@@ -251,16 +283,17 @@ fn collect_loop_plans(
                 func,
                 &body.insts,
                 &yield_live,
+                cfg,
                 next_cluster_id,
                 &tag,
             );
             out.insert(iid, plan);
-            collect_loop_plans(module, func, &body.insts, next_cluster_id, out);
+            collect_loop_plans(module, func, &body.insts, cfg, next_cluster_id, out);
         }
     }
 }
 
-fn value_tensor_info<'a>(
+pub(crate) fn value_tensor_info<'a>(
     module: &'a Module,
     func: &'a Function,
     vid: ValueId,
@@ -277,7 +310,7 @@ fn is_scalar_shape(shape: &Shape) -> bool {
         .all(|d| matches!(d, strata_types::DimExpr::Const(1)))
 }
 
-fn op_operands(op: &Op) -> Vec<ValueId> {
+pub(crate) fn op_operands(op: &Op) -> Vec<ValueId> {
     match op {
         Op::ConstTensor { .. } | Op::Fill { .. } => vec![],
         Op::MoveTier { src, .. } => vec![*src],
@@ -321,7 +354,7 @@ fn op_operands(op: &Op) -> Vec<ValueId> {
 }
 
 /// Collect ALL values read inside a nested `ForLoop` body that originate outside the loop body.
-fn collect_all_uses_in_inst(func: &Function, iid: InstId, out: &mut Vec<ValueId>) {
+pub(crate) fn collect_all_uses_in_inst(func: &Function, iid: InstId, out: &mut Vec<ValueId>) {
     let Some(inst) = func.insts.get(iid) else {
         return;
     };
@@ -380,8 +413,10 @@ fn fusible_elem_shape(module: &Module, func: &Function, iid: InstId) -> Option<S
         }
         Op::Broadcast { input, .. } => {
             let (id, is) = value_tensor_info(module, func, *input)?;
-            // Inline scalar broadcasts (`[1, ...]` -> `target`) directly in fused kernels!
-            if matches!(id, DType::F32 | DType::Bf16) && is_scalar_shape(is) {
+            // Inline scalar, row-last-dim (`[1, C]`), and col-repeat-last (`[R, 1]`) broadcasts
+            // directly into fused elementwise & row-reduce kernels with zero broadcast HBM!
+            if matches!(id, DType::F32 | DType::Bf16) && classify_broadcast(is, res_shape).is_some()
+            {
                 Some(res_shape.clone())
             } else {
                 None
@@ -495,6 +530,7 @@ fn plan_block_fusion(
     func: &Function,
     insts: &[InstId],
     external_live: &HashSet<ValueId>,
+    cfg: &TcFusionConfig,
     next_cluster_id: &mut usize,
     symbol_prefix: &str,
 ) -> BlockFusionPlan {
@@ -543,8 +579,26 @@ fn plan_block_fusion(
         }
     }
 
-    // 1.5. Fused 2D GEMM + upstream Transpose (`TN`/`NT`/`TT`) + downstream `Add(acc, mm)` epilogue!
-    // Eliminates every separate backward `transpose(X)` / `transpose(W)` and `grad_acc += dW` kernel.
+    // 1.4. M39 Compiler-Synthesized Tensor Core (`ldmatrix.x4` + `mma.sync`) Prologue+Epilogue Fusion!
+    let tc_plan = plan_tc_gemm_clusters(
+        module,
+        func,
+        insts,
+        &val_to_pos,
+        &total_uses,
+        external_live,
+        &is_external_packed_t158,
+        cfg,
+        next_cluster_id,
+        symbol_prefix,
+    );
+    let tc_gemm_clusters = tc_plan.tc_clusters;
+    let pos_to_tc_cluster = tc_plan.pos_to_tc_cluster;
+    let absorbed_by_tc = tc_plan.absorbed_positions;
+    let dead_tc_prologues = tc_plan.dead_prologue_positions;
+
+    // 1.5. Fused 2D FP32 GEMM + upstream Transpose (`TN`/`NT`/`TT`) + downstream `Add(acc, mm)` epilogue!
+    // Runs on remaining non-TC 2D MatMuls (exact FP32 mode).
     let mut gemm_clusters: Vec<FusedGemmCluster> = Vec::new();
     let mut pos_to_gemm_cluster: Vec<Option<usize>> = vec![None; insts.len()];
     let mut absorbed_by_gemm: HashSet<usize> = HashSet::new();
@@ -552,6 +606,9 @@ fn plan_block_fusion(
     let mut dead_transposes: HashSet<usize> = HashSet::new();
 
     for (pos, &iid) in insts.iter().enumerate() {
+        if absorbed_by_tc.contains(&pos) || dead_tc_prologues.contains(&pos) {
+            continue;
+        }
         let Some(inst) = func.insts.get(iid) else {
             continue;
         };
@@ -619,6 +676,8 @@ fn plan_block_fusion(
             && !external_live.contains(&inst.result)
             && let Some(ap) = (pos + 1..insts.len()).find(|&p| {
                 !absorbed_by_gemm.contains(&p)
+                    && !absorbed_by_tc.contains(&p)
+                    && !dead_tc_prologues.contains(&p)
                     && func
                         .insts
                         .get(insts[p])
@@ -682,6 +741,25 @@ fn plan_block_fusion(
         }
     }
 
+    // Any value directly referenced as a rewritten root by a TC/GEMM cluster MUST be treated as
+    // externally live by downstream elementwise & row-reduce clusters (so MoveTier/Transpose
+    // fusion inside an ElemCluster never hides a root value that a TC cluster reads directly!).
+    let mut cluster_external_live = external_live.clone();
+    for tc in &tc_gemm_clusters {
+        cluster_external_live.insert(tc.lhs);
+        cluster_external_live.insert(tc.rhs);
+        for ei in &tc.epilogue_inputs {
+            cluster_external_live.insert(ei.value);
+        }
+    }
+    for gc in &gemm_clusters {
+        cluster_external_live.insert(gc.lhs);
+        cluster_external_live.insert(gc.rhs);
+        if let Some(a) = gc.acc {
+            cluster_external_live.insert(a);
+        }
+    }
+
     // 2. Cycle-free greedy maximal DAG partitioning:
     // Maintain open groups; any non-fusible or different-shape consumer SEALS groups it touches,
     // and `indirect_groups[pos]` tracks groups reachable through a non-group barrier so merging
@@ -709,8 +787,10 @@ fn plan_block_fusion(
             }
         }
 
-        // Check if this instruction is elementwise-fusible (excluding packed external t1.58 and GEMM-absorbed ops).
-        let cand_shape = if absorbed_by_gemm.contains(&pos)
+        // Check if this instruction is elementwise-fusible (excluding packed external t1.58 and GEMM/TC-absorbed ops).
+        let cand_shape = if absorbed_by_tc.contains(&pos)
+            || dead_tc_prologues.contains(&pos)
+            || absorbed_by_gemm.contains(&pos)
             || dead_transposes.contains(&pos)
             || is_external_packed_t158.contains(&inst.result)
             || uses.iter().any(|u| is_external_packed_t158.contains(u))
@@ -795,7 +875,13 @@ fn plan_block_fusion(
             }
             merged_positions.push(pos);
             merged_positions.sort_unstable();
-            if can_fit_io_limits(module, func, insts, &merged_positions, external_live) {
+            if can_fit_io_limits(
+                module,
+                func,
+                insts,
+                &merged_positions,
+                &cluster_external_live,
+            ) {
                 for other in extra_gids {
                     let old_pos = std::mem::take(&mut groups[other].positions);
                     let old_defs = std::mem::take(&mut groups[other].defined_vals);
@@ -877,7 +963,7 @@ fn plan_block_fusion(
             && !absorbed_by_reduce.contains(&in_pos)
         {
             let g_pos = &groups[gid].positions;
-            let live_outs = compute_group_live_outs(func, insts, g_pos, external_live);
+            let live_outs = compute_group_live_outs(func, insts, g_pos, &cluster_external_live);
             if live_outs.len() == 1
                 && live_outs[0] == *input
                 && total_uses.get(input).copied().unwrap_or(0) == 1
@@ -1023,7 +1109,7 @@ fn plan_block_fusion(
             insts,
             &active_pos,
             &g.shape,
-            external_live,
+            &cluster_external_live,
             next_cluster_id,
             symbol_prefix,
         ) {
@@ -1044,6 +1130,7 @@ fn plan_block_fusion(
         Elem(usize),
         Reduce(usize),
         Gemm(usize),
+        TcGemm(usize),
     }
 
     let mut pos_to_qnode: Vec<Option<QNode>> = Vec::with_capacity(insts.len());
@@ -1052,11 +1139,13 @@ fn plan_block_fusion(
     let mut seen_qnode: HashSet<QNode> = HashSet::new();
 
     for pos in 0..insts.len() {
-        if dead_transposes.contains(&pos) {
+        if dead_transposes.contains(&pos) || dead_tc_prologues.contains(&pos) {
             pos_to_qnode.push(None);
             continue;
         }
-        let qn = if let Some(gc_idx) = pos_to_gemm_cluster[pos] {
+        let qn = if let Some(tc_idx) = pos_to_tc_cluster[pos] {
+            QNode::TcGemm(tc_idx)
+        } else if let Some(gc_idx) = pos_to_gemm_cluster[pos] {
             QNode::Gemm(gc_idx)
         } else if absorbed_by_reduce.contains(&pos) {
             let rc_idx = reduce_clusters
@@ -1092,7 +1181,14 @@ fn plan_block_fusion(
         };
         let dst_i = qnode_idx[&dst_qn];
         let mut uses = Vec::new();
-        if let QNode::Gemm(gc_idx) = dst_qn {
+        if let QNode::TcGemm(tc_idx) = dst_qn {
+            let tc = &tc_gemm_clusters[tc_idx];
+            uses.push(tc.lhs);
+            uses.push(tc.rhs);
+            for ei in &tc.epilogue_inputs {
+                uses.push(ei.value);
+            }
+        } else if let QNode::Gemm(gc_idx) = dst_qn {
             let gc = &gemm_clusters[gc_idx];
             uses.push(gc.lhs);
             uses.push(gc.rhs);
@@ -1132,6 +1228,7 @@ fn plan_block_fusion(
             QNode::Elem(ec) => steps.push(ExecStep::FusedElem(ec)),
             QNode::Reduce(rc) => steps.push(ExecStep::FusedRowReduce(rc)),
             QNode::Gemm(gc) => steps.push(ExecStep::FusedGemm(gc)),
+            QNode::TcGemm(tc) => steps.push(ExecStep::FusedTcGemm(tc)),
         }
         for &nxt in &edges[i] {
             indeg[nxt] -= 1;
@@ -1148,13 +1245,14 @@ fn plan_block_fusion(
             elem_clusters: vec![],
             reduce_clusters: vec![],
             gemm_clusters: vec![],
+            tc_gemm_clusters: vec![],
             unfused_op_count: insts.len(),
             fused_op_count: insts.len(),
             eliminated_intermediates: 0,
         };
     }
 
-    let mut eliminated = dead_transposes.len();
+    let mut eliminated = dead_transposes.len() + dead_tc_prologues.len();
     for ec in &elem_clusters {
         eliminated += ec.fused_insts.len().saturating_sub(ec.outputs.len());
     }
@@ -1164,6 +1262,9 @@ fn plan_block_fusion(
     for gc in &gemm_clusters {
         eliminated += gc.fused_insts.len().saturating_sub(1);
     }
+    for tc in &tc_gemm_clusters {
+        eliminated += tc.fused_insts.len().saturating_sub(tc.outputs.len());
+    }
 
     BlockFusionPlan {
         unfused_op_count: insts.len(),
@@ -1172,6 +1273,7 @@ fn plan_block_fusion(
         elem_clusters,
         reduce_clusters,
         gemm_clusters,
+        tc_gemm_clusters,
         eliminated_intermediates: eliminated,
     }
 }
@@ -1278,38 +1380,42 @@ fn build_elem_cluster(
     }
 
     let mut inputs: Vec<FusedInput> = Vec::new();
-    let mut input_map: HashMap<(ValueId, bool), usize> = HashMap::new();
+    let mut input_map: HashMap<(ValueId, BroadcastMode), usize> = HashMap::new();
     let mut nodes: Vec<FusedOp> = Vec::new();
     let mut val_to_node: HashMap<ValueId, usize> = HashMap::new();
 
     fn ensure_input(
         vid: ValueId,
-        is_scalar: bool,
+        broadcast: BroadcastMode,
         inputs: &mut Vec<FusedInput>,
-        input_map: &mut HashMap<(ValueId, bool), usize>,
+        input_map: &mut HashMap<(ValueId, BroadcastMode), usize>,
         nodes: &mut Vec<FusedOp>,
         val_to_node: &mut HashMap<ValueId, usize>,
     ) -> usize {
-        if let Some(&nidx) = val_to_node.get(&vid) {
+        if broadcast == BroadcastMode::Full
+            && let Some(&nidx) = val_to_node.get(&vid)
+        {
             return nidx;
         }
-        let in_idx = if let Some(&idx) = input_map.get(&(vid, is_scalar)) {
+        let in_idx = if let Some(&idx) = input_map.get(&(vid, broadcast)) {
             idx
         } else {
             let idx = inputs.len();
             inputs.push(FusedInput {
                 value: vid,
-                is_scalar,
+                broadcast,
             });
-            input_map.insert((vid, is_scalar), idx);
+            input_map.insert((vid, broadcast), idx);
             idx
         };
         let nidx = nodes.len();
         nodes.push(FusedOp::LoadInput {
             input_idx: in_idx,
-            is_scalar,
+            broadcast,
         });
-        val_to_node.insert(vid, nidx);
+        if broadcast == BroadcastMode::Full {
+            val_to_node.insert(vid, nidx);
+        }
         nidx
     }
 
@@ -1328,7 +1434,7 @@ fn build_elem_cluster(
             Op::Binary { kind, lhs, rhs } => {
                 let l = ensure_input(
                     *lhs,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut nodes,
@@ -1336,7 +1442,7 @@ fn build_elem_cluster(
                 );
                 let r = ensure_input(
                     *rhs,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut nodes,
@@ -1354,7 +1460,7 @@ fn build_elem_cluster(
             Op::Unary { kind, input } => {
                 let x = ensure_input(
                     *input,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut nodes,
@@ -1371,7 +1477,7 @@ fn build_elem_cluster(
             Op::Cast { input, target } => {
                 let x = ensure_input(
                     *input,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut nodes,
@@ -1390,7 +1496,7 @@ fn build_elem_cluster(
             | Op::UnpackSubByte { input: src, .. } => {
                 let x = ensure_input(
                     *src,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut nodes,
@@ -1404,18 +1510,22 @@ fn build_elem_cluster(
                     x
                 }
             }
-            Op::Broadcast { input, .. } => ensure_input(
-                *input,
-                true,
-                &mut inputs,
-                &mut input_map,
-                &mut nodes,
-                &mut val_to_node,
-            ),
+            Op::Broadcast { input, .. } => {
+                let (_, src_sh) = value_tensor_info(module, func, *input)?;
+                let bm = classify_broadcast(src_sh, shape)?;
+                ensure_input(
+                    *input,
+                    bm,
+                    &mut inputs,
+                    &mut input_map,
+                    &mut nodes,
+                    &mut val_to_node,
+                )
+            }
             Op::PackT158 { input } | Op::PackT158Layout { input, .. } => {
                 let x = ensure_input(
                     *input,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut nodes,
@@ -1431,7 +1541,7 @@ fn build_elem_cluster(
             Op::PackSubByte { input, target } => {
                 let x = ensure_input(
                     *input,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut nodes,
@@ -1498,7 +1608,7 @@ fn build_row_reduce_cluster(
     };
 
     let mut inputs: Vec<FusedInput> = Vec::new();
-    let mut input_map: HashMap<(ValueId, bool), usize> = HashMap::new();
+    let mut input_map: HashMap<(ValueId, BroadcastMode), usize> = HashMap::new();
     let mut pre_nodes: Vec<FusedOp> = Vec::new();
     let mut val_to_pre: HashMap<ValueId, usize> = HashMap::new();
 
@@ -1507,20 +1617,22 @@ fn build_row_reduce_cluster(
         module: &Module,
         func: &Function,
         vid: ValueId,
-        is_scalar: bool,
+        broadcast: BroadcastMode,
         inputs: &mut Vec<FusedInput>,
-        input_map: &mut HashMap<(ValueId, bool), usize>,
+        input_map: &mut HashMap<(ValueId, BroadcastMode), usize>,
         nodes: &mut Vec<FusedOp>,
         val_to_pre: &mut HashMap<ValueId, usize>,
     ) -> Option<usize> {
-        if let Some(&n) = val_to_pre.get(&vid) {
+        if broadcast == BroadcastMode::Full
+            && let Some(&n) = val_to_pre.get(&vid)
+        {
             return Some(n);
         }
         let (dt, _) = value_tensor_info(module, func, vid)?;
         if !matches!(dt, DType::F32 | DType::Bf16) {
             return None;
         }
-        let idx = if let Some(&existing) = input_map.get(&(vid, is_scalar)) {
+        let idx = if let Some(&existing) = input_map.get(&(vid, broadcast)) {
             existing
         } else {
             let idx = inputs.len();
@@ -1529,17 +1641,19 @@ fn build_row_reduce_cluster(
             }
             inputs.push(FusedInput {
                 value: vid,
-                is_scalar,
+                broadcast,
             });
-            input_map.insert((vid, is_scalar), idx);
+            input_map.insert((vid, broadcast), idx);
             idx
         };
         let n = nodes.len();
         nodes.push(FusedOp::LoadInput {
             input_idx: idx,
-            is_scalar,
+            broadcast,
         });
-        val_to_pre.insert(vid, n);
+        if broadcast == BroadcastMode::Full {
+            val_to_pre.insert(vid, n);
+        }
         Some(n)
     }
 
@@ -1560,7 +1674,7 @@ fn build_row_reduce_cluster(
                     module,
                     func,
                     *lhs,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut pre_nodes,
@@ -1570,7 +1684,7 @@ fn build_row_reduce_cluster(
                     module,
                     func,
                     *rhs,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut pre_nodes,
@@ -1590,7 +1704,7 @@ fn build_row_reduce_cluster(
                     module,
                     func,
                     *input,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut pre_nodes,
@@ -1604,22 +1718,26 @@ fn build_row_reduce_cluster(
                 });
                 n
             }
-            Op::Broadcast { input, .. } => ensure_pre(
-                module,
-                func,
-                *input,
-                true,
-                &mut inputs,
-                &mut input_map,
-                &mut pre_nodes,
-                &mut val_to_pre,
-            )?,
+            Op::Broadcast { input, .. } => {
+                let (_, src_sh) = value_tensor_info(module, func, *input)?;
+                let bm = classify_broadcast(src_sh, pre_shape)?;
+                ensure_pre(
+                    module,
+                    func,
+                    *input,
+                    bm,
+                    &mut inputs,
+                    &mut input_map,
+                    &mut pre_nodes,
+                    &mut val_to_pre,
+                )?
+            }
             Op::MoveTier { src, .. } | Op::Cast { input: src, .. } => {
                 let x = ensure_pre(
                     module,
                     func,
                     *src,
-                    false,
+                    BroadcastMode::Full,
                     &mut inputs,
                     &mut input_map,
                     &mut pre_nodes,
@@ -1643,7 +1761,7 @@ fn build_row_reduce_cluster(
         module,
         func,
         *red_in_val,
-        false,
+        BroadcastMode::Full,
         &mut inputs,
         &mut input_map,
         &mut pre_nodes,
@@ -1696,14 +1814,19 @@ fn build_row_reduce_cluster(
                     if inputs.len() + idx >= MAX_FUSED_INPUTS {
                         return None;
                     }
+                    let bm = if is_scalar_shape(sh) {
+                        BroadcastMode::Scalar
+                    } else {
+                        BroadcastMode::Full
+                    };
                     p_ins.push(FusedInput {
                         value: v,
-                        is_scalar: is_scalar_shape(sh),
+                        broadcast: bm,
                     });
                     let n = p_nodes.len();
                     p_nodes.push(FusedOp::LoadInput {
                         input_idx: idx,
-                        is_scalar: is_scalar_shape(sh),
+                        broadcast: bm,
                     });
                     Some(n)
                 };

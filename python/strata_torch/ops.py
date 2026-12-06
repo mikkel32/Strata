@@ -56,16 +56,22 @@ class CudaBuffer:
 
 
 class CompiledStrataModule:
-    """Compiled & M18-fused Strata `.str` module callable zero-copy on raw CUDA pointers."""
+    """Compiled & M18/M39-fused Strata `.str` module callable zero-copy on raw CUDA pointers."""
 
-    def __init__(self, source: str, lib: StrataLib | None = None) -> None:
+    def __init__(self, source: str, tc: bool = False, lib: StrataLib | None = None) -> None:
         self._lib = lib or get_lib()
         raw = source.encode("utf-8")
         handle = ctypes.c_uint64(0)
-        self._lib.check(
-            self._lib.cdll.strata_py_compile_str(raw, len(raw), ctypes.byref(handle)),
-            "strata_py_compile_str",
-        )
+        if tc:
+            self._lib.check(
+                self._lib.cdll.strata_py_compile_str_tc(raw, len(raw), 1, ctypes.byref(handle)),
+                "strata_py_compile_str_tc",
+            )
+        else:
+            self._lib.check(
+                self._lib.cdll.strata_py_compile_str(raw, len(raw), ctypes.byref(handle)),
+                "strata_py_compile_str",
+            )
         self.handle = int(handle.value)
 
     def run_f32_ptrs(
@@ -110,9 +116,143 @@ class CompiledStrataModule:
             pass
 
 
-def compile(source: str) -> CompiledStrataModule:
+class CompiledStrataAutograd:
+    """Compiled M39 `.str` symbolic autodiff (`strata-autodiff` + TC fusion + CUDA Graph) handle."""
+
+    def __init__(
+        self,
+        source: str,
+        fn_name: str,
+        wrt_indices: Sequence[int],
+        vram_cap_bytes: int = 0,
+        tc: bool = True,
+        use_cuda_graph: bool = True,
+        lib: StrataLib | None = None,
+    ) -> None:
+        self._lib = lib or get_lib()
+        self.fn_name = fn_name
+        self.wrt_indices = [int(i) for i in wrt_indices]
+        self.use_cuda_graph = bool(use_cuda_graph)
+        raw = source.encode("utf-8")
+        wrt_arr = (ctypes.c_size_t * max(len(self.wrt_indices), 1))(*(self.wrt_indices or [0]))
+        handle = ctypes.c_uint64(0)
+        self._lib.check(
+            self._lib.cdll.strata_py_compile_autograd_str(
+                raw,
+                len(raw),
+                fn_name.encode("utf-8"),
+                wrt_arr,
+                len(self.wrt_indices),
+                int(vram_cap_bytes),
+                1 if tc else 0,
+                ctypes.byref(handle),
+            ),
+            f"strata_py_compile_autograd_str({fn_name})",
+        )
+        self.handle = int(handle.value)
+
+    def run_ptrs(
+        self,
+        inputs: Sequence[tuple[int, Sequence[int]]],
+        outputs: Sequence[tuple[int, int]],
+        stream: int = 0,
+        use_cuda_graph: bool | None = None,
+    ) -> None:
+        n_in = len(inputs)
+        in_ptrs = (ctypes.c_uint64 * max(n_in, 1))(*([p for p, _ in inputs] or [0]))
+        in_ranks = (ctypes.c_size_t * max(n_in, 1))(*([len(sh) for _, sh in inputs] or [0]))
+        flat_dims: list[int] = []
+        for _, sh in inputs:
+            flat_dims.extend(int(d) for d in sh)
+        flat_arr = (ctypes.c_size_t * max(len(flat_dims), 1))(*(flat_dims or [0]))
+        n_out = len(outputs)
+        out_ptrs = (ctypes.c_uint64 * max(n_out, 1))(*([p for p, _ in outputs] or [0]))
+        out_lens = (ctypes.c_size_t * max(n_out, 1))(*([l for _, l in outputs] or [0]))
+        graph_flag = 1 if (self.use_cuda_graph if use_cuda_graph is None else use_cuda_graph) else 0
+        self._lib.check(
+            self._lib.cdll.strata_py_run_compiled_autograd(
+                self.handle,
+                n_in,
+                in_ptrs,
+                in_ranks,
+                flat_arr,
+                n_out,
+                out_ptrs,
+                out_lens,
+                graph_flag,
+                stream,
+            ),
+            f"strata_py_run_compiled_autograd({self.fn_name})",
+        )
+
+    def run_torch(
+        self,
+        inputs: Sequence["torch.Tensor"],
+        out_tensors: Sequence["torch.Tensor"] | None = None,
+        use_cuda_graph: bool | None = None,
+    ) -> tuple["torch.Tensor", list["torch.Tensor"]]:
+        import torch
+
+        contigs = [t.contiguous() if not t.is_contiguous() else t for t in inputs]
+        if out_tensors is None:
+            dev = contigs[0].device
+            loss_out = torch.empty((1, 1), dtype=torch.float32, device=dev)
+            grad_outs = [torch.empty_like(contigs[i], dtype=torch.float32) for i in self.wrt_indices]
+            outs = [loss_out, *grad_outs]
+        else:
+            outs = list(out_tensors)
+            loss_out = outs[0]
+            grad_outs = outs[1:]
+        in_spec = [(t.data_ptr(), tuple(t.shape)) for t in contigs]
+        out_spec = [(t.data_ptr(), t.numel()) for t in outs]
+        stream = int(torch.cuda.current_stream().cuda_stream)
+        self.run_ptrs(in_spec, out_spec, stream=stream, use_cuda_graph=use_cuda_graph)
+        return loss_out, grad_outs
+
+    def stats(self) -> dict:
+        import json
+
+        buf = ctypes.create_string_buffer(2048)
+        self._lib.check(
+            self._lib.cdll.strata_py_compiled_autograd_stats_json(self.handle, buf, len(buf)),
+            "strata_py_compiled_autograd_stats_json",
+        )
+        return json.loads(buf.value.decode("utf-8"))
+
+    def close(self) -> None:
+        if self.handle != 0:
+            self._lib.cdll.strata_py_free_autograd_module(self.handle)
+            self.handle = 0
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def compile(source: str, tc: bool = False) -> CompiledStrataModule:
     """Compile a Strata `.str` source string into a fused GPU-executable module."""
-    return CompiledStrataModule(source)
+    return CompiledStrataModule(source, tc=tc)
+
+
+def compile_autograd(
+    source: str,
+    fn_name: str,
+    wrt_indices: Sequence[int],
+    vram_cap_bytes: int = 0,
+    tc: bool = True,
+    use_cuda_graph: bool = True,
+) -> CompiledStrataAutograd:
+    """Compile a `.str` loss function through `strata-autodiff` + M39 TC fusion + CUDA Graph."""
+    return CompiledStrataAutograd(
+        source,
+        fn_name,
+        wrt_indices,
+        vram_cap_bytes=vram_cap_bytes,
+        tc=tc,
+        use_cuda_graph=use_cuda_graph,
+    )
 
 
 def pack_t158_ptrs(

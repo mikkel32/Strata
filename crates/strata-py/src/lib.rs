@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use strata_ir::{Module, lower_program};
+use strata_opt::TcFusionConfig;
 use strata_runtime::bitcos::BitcosBlockedMoE;
-use strata_runtime::executor::run_compiled_f32_zero_copy;
+use strata_runtime::executor::{CompiledZeroCopyAutograd, run_compiled_f32_zero_copy};
 use strata_runtime::gpu_ops::GpuKernelLib;
 use strata_runtime::{CompiledFusedModule, CuStream, CudaSession};
 use strata_syntax::parse_with_imports;
@@ -33,6 +34,7 @@ struct CompiledStrModule {
 
 pub(crate) struct StrataPyState {
     modules: ManuallyDrop<HashMap<u64, CompiledStrModule>>,
+    autograd_modules: ManuallyDrop<HashMap<u64, CompiledZeroCopyAutograd>>,
     next_handle: u64,
     pub(crate) kernels: ManuallyDrop<GpuKernelLib<'static>>,
     session_ptr: *mut CudaSession,
@@ -48,9 +50,10 @@ impl StrataPyState {
 
 impl Drop for StrataPyState {
     fn drop(&mut self) {
-        // SAFETY: Drop dependents (`modules`, `kernels`) strictly BEFORE freeing `session_ptr`.
+        // SAFETY: Drop dependents (`modules`, `autograd_modules`, `kernels`) strictly BEFORE freeing `session_ptr`.
         unsafe {
             ManuallyDrop::drop(&mut self.modules);
+            ManuallyDrop::drop(&mut self.autograd_modules);
             ManuallyDrop::drop(&mut self.kernels);
             if !self.session_ptr.is_null() {
                 drop(Box::from_raw(self.session_ptr));
@@ -119,6 +122,7 @@ fn init_state_internal(device_ordinal: i32) -> Result<StrataPyState, String> {
     };
     Ok(StrataPyState {
         modules: ManuallyDrop::new(HashMap::new()),
+        autograd_modules: ManuallyDrop::new(HashMap::new()),
         next_handle: 1,
         kernels: ManuallyDrop::new(kernels),
         session_ptr,
@@ -1402,5 +1406,263 @@ pub unsafe extern "C" fn strata_py_plan_vram_dinov3_json(
         let spec = strata_opt::ModelMemorySpec::dinov3_vit_b16(target_global_batch.max(1));
         let plan = strata_opt::plan_vram_execution(&spec, free_vram, f64::from(safety_fraction))?;
         write_c_string_buf(&plan.to_json(), out_buf, out_len)
+    })
+}
+
+/// Compile arbitrary Strata `.str` source code with explicit Milestone 39 Tensor-Core fusion
+/// (`force_tc != 0` synthesizes `ldmatrix.x4` + `mma.sync` kernels using live `SiliconSpec`).
+///
+/// # Safety
+/// `src_utf8` must be valid for `src_len` readable UTF-8 bytes and `out_handle` non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_compile_str_tc(
+    src_utf8: *const c_char,
+    src_len: usize,
+    force_tc: u32,
+    out_handle: *mut u64,
+) -> i32 {
+    if src_utf8.is_null() || out_handle.is_null() {
+        return set_error("src_utf8 or out_handle is null");
+    }
+    let raw_bytes = unsafe { std::slice::from_raw_parts(src_utf8.cast::<u8>(), src_len) };
+    let Ok(src_str) = std::str::from_utf8(raw_bytes) else {
+        return set_error("Strata source is not valid UTF-8");
+    };
+    with_state(|st| {
+        let roots = default_std_roots();
+        let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+        let ast = parse_with_imports(src_str, &root_refs).map_err(|diags| {
+            diags
+                .iter()
+                .map(|d| d.render("<strata_py>", src_str, false))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let typed = check_program(&ast).map_err(|diags| {
+            diags
+                .iter()
+                .map(|d| d.render("<strata_py>", src_str, false))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let module = lower_program(&typed).map_err(|e| format!("IR lowering failed: {e}"))?;
+        let fused = if force_tc != 0 {
+            let silicon = strata_runtime::hw_probe::probe_live_hardware(
+                st.session(),
+                Path::new(".strata-cache/hw_profile.json"),
+                false,
+            )
+            .ok()
+            .map(|p| p.to_silicon_spec());
+            CompiledFusedModule::compile_with_config(
+                st.session(),
+                &module,
+                st.kernels.target,
+                &TcFusionConfig::force_tc(silicon),
+            )
+            .map_err(|e| format!("GPU TC fusion compile failed: {e}"))?
+        } else {
+            CompiledFusedModule::compile(st.session(), &module, st.kernels.target)
+                .map_err(|e| format!("GPU fusion compile failed: {e}"))?
+        };
+        let handle = st.next_handle;
+        st.next_handle += 1;
+        st.modules
+            .insert(handle, CompiledStrModule { module, fused });
+        unsafe { *out_handle = handle };
+        Ok(())
+    })
+}
+
+/// Compile a `.str` scalar-loss function through `strata-autodiff` (symbolic reverse-mode VJP +
+/// optional `vram_cap` rematerialization) + M39 Tensor-Core fusion (`force_tc != 0`) into a
+/// reusable zero-copy forward+backward handle (capable of hardware CUDA Graph replay).
+///
+/// # Safety
+/// `src_utf8` (`src_len` B), `fn_name` (NUL-terminated), `wrt_indices` (`num_wrt` entries),
+/// and `out_handle` must be valid pointers.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_compile_autograd_str(
+    src_utf8: *const c_char,
+    src_len: usize,
+    fn_name: *const c_char,
+    wrt_indices: *const usize,
+    num_wrt: usize,
+    vram_cap_bytes: u64,
+    force_tc: u32,
+    out_handle: *mut u64,
+) -> i32 {
+    if src_utf8.is_null() || fn_name.is_null() || out_handle.is_null() {
+        return set_error("src_utf8, fn_name, or out_handle is null");
+    }
+    if num_wrt > 0 && wrt_indices.is_null() {
+        return set_error("wrt_indices is null");
+    }
+    let raw_bytes = unsafe { std::slice::from_raw_parts(src_utf8.cast::<u8>(), src_len) };
+    let Ok(src_str) = std::str::from_utf8(raw_bytes) else {
+        return set_error("Strata source is not valid UTF-8");
+    };
+    let Ok(name_str) = (unsafe { CStr::from_ptr(fn_name) }).to_str() else {
+        return set_error("fn_name is not valid UTF-8");
+    };
+    let wrt: Vec<usize> = if num_wrt == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(wrt_indices, num_wrt) }.to_vec()
+    };
+
+    with_state(|st| {
+        let roots = default_std_roots();
+        let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+        let ast = parse_with_imports(src_str, &root_refs).map_err(|diags| {
+            diags
+                .iter()
+                .map(|d| d.render("<strata_py>", src_str, false))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let typed = check_program(&ast).map_err(|diags| {
+            diags
+                .iter()
+                .map(|d| d.render("<strata_py>", src_str, false))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let module = lower_program(&typed).map_err(|e| format!("IR lowering failed: {e}"))?;
+        let vram_cap = if vram_cap_bytes > 0 {
+            Some(vram_cap_bytes)
+        } else {
+            None
+        };
+        let compiled = CompiledZeroCopyAutograd::compile(
+            st.session(),
+            st.kernels.target,
+            &module,
+            name_str,
+            &wrt,
+            vram_cap,
+            force_tc != 0,
+        )
+        .map_err(|e| format!("autograd compile failed: {e}"))?;
+        let handle = st.next_handle;
+        st.next_handle += 1;
+        st.autograd_modules.insert(handle, compiled);
+        unsafe { *out_handle = handle };
+        Ok(())
+    })
+}
+
+/// Execute a compiled `.str` autograd handle (`(loss, grad_0, ...)`) zero-copy on caller GPU pointers.
+///
+/// # Safety
+/// All pointer/shape/length arrays and GPU `CUdeviceptr`s must be valid on the active CUDA context.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_run_compiled_autograd(
+    handle: u64,
+    num_inputs: usize,
+    in_ptrs: *const u64,
+    in_ranks: *const usize,
+    in_shapes_flat: *const usize,
+    num_outputs: usize,
+    out_ptrs: *const u64,
+    out_lens: *const usize,
+    use_cuda_graph: u32,
+    stream: u64,
+) -> i32 {
+    if num_inputs > 0 && (in_ptrs.is_null() || in_ranks.is_null() || in_shapes_flat.is_null()) {
+        return set_error("input pointer/shape arrays are null");
+    }
+    if num_outputs > 0 && (out_ptrs.is_null() || out_lens.is_null()) {
+        return set_error("output pointer/len arrays are null");
+    }
+    let mut inputs = Vec::with_capacity(num_inputs);
+    if num_inputs > 0 {
+        let ptrs = unsafe { std::slice::from_raw_parts(in_ptrs, num_inputs) };
+        let ranks = unsafe { std::slice::from_raw_parts(in_ranks, num_inputs) };
+        let total_dims: usize = ranks.iter().sum();
+        let flat = unsafe { std::slice::from_raw_parts(in_shapes_flat, total_dims) };
+        let mut cursor = 0_usize;
+        for (&p, &r) in ptrs.iter().zip(ranks) {
+            let shape = flat[cursor..cursor + r].to_vec();
+            cursor += r;
+            inputs.push((p, shape));
+        }
+    }
+    let mut outputs = Vec::with_capacity(num_outputs);
+    if num_outputs > 0 {
+        let ptrs = unsafe { std::slice::from_raw_parts(out_ptrs, num_outputs) };
+        let lens = unsafe { std::slice::from_raw_parts(out_lens, num_outputs) };
+        for (&p, &l) in ptrs.iter().zip(lens) {
+            outputs.push((p, l));
+        }
+    }
+
+    with_state(|st| {
+        let kernels = &*st.kernels;
+        let compiled = st
+            .autograd_modules
+            .get_mut(&handle)
+            .ok_or_else(|| format!("unknown autograd module handle {handle}"))?;
+        // SAFETY: Caller guarantees all GPU pointers & `stream` are valid.
+        unsafe {
+            compiled.run_zero_copy(
+                kernels,
+                &inputs,
+                &outputs,
+                use_cuda_graph != 0,
+                raw_stream(stream),
+            )
+        }
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+}
+
+/// Write JSON compiler telemetry for a compiled autograd `.str` handle into `out_buf`.
+///
+/// # Safety
+/// `out_buf` must be writable for `out_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_compiled_autograd_stats_json(
+    handle: u64,
+    out_buf: *mut c_char,
+    out_len: usize,
+) -> i32 {
+    with_state(|st| {
+        let c = st
+            .autograd_modules
+            .get(&handle)
+            .ok_or_else(|| format!("unknown autograd module handle {handle}"))?;
+        let top_slabs: Vec<String> = c
+            .top_slab_bytes(10)
+            .into_iter()
+            .map(|b| b.to_string())
+            .collect();
+        let json = format!(
+            "{{\"grad_fn\":\"{}\",\"tc_clusters\":{},\"elem_clusters\":{},\"reduce_clusters\":{},\"total_clusters\":{},\"remat_ops\":{},\"cuda_graph_nodes\":{},\"arena_slab_bytes\":{},\"top_slabs\":[{}]}}",
+            c.grad_report.grad_fn_name,
+            c.fused.total_tc_clusters(),
+            c.fused.total_elem_clusters(),
+            c.fused.total_reduce_clusters(),
+            c.fused.total_clusters(),
+            c.grad_report.rematerialized_count,
+            c.cuda_graph_nodes(),
+            c.arena_slab_bytes(),
+            top_slabs.join(","),
+        );
+        write_c_string_buf(&json, out_buf, out_len)
+    })
+}
+
+/// Free a compiled autograd module handle returned by `strata_py_compile_autograd_str`.
+#[unsafe(no_mangle)]
+pub extern "C" fn strata_py_free_autograd_module(handle: u64) -> i32 {
+    with_state(|st| {
+        st.autograd_modules
+            .remove(&handle)
+            .ok_or_else(|| format!("unknown autograd module handle {handle}"))?;
+        Ok(())
     })
 }

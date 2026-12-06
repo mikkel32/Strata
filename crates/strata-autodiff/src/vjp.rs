@@ -9,7 +9,7 @@ use strata_types::{DType, MemoryTier, TensorType, ValueType};
 
 use crate::error::AutodiffError;
 use crate::remat::{
-    RematPlan, SavedTensorInfo, plan_rematerialization, simulate_saved_activation_hbm,
+    RematPlan, SavedTensorInfo, plan_rematerialization_with_regions, simulate_saved_activation_hbm,
 };
 use crate::trace::flatten_forward;
 use crate::vjp_ops::collect_backward_dependencies;
@@ -122,16 +122,18 @@ pub fn differentiate(
     };
 
     // Step 1: Flatten helper calls and bounded loops into a pure straight-line forward SSA trace.
-    let (flat_mod, flat_fn) = flatten_forward(module, target_fn, &config.concrete_dims)?;
+    let (flat_mod, flat_fn, checkpoint_regions) =
+        flatten_forward(module, target_fn, &config.concrete_dims)?;
 
     // Step 2: Determine which forward values are needed by backward VJP rules and plan rematerialization.
     let needed_by_bwd = collect_backward_dependencies(&flat_mod, &flat_fn);
-    let remat_plan = plan_rematerialization(
+    let remat_plan = plan_rematerialization_with_regions(
         &flat_mod,
         &flat_fn,
         &needed_by_bwd,
         config.vram_cap_bytes,
         &config.concrete_dims,
+        &checkpoint_regions,
     );
 
     // Step 3: Build the combined forward + backward value-and-grad function in a verified Module.
@@ -223,15 +225,21 @@ pub fn differentiate(
         .emit(Op::Fill { scalar: 1.0 }, seed_tid, flat_fn.span)?;
     ctx.adjoints.insert(flat_ret_id, seed_val);
 
-    // Reverse sweep over forward instructions.
-    for &iid in entry.insts.iter().rev() {
+    let region_starts: std::collections::HashSet<usize> =
+        checkpoint_regions.iter().map(|r| r.inst_start).collect();
+
+    // Reverse sweep over forward instructions (clearing region-local `remat_cache` at each
+    // checkpoint boundary so rematerialized activations drop cleanly between stacked layers!).
+    for (idx, &iid) in entry.insts.iter().enumerate().rev() {
         let inst = flat_fn.insts.get(iid).ok_or_else(|| {
             AutodiffError::Internal("missing flat inst in reverse sweep".to_owned())
         })?;
-        let Some(dy) = ctx.adjoints.get(&inst.result).copied() else {
-            continue;
-        };
-        ctx.emit_vjp_for_inst(inst, dy)?;
+        if let Some(dy) = ctx.adjoints.get(&inst.result).copied() {
+            ctx.emit_vjp_for_inst(inst, dy)?;
+        }
+        if region_starts.contains(&idx) {
+            ctx.remat_cache.clear();
+        }
     }
 
     // Collect output + parameter gradients (zero-filling any unused wrt param).

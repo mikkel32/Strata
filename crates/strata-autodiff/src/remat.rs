@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use strata_ir::{BlockId, Function, Module, Op, ValueId, ValueOrigin};
 use strata_types::{DimExpr, DimVarId, TensorType};
 
+use crate::trace::CheckpointRegion;
+
 /// Summary of a forward activation saved across the forward->backward boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedTensorInfo {
@@ -35,6 +37,24 @@ pub fn plan_rematerialization(
     needed_by_bwd: &HashSet<ValueId>,
     vram_cap_bytes: Option<u64>,
     concrete_dims: &BTreeMap<String, u64>,
+) -> RematPlan {
+    plan_rematerialization_with_regions(
+        module,
+        fwd_fn,
+        needed_by_bwd,
+        vram_cap_bytes,
+        concrete_dims,
+        &[],
+    )
+}
+
+pub(crate) fn plan_rematerialization_with_regions(
+    module: &Module,
+    fwd_fn: &Function,
+    needed_by_bwd: &HashSet<ValueId>,
+    vram_cap_bytes: Option<u64>,
+    concrete_dims: &BTreeMap<String, u64>,
+    regions: &[CheckpointRegion],
 ) -> RematPlan {
     let dim_env = build_dim_env(fwd_fn, concrete_dims);
     let param_set: HashSet<ValueId> = fwd_fn.params.iter().map(|p| p.value).collect();
@@ -121,6 +141,111 @@ pub fn plan_rematerialization(
                 .iter()
                 .map(|v| byte_sizes.get(v).copied().unwrap_or(0))
                 .sum();
+        }
+
+        // Pass 2 (Layer-Boundary Activation Checkpointing): if `vram_cap` is still exceeded
+        // after cheap-op remat, selectively checkpoint multi-iteration `ForLoop` regions
+        // (pinning their tiny carried residual streams and rematerializing interior `MatMul`s
+        // on demand during each region's backward sweep!).
+        if current_bytes > cap
+            && regions.len() >= 2
+            && let Some(entry) = fwd_fn.blocks.get(BlockId(0))
+        {
+            // Keep the final iteration's activations ready for immediate backward; checkpoint earlier ones.
+            for region in regions.iter().take(regions.len() - 1) {
+                if current_bytes <= cap {
+                    break;
+                }
+                if region.inst_end > entry.insts.len() || region.inst_start >= region.inst_end {
+                    continue;
+                }
+                let anchor_set: HashSet<ValueId> = region
+                    .in_anchors
+                    .iter()
+                    .chain(region.out_anchors.iter())
+                    .copied()
+                    .collect();
+                let mut interior: Vec<ValueId> = Vec::new();
+                let mut interior_set: HashSet<ValueId> = HashSet::new();
+                let mut region_ok = true;
+                for &iid in &entry.insts[region.inst_start..region.inst_end] {
+                    let Some(inst) = fwd_fn.insts.get(iid) else {
+                        region_ok = false;
+                        break;
+                    };
+                    if anchor_set.contains(&inst.result) {
+                        continue;
+                    }
+                    let recomputable = matches!(
+                        inst.op,
+                        Op::ConstTensor { .. }
+                            | Op::Fill { .. }
+                            | Op::MoveTier { .. }
+                            | Op::Reshape { .. }
+                            | Op::Broadcast { .. }
+                            | Op::Transpose { .. }
+                            | Op::Slice { .. }
+                            | Op::Concat { .. }
+                            | Op::Cast { .. }
+                            | Op::UnpackT158 { .. }
+                            | Op::PackT158 { .. }
+                            | Op::PackT158Layout { .. }
+                            | Op::UnpackSubByte { .. }
+                            | Op::PackSubByte { .. }
+                            | Op::Unary { .. }
+                            | Op::Binary { .. }
+                            | Op::Reduce { .. }
+                            | Op::MatMul { .. }
+                    );
+                    if !recomputable {
+                        region_ok = false;
+                        break;
+                    }
+                    interior.push(inst.result);
+                    interior_set.insert(inst.result);
+                }
+                if !region_ok || interior.is_empty() {
+                    continue;
+                }
+                // Verify no instruction after `region.inst_end` directly reads an interior value.
+                let escaped = entry.insts[region.inst_end..].iter().any(|&iid| {
+                    fwd_fn.insts.get(iid).is_some_and(|inst| {
+                        op_operands(&inst.op)
+                            .iter()
+                            .any(|op_v| interior_set.contains(op_v))
+                    })
+                });
+                if escaped {
+                    continue;
+                }
+                let saved_in_region: u64 = interior
+                    .iter()
+                    .filter(|v| saved.contains(v))
+                    .map(|v| byte_sizes.get(v).copied().unwrap_or(0))
+                    .sum();
+                let extra_anchor_bytes: u64 = anchor_set
+                    .iter()
+                    .filter(|a| !saved.contains(a) && !param_set.contains(a))
+                    .map(|a| byte_sizes.get(a).copied().unwrap_or(0))
+                    .sum();
+                if saved_in_region <= extra_anchor_bytes {
+                    continue;
+                }
+                for &a in &anchor_set {
+                    if !param_set.contains(&a) {
+                        saved.insert(a);
+                        rematerialize.remove(&a);
+                    }
+                }
+                for &v in &interior {
+                    saved.remove(&v);
+                    rematerialize.insert(v);
+                }
+                current_bytes = saved
+                    .iter()
+                    .map(|v| byte_sizes.get(v).copied().unwrap_or(0))
+                    .sum();
+            }
         }
     }
 

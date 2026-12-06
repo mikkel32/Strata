@@ -544,6 +544,104 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// Quantize FP32 master weights on GPU into packed `TwoBitFast` bytes only (skipping FP32 STE buffer).
+    pub fn quantize_t158_twobit_packed_only(
+        &self,
+        w_f32: &DeviceBuffer,
+        out_u8: &DeviceBuffer,
+        n: u32,
+    ) -> Result<(), RuntimeError> {
+        let (mut pw, mut pu, mut pf) = (w_f32.as_device_ptr(), out_u8.as_device_ptr(), 0_u64);
+        let mut pn = n;
+        let mut params: [*mut c_void; 4] = [
+            (&mut pw as *mut u64).cast(),
+            (&mut pu as *mut u64).cast(),
+            (&mut pf as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+        let n_bytes = n.div_ceil(4);
+        self.launch(
+            "strata_rt_quantize_t158_twobit",
+            (n_bytes.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Fused 3D `[E, D0, D1]` f32 -> transposed `[E, D1, D0]` half/bf16.
+    pub fn f32_to_half_t3d(
+        &self,
+        in_f32: &DeviceBuffer,
+        out_half: &DeviceBuffer,
+        e: u32,
+        d0: u32,
+        d1: u32,
+    ) -> Result<(), RuntimeError> {
+        let (mut pi, mut po) = (in_f32.as_device_ptr(), out_half.as_device_ptr());
+        let (mut pe, mut pd0, mut pd1) = (e, d0, d1);
+        let mut params: [*mut c_void; 5] = [
+            (&mut pi as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut pe as *mut u32).cast(),
+            (&mut pd0 as *mut u32).cast(),
+            (&mut pd1 as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_f32_to_half_t3d",
+            (d0.div_ceil(16), d1.div_ceil(16), e.max(1)),
+            (16, 16, 1),
+            &mut params,
+        )
+    }
+
+    /// Fused 3D packed 2-bit `t1.58` `[E, D0, D1]` -> transposed `[E, D1, D0]` half/bf16.
+    pub fn unpack_t158_twobit_to_half_t3d(
+        &self,
+        in_u8: &DeviceBuffer,
+        out_half: &DeviceBuffer,
+        e: u32,
+        d0: u32,
+        d1: u32,
+    ) -> Result<(), RuntimeError> {
+        let (mut pi, mut po) = (in_u8.as_device_ptr(), out_half.as_device_ptr());
+        let (mut pe, mut pd0, mut pd1) = (e, d0, d1);
+        let mut params: [*mut c_void; 5] = [
+            (&mut pi as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut pe as *mut u32).cast(),
+            (&mut pd0 as *mut u32).cast(),
+            (&mut pd1 as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_unpack_t158_twobit_to_half_t3d",
+            (d0.div_ceil(16), d1.div_ceil(16), e.max(1)),
+            (16, 16, 1),
+            &mut params,
+        )
+    }
+
+    /// Unpack packed 2-bit `t1.58` bytes back to FP32 `{-1.0, 0.0, +1.0}` on GPU.
+    pub fn unpack_t158_twobit_to_f32(
+        &self,
+        in_u8: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        n: u32,
+    ) -> Result<(), RuntimeError> {
+        let (mut pi, mut po) = (in_u8.as_device_ptr(), out_f32.as_device_ptr());
+        let mut pn = n;
+        let mut params: [*mut c_void; 3] = [
+            (&mut pi as *mut u64).cast(),
+            (&mut po as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_unpack_t158_twobit_to_f32",
+            (n.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn elem_binary(
         &self,
@@ -1955,6 +2053,102 @@ impl<'a> GpuKernelLib<'a> {
             )?;
         }
         Ok(())
+    }
+
+    /// Execute a single 3D-grid (`grid.z = batches`) Batched Tensor Core `mma.sync` GEMM:
+    /// `[batches, M, K] half @ [batches, K, N] half -> [batches, M, N] f32` in ONE GPU launch!
+    #[allow(clippy::too_many_arguments)]
+    pub fn batched_gemm_tc_async(
+        &self,
+        a_half: &DeviceBuffer,
+        b_half: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        batches: u32,
+        m: u32,
+        k: u32,
+        n: u32,
+    ) -> Result<(), RuntimeError> {
+        if batches == 0 || m == 0 || k == 0 || n == 0 {
+            return Ok(());
+        }
+        let (mut pa, mut pb, mut pbias, mut pres, mut pdst) = (
+            a_half.as_device_ptr(),
+            b_half.as_device_ptr(),
+            0_u64,
+            0_u64,
+            out_f32.as_device_ptr(),
+        );
+        // `p_split_k == 0` selects 3D-grid batched TC mode (`batch = %ctaid.z`)!
+        let (mut pm, mut pk, mut pn, mut psk, mut pepi) = (m, k, n, 0_u32, 0_u32);
+        let mut params: [*mut c_void; 10] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pb as *mut u64).cast(),
+            (&mut pbias as *mut u64).cast(),
+            (&mut pres as *mut u64).cast(),
+            (&mut pdst as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut psk as *mut u32).cast(),
+            (&mut pepi as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_gemm_tc_splitk",
+            (n.div_ceil(64), m.div_ceil(64), batches),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Execute a single 3D-grid (`grid.z = num_experts`) Zero-Padding Jagged CSR Dense Tensor Core
+    /// GroupedMatMul (`X_half [T_tot, d_in] @ W_half [E, d_in, d_out] -> Out_f32 [T_tot, d_out]`)!
+    #[allow(clippy::too_many_arguments)]
+    pub fn jagged_dense_tc_async(
+        &self,
+        x_half: &DeviceBuffer,
+        offsets_u32: &DeviceBuffer,
+        w_half: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        d_in: u32,
+        d_out: u32,
+        max_expert_tokens: u32,
+        num_experts: u32,
+    ) -> Result<(), RuntimeError> {
+        if max_expert_tokens == 0 || num_experts == 0 || d_in == 0 || d_out == 0 {
+            return Ok(());
+        }
+        let (mut pa, mut pb, mut poff, mut pres, mut pdst) = (
+            x_half.as_device_ptr(),
+            w_half.as_device_ptr(),
+            offsets_u32.as_device_ptr(),
+            0_u64,
+            out_f32.as_device_ptr(),
+        );
+        // `p_split_k == u32::MAX` selects Jagged CSR Dense TC mode (`p_bias = offsets_u32`)!
+        let (mut pm, mut pk, mut pn, mut psk, mut pepi) =
+            (max_expert_tokens, d_in, d_out, u32::MAX, 0_u32);
+        let mut params: [*mut c_void; 10] = [
+            (&mut pa as *mut u64).cast(),
+            (&mut pb as *mut u64).cast(),
+            (&mut poff as *mut u64).cast(),
+            (&mut pres as *mut u64).cast(),
+            (&mut pdst as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut psk as *mut u32).cast(),
+            (&mut pepi as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_gemm_tc_splitk",
+            (
+                d_out.div_ceil(64),
+                max_expert_tokens.div_ceil(64),
+                num_experts,
+            ),
+            (128, 1, 1),
+            &mut params,
+        )
     }
 
     /// M29 Dual-Projection Fused `SwiGLU` Tensor Core GEMM (`silu(X @ W_gate) * (X @ W_up)`, zero HBM intermediates).

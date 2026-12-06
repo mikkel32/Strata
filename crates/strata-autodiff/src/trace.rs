@@ -7,16 +7,22 @@ use strata_types::{DimExpr, DimVarId, SliceStart, ValueType};
 
 use crate::error::AutodiffError;
 
-/// Flatten a target function into a single-block, call-inlined, loop-unrolled SSA forward trace.
-///
-/// Unrolling bounded loops and inlining helper calls lets the reverse-mode VJP compiler
-/// differentiate arbitrary multi-function models and bounded loops purely in `TensorIR`
-/// without introducing any runtime tape.
+/// A contiguous flattened `ForLoop` iteration region eligible for automatic activation checkpointing.
+#[derive(Debug, Clone)]
+pub(crate) struct CheckpointRegion {
+    pub(crate) inst_start: usize,
+    pub(crate) inst_end: usize,
+    pub(crate) in_anchors: Vec<ValueId>,
+    pub(crate) out_anchors: Vec<ValueId>,
+}
+
+/// Flatten a target function into a single-block, call-inlined, loop-unrolled SSA forward trace,
+/// returning any multi-iteration `ForLoop` regions as automatic activation-checkpoint boundaries.
 pub(crate) fn flatten_forward(
     module: &Module,
     target_fn: &Function,
     concrete_dims: &BTreeMap<String, u64>,
-) -> Result<(Module, Function), AutodiffError> {
+) -> Result<(Module, Function, Vec<CheckpointRegion>), AutodiffError> {
     let mut mb = ModuleBuilder::new();
     let ret_ty = mb.intern_value_type(
         module
@@ -58,6 +64,7 @@ pub(crate) fn flatten_forward(
         .ok_or_else(|| AutodiffError::Internal("missing entry block bb0".to_owned()))?;
     let loop_env: HashMap<String, u64> = HashMap::new();
     let mut tuple_elems: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
+    let mut regions: Vec<CheckpointRegion> = Vec::new();
 
     inline_inst_list(
         module,
@@ -67,6 +74,7 @@ pub(crate) fn flatten_forward(
         &loop_env,
         &mut val_map,
         &mut tuple_elems,
+        &mut regions,
         &mut mb,
         &mut fb,
     )?;
@@ -78,7 +86,7 @@ pub(crate) fn flatten_forward(
     let flat_fn = fb.finish(mapped_ret)?;
     mb.add_function(flat_fn.clone())?;
     let flat_mod = mb.finish()?;
-    Ok((flat_mod, flat_fn))
+    Ok((flat_mod, flat_fn, regions))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -90,6 +98,7 @@ fn inline_inst_list(
     loop_env: &HashMap<String, u64>,
     val_map: &mut HashMap<ValueId, ValueId>,
     tuple_elems: &mut HashMap<ValueId, Vec<ValueId>>,
+    regions: &mut Vec<CheckpointRegion>,
     mb: &mut ModuleBuilder,
     fb: &mut FunctionBuilder,
 ) -> Result<(), AutodiffError> {
@@ -469,6 +478,7 @@ fn inline_inst_list(
                     &HashMap::new(),
                     &mut callee_map,
                     tuple_elems,
+                    regions,
                     mb,
                     fb,
                 )?;
@@ -516,7 +526,10 @@ fn inline_inst_list(
                 }
                 let mut inner_loop_env = loop_env.clone();
                 let mut cur = s;
+                let multi_iter = e > s.saturating_add(st);
                 while cur < e {
+                    let inst_start = fb.emitted_entry_inst_count();
+                    let in_anchors = carried.clone();
                     inner_loop_env.insert(body.iv.clone(), cur);
                     let mut iter_map = val_map.clone();
                     for (&pvid, &cval) in body.iter_params.iter().zip(&carried) {
@@ -530,12 +543,22 @@ fn inline_inst_list(
                         &inner_loop_env,
                         &mut iter_map,
                         tuple_elems,
+                        regions,
                         mb,
                         fb,
                     )?;
                     let mut next_carried = Vec::with_capacity(body.yield_values.len());
                     for &yvid in &body.yield_values {
                         next_carried.push(map_val(yvid, &iter_map)?);
+                    }
+                    let inst_end = fb.emitted_entry_inst_count();
+                    if multi_iter && inst_end > inst_start {
+                        regions.push(CheckpointRegion {
+                            inst_start,
+                            inst_end,
+                            in_anchors,
+                            out_anchors: next_carried.clone(),
+                        });
                     }
                     carried = next_carried;
                     cur = cur.saturating_add(st);

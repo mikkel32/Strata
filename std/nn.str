@@ -92,15 +92,15 @@ fn sparse_ternary_moe<T, D, H, E>(
 ) -> Tensor<f32, [T, D], HBM> {
     let x = load_reg(load_sram(x_hbm));
     let logits = load_reg(load_sram(router_logits_hbm));
-    let wg_q = store_hbm(store_sram(pack_t158_sparse(load_reg(load_sram(w_gate_master_hbm)))));
-    let wu_q = store_hbm(store_sram(pack_t158_sparse(load_reg(load_sram(w_up_master_hbm)))));
-    let wg = unpack<f32>(load_reg(load_sram(wg_q)));
-    let wu = unpack<f32>(load_reg(load_sram(wu_q)));
-    let wd = load_reg(load_sram(w_down_hbm));
     let route = route_topk(logits, 2);
     let routed = jagged_gather(x, route);
+    let wg_q = store_hbm(store_sram(pack_t158_sparse(load_reg(load_sram(w_gate_master_hbm)))));
+    let wg = unpack<f32>(load_reg(load_sram(wg_q)));
     let gate = silu(grouped_matmul(routed, wg));
+    let wu_q = store_hbm(store_sram(pack_t158_sparse(load_reg(load_sram(w_up_master_hbm)))));
+    let wu = unpack<f32>(load_reg(load_sram(wu_q)));
     let up = grouped_matmul(routed, wu);
+    let wd = load_reg(load_sram(w_down_hbm));
     let expert_out = grouped_matmul(mul(gate, up), wd);
     let y = jagged_scatter_add(expert_out, route);
     return store_hbm(store_sram(y));

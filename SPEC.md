@@ -731,3 +731,19 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
     - `B=8` (`5,840` tok): **`134.51 ms` (`2,591.8 MiB`)** vs PyTorch 2.6 `202.52 ms` (`3,513.9 MiB`) = **`1.51×` faster, `-922.1 MiB` VRAM** (~82% of pure cuBLAS GEMM physics ceiling!).
     - `B=16` (`11,680` tok): **`243.19 ms` (`4,227.0 MiB`)** vs PyTorch 2.6 `363.76 ms` (`5,884.6 MiB`) = **`1.50×` faster, `-1,657.6 MiB` VRAM**.
     - Full 131.82M DINOv3 Boss Fight (`B=8`) peak VRAM dropped further to **`4,475.2 MiB`** (**`1,506.7 MiB` less than PyTorch's `5,981.9 MiB`**!).
+
+---
+
+## 42. Strata 8.0 Extensions — Milestone 39 (Native `.str` Tensor-Core Megakernel Compiler, `ForLoop` Checkpointing & 300-Seed TC Fuzzer)
+
+- **Automatic Compiler-Synthesized Tensor-Core Fusion (`crates/strata-opt/src/tc_fusion.rs`, `crates/strata-codegen-ptx/src/emit_compiled_tc.rs`, `emit_mma_splitk.rs`):**
+  - `TcFusionPolicy::{AutoBf16, ForceTc}` detects fusible 2D `Op::MatMul` subgraphs with upstream prologues (`Direct`, `Transpose2D`, double-transpose cancellation, `UnpackT158Ste`, `UnpackT158SteTransposed`), algebraic transpose-epilogue fusion (`transpose(matmul(A, B)) == matmul(B^T, A^T)`), and arbitrary downstream multi-output epilogue DAGs (`Full`, `Scalar`, `RowLastDim [1, C]`, `ColRepeatLast [R, 1]` zero-division broadcast modes).
+  - Selects wave-optimal `64×64×32` (4-warp) vs `128×128×32` (8-warp) schedules via M32 `evaluate_surrogate` over live `SiliconSpec` and emits compiler-synthesized zero-spill `ldmatrix.x4` + `mma.sync` PTX with zero-div 8-wide L2 CTA swizzle, vectorized 128-bit SRAM loads with prime-dimension guards, and SRAM-staged 100%-coalesced epilogues reusing dead K-loop SRAM (`0` stack, `0` spills across `sm_75`/`sm_80`/`sm_90`).
+  - Extends `strata_rt_gemm_tc_splitk` with 3D-grid Batched TC GEMM (`p_split_k == 0`) and 3D-grid Jagged CSR Dense TC MoE (`p_split_k == 0xFFFFFFFF`), plus fused 3D `strata_rt_unpack_t158_twobit_to_half_t3d` / `strata_rt_f32_to_half_t3d` eliminating `16 MiB` FP32 expert dequantize/transpose scratch buffers.
+- **Automatic `ForLoop`-Boundary Checkpointing & Zero-Copy Autograd Execution (`strata-autodiff`, `strata-runtime`, `strata-py`):**
+  - `strata-autodiff` records multi-iteration `ForLoop` `CheckpointRegion`s in `trace.rs`, selectively checkpoints interior `MatMul` regions under `vram_cap` in `remat.rs`, and clears region-local `remat_cache` at region boundaries in `vjp.rs`.
+  - `CompiledZeroCopyAutograd` (`strata_torch.compile_autograd`) binds caller `out_ptrs` directly through `MoveTier`/`Reshape` chains and single-use `Binary(Add)` gradient accumulation spines (`build_out_overrides`), recycles dead local buffers in-place across `FusedElemCluster`/`FusedTcGemmCluster` (guarding immutable `ConstTensor`s), and replays via a single zero-sync `cuGraphLaunch`.
+- **Live RTX 2070 SUPER Verification (`examples/dinov3_block_native.str`, `examples/hybrid_moe_block_native.str`, `m39_tc_fuzzer.rs`):**
+  - Pure `.str` 8-Layer DINOv3 ViT-B/16 (`L=8, T=256, D=768, H=12, MLP=3072`): **`24.734 ms`** (`82.7 MiB`) vs PyTorch 2.6 FP16+SDPA `33.466 ms` (`100.2 MiB`) = **`1.35×` faster & `1.21×` less VRAM** (`198` TC clusters, `1,318` CUDA Graph nodes, `loss_err=3.34e-6`, `max_grad_err=9.73e-4`).
+  - Pure `.str` Hybrid Sparse Ternary MoE + Recurrence (`T=256, D=512, H=1024, E=8`): **`3.252 ms`** (`91.0 MiB`) vs PyTorch 2.6 FP16 `16.550 ms` (`101.1 MiB`) = **`5.09×` faster & `1.11×` less VRAM** (`37` TC clusters, `rel=4.38e-6`, `max_grad_err=2.74e-3`).
+  - 300-Seed Tensor-Core Differential Fuzzer (`m39_tc_fuzzer`): **300/300 passed** (`2,208` TC clusters, `3,554` remat ops, `90` 0-spill `sm_75`/`sm_80`/`sm_90` CUBINs, `20` CUDA Graphs, `worst_fwd=1.10e-5`, `worst_bwd=1.53e-5`) + `128×128` aligned & prime (`521×37×1031`, `4.47e-8`) proof.

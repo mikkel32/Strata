@@ -61,7 +61,11 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
     out.push('\n');
     emit_f32_to_half(target, &mut out);
     out.push('\n');
+    emit_f32_to_half_t3d(target, &mut out);
+    out.push('\n');
     emit_quantize_t158_twobit(&mut out);
+    out.push('\n');
+    emit_unpack_t158_twobit_ops(target, &mut out);
     out.push('\n');
     emit_elem_binary(&mut out);
     out.push('\n');
@@ -308,6 +312,173 @@ fn emit_f32_to_half(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "}}");
 }
 
+/// Fused 3D `[E, D0, D1]` f32 -> transposed `[E, D1, D0]` half/bf16 (coalesced along output col `D0`).
+fn emit_f32_to_half_t3d(target: PtxTarget, out: &mut String) {
+    let cvt_op = if target.supports_cp_async() {
+        "cvt.rn.bf16.f32"
+    } else {
+        "cvt.rn.f16.f32"
+    };
+    let _ = writeln!(out, ".visible .entry strata_rt_f32_to_half_t3d(");
+    let _ = writeln!(out, "    .param .u64 p_in,");
+    let _ = writeln!(out, "    .param .u64 p_out,");
+    let _ = writeln!(out, "    .param .u32 p_e,");
+    let _ = writeln!(out, "    .param .u32 p_d0,");
+    let _ = writeln!(out, "    .param .u32 p_d1");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<4>;");
+    let _ = writeln!(out, "    .reg .b16 %hb<2>;");
+    let _ = writeln!(out, "    .reg .u32 %r<14>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<6>;");
+    let _ = writeln!(out, "    .reg .f32 %f<2>;");
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_in];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_out];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_e];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_d0];");
+    let _ = writeln!(out, "    ld.param.u32 %r2, [p_d1];");
+    let _ = writeln!(out, "    mov.u32 %r3, %ctaid.z;"); // e
+    let _ = writeln!(out, "    mov.u32 %r4, %ctaid.x;");
+    let _ = writeln!(out, "    mov.u32 %r5, %ntid.x;");
+    let _ = writeln!(out, "    mov.u32 %r6, %tid.x;");
+    let _ = writeln!(out, "    mad.lo.u32 %r7, %r4, %r5, %r6;"); // i0 in [0..D0)
+    let _ = writeln!(out, "    mov.u32 %r8, %ctaid.y;");
+    let _ = writeln!(out, "    mov.u32 %r9, %ntid.y;");
+    let _ = writeln!(out, "    mov.u32 %r10, %tid.y;");
+    let _ = writeln!(out, "    mad.lo.u32 %r11, %r8, %r9, %r10;"); // i1 in [0..D1)
+    let _ = writeln!(out, "    setp.lt.u32 %p0, %r3, %r0;");
+    let _ = writeln!(out, "    setp.lt.u32 %p1, %r7, %r1;");
+    let _ = writeln!(out, "    setp.lt.u32 %p2, %r11, %r2;");
+    let _ = writeln!(out, "    and.pred %p3, %p0, %p1;");
+    let _ = writeln!(out, "    and.pred %p3, %p3, %p2;");
+    let _ = writeln!(out, "    @!%p3 bra L_F2HT3_EXIT;");
+    let _ = writeln!(out, "    mad.lo.u32 %r12, %r3, %r1, %r7;"); // e*D0 + i0
+    let _ = writeln!(out, "    mad.lo.u32 %r12, %r12, %r2, %r11;"); // in_idx
+    let _ = writeln!(out, "    mul.wide.u32 %rd2, %r12, 4;");
+    let _ = writeln!(out, "    add.u64 %rd3, %rd0, %rd2;");
+    let _ = writeln!(out, "    ld.global.f32 %f0, [%rd3];");
+    let _ = writeln!(out, "    {cvt_op} %hb0, %f0;");
+    let _ = writeln!(out, "    mad.lo.u32 %r13, %r3, %r2, %r11;"); // e*D1 + i1
+    let _ = writeln!(out, "    mad.lo.u32 %r13, %r13, %r1, %r7;"); // out_idx
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r13, 2;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd1, %rd4;");
+    let _ = writeln!(out, "    st.global.b16 [%rd5], %hb0;");
+    let _ = writeln!(out, "L_F2HT3_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
+/// Fused packed 2-bit `t1.58` (`[E, D0, D1]`) -> transposed `[E, D1, D0]` half/bf16 AND f32 unpack.
+fn emit_unpack_t158_twobit_ops(target: PtxTarget, out: &mut String) {
+    let cvt_op = if target.supports_cp_async() {
+        "cvt.rn.bf16.f32"
+    } else {
+        "cvt.rn.f16.f32"
+    };
+    let pos1 = ptx_f32_hex(1.0);
+    let neg1 = ptx_f32_hex(-1.0);
+    let zero = ptx_f32_hex(0.0);
+
+    let _ = writeln!(
+        out,
+        ".visible .entry strata_rt_unpack_t158_twobit_to_half_t3d("
+    );
+    let _ = writeln!(out, "    .param .u64 p_in_u8,");
+    let _ = writeln!(out, "    .param .u64 p_out_half,");
+    let _ = writeln!(out, "    .param .u32 p_e,");
+    let _ = writeln!(out, "    .param .u32 p_d0,");
+    let _ = writeln!(out, "    .param .u32 p_d1");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<6>;");
+    let _ = writeln!(out, "    .reg .b16 %hb<2>;");
+    let _ = writeln!(out, "    .reg .u32 %r<18>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<6>;");
+    let _ = writeln!(out, "    .reg .f32 %f<2>;");
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_in_u8];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_out_half];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_e];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_d0];");
+    let _ = writeln!(out, "    ld.param.u32 %r2, [p_d1];");
+    let _ = writeln!(out, "    mov.u32 %r3, %ctaid.z;");
+    let _ = writeln!(out, "    mov.u32 %r4, %ctaid.x;");
+    let _ = writeln!(out, "    mov.u32 %r5, %ntid.x;");
+    let _ = writeln!(out, "    mov.u32 %r6, %tid.x;");
+    let _ = writeln!(out, "    mad.lo.u32 %r7, %r4, %r5, %r6;"); // i0 in [0..D0)
+    let _ = writeln!(out, "    mov.u32 %r8, %ctaid.y;");
+    let _ = writeln!(out, "    mov.u32 %r9, %ntid.y;");
+    let _ = writeln!(out, "    mov.u32 %r10, %tid.y;");
+    let _ = writeln!(out, "    mad.lo.u32 %r11, %r8, %r9, %r10;"); // i1 in [0..D1)
+    let _ = writeln!(out, "    setp.lt.u32 %p0, %r3, %r0;");
+    let _ = writeln!(out, "    setp.lt.u32 %p1, %r7, %r1;");
+    let _ = writeln!(out, "    setp.lt.u32 %p2, %r11, %r2;");
+    let _ = writeln!(out, "    and.pred %p3, %p0, %p1;");
+    let _ = writeln!(out, "    and.pred %p3, %p3, %p2;");
+    let _ = writeln!(out, "    @!%p3 bra L_UT2HT3_EXIT;");
+    let _ = writeln!(out, "    mad.lo.u32 %r12, %r3, %r1, %r7;");
+    let _ = writeln!(out, "    mad.lo.u32 %r12, %r12, %r2, %r11;"); // flat in_idx
+    let _ = writeln!(out, "    shr.u32 %r13, %r12, 2;");
+    let _ = writeln!(out, "    and.b32 %r14, %r12, 3;");
+    let _ = writeln!(out, "    shl.b32 %r14, %r14, 1;");
+    let _ = writeln!(out, "    cvt.u64.u32 %rd2, %r13;");
+    let _ = writeln!(out, "    add.u64 %rd3, %rd0, %rd2;");
+    let _ = writeln!(out, "    ld.global.u8 %r15, [%rd3];");
+    let _ = writeln!(out, "    shr.u32 %r15, %r15, %r14;");
+    let _ = writeln!(out, "    and.b32 %r15, %r15, 3;");
+    let _ = writeln!(out, "    setp.eq.u32 %p4, %r15, 1;");
+    let _ = writeln!(out, "    setp.eq.u32 %p5, %r15, 3;");
+    let _ = writeln!(out, "    selp.f32 %f0, {pos1}, {zero}, %p4;");
+    let _ = writeln!(out, "    selp.f32 %f0, {neg1}, %f0, %p5;");
+    let _ = writeln!(out, "    {cvt_op} %hb0, %f0;");
+    let _ = writeln!(out, "    mad.lo.u32 %r16, %r3, %r2, %r11;");
+    let _ = writeln!(out, "    mad.lo.u32 %r16, %r16, %r1, %r7;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r16, 2;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd1, %rd4;");
+    let _ = writeln!(out, "    st.global.b16 [%rd5], %hb0;");
+    let _ = writeln!(out, "L_UT2HT3_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+    out.push('\n');
+
+    let _ = writeln!(out, ".visible .entry strata_rt_unpack_t158_twobit_to_f32(");
+    let _ = writeln!(out, "    .param .u64 p_in_u8,");
+    let _ = writeln!(out, "    .param .u64 p_out_f32,");
+    let _ = writeln!(out, "    .param .u32 p_n");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<4>;");
+    let _ = writeln!(out, "    .reg .u32 %r<10>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<6>;");
+    let _ = writeln!(out, "    .reg .f32 %f<2>;");
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_in_u8];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_out_f32];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n];");
+    let _ = writeln!(out, "    mov.u32 %r1, %ctaid.x;");
+    let _ = writeln!(out, "    mov.u32 %r2, %ntid.x;");
+    let _ = writeln!(out, "    mov.u32 %r3, %tid.x;");
+    let _ = writeln!(out, "    mad.lo.u32 %r4, %r1, %r2, %r3;");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r4, %r0;");
+    let _ = writeln!(out, "    @%p0 bra L_UT2F_EXIT;");
+    let _ = writeln!(out, "    shr.u32 %r5, %r4, 2;");
+    let _ = writeln!(out, "    and.b32 %r6, %r4, 3;");
+    let _ = writeln!(out, "    shl.b32 %r6, %r6, 1;");
+    let _ = writeln!(out, "    cvt.u64.u32 %rd2, %r5;");
+    let _ = writeln!(out, "    add.u64 %rd3, %rd0, %rd2;");
+    let _ = writeln!(out, "    ld.global.u8 %r7, [%rd3];");
+    let _ = writeln!(out, "    shr.u32 %r7, %r7, %r6;");
+    let _ = writeln!(out, "    and.b32 %r7, %r7, 3;");
+    let _ = writeln!(out, "    setp.eq.u32 %p1, %r7, 1;");
+    let _ = writeln!(out, "    setp.eq.u32 %p2, %r7, 3;");
+    let _ = writeln!(out, "    selp.f32 %f0, {pos1}, {zero}, %p1;");
+    let _ = writeln!(out, "    selp.f32 %f0, {neg1}, %f0, %p2;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r4, 4;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd1, %rd4;");
+    let _ = writeln!(out, "    st.global.f32 [%rd5], %f0;");
+    let _ = writeln!(out, "L_UT2F_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
 /// Quantize FP32 master weights directly on GPU into packed `TwoBitFast` bytes (`00=0, 01=+1, 11=-1`)
 /// AND write dequantized `{-1.0, 0.0, +1.0}` FP32 STE weights to `p_out_f32` for exact backward reuse!
 fn emit_quantize_t158_twobit(out: &mut String) {
@@ -354,8 +525,9 @@ fn emit_quantize_t158_twobit(out: &mut String) {
         let _ = writeln!(out, "    selp.u32 %r8, 3, %r8, %p3;");
         let _ = writeln!(out, "    selp.f32 %f1, {pos1}, {zero}, %p2;");
         let _ = writeln!(out, "    selp.f32 %f1, {neg1}, %f1, %p3;");
+        let _ = writeln!(out, "    setp.ne.u64 %p4, %rd6, 0;");
         let _ = writeln!(out, "    add.u64 %rd7, %rd6, %rd2;");
-        let _ = writeln!(out, "    st.global.f32 [%rd7], %f1;");
+        let _ = writeln!(out, "    @%p4 st.global.f32 [%rd7], %f1;");
         if sh > 0 {
             let _ = writeln!(out, "    shl.b32 %r8, %r8, {sh};");
         }
