@@ -35,10 +35,13 @@ from .ops_vision import (
     gram_anchoring_loss,
     koleo_loss,
     varlen_vit_attention_rope,
+    varlen_vit_qkv_attention_rope,
     vision_multicrop_patchify,
+    vit_fused_mlp,
     vit_gelu_bias,
     vit_layerscale_droppath_res,
     vit_layernorm,
+    vit_ls_dp_res_ln,
 )
 
 
@@ -100,7 +103,7 @@ class StrataMultiCropPatchify(nn.Module):
 
 
 class StrataVarlenRoPEAttention(nn.Module):
-    """Packed varlen block-diagonal bidirectional TC FlashAttn-2 + Fused 2D Axial RoPE."""
+    """M33/M38 FA4 Zero-Copy Packed-QKV Varlen Bidirectional TC Attn + 2D Axial RoPE (`D in {64,80,96,128}`)."""
 
     def __init__(self, embed_dim: int, num_heads: int, qkv_bias: bool = True) -> None:
         super().__init__()
@@ -108,9 +111,9 @@ class StrataVarlenRoPEAttention(nn.Module):
         self.embed_dim = int(embed_dim)
         self.num_heads = int(num_heads)
         self.head_dim = self.embed_dim // self.num_heads
-        if self.head_dim != 64:
+        if self.head_dim not in (64, 80, 96, 128):
             raise StrataRuntimeError(
-                f"StrataVarlenRoPEAttention requires head_dim=64, got {self.head_dim}"
+                f"StrataVarlenRoPEAttention requires head_dim in {{64, 80, 96, 128}}, got {self.head_dim}"
             )
         self.qkv = nn.Linear(self.embed_dim, self.embed_dim * 3, bias=qkv_bias)
         self.proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
@@ -128,21 +131,20 @@ class StrataVarlenRoPEAttention(nn.Module):
         coords: torch.Tensor,
         inv_freq: torch.Tensor,
         use_half_linear: bool = True,
+        bwd_tile_map: torch.Tensor | None = None,
     ) -> torch.Tensor:
         tot = int(x.shape[0])
         if use_half_linear and x.is_cuda:
             hd = _tc_half_dtype(x.device)
             with torch.amp.autocast("cuda", dtype=hd):
-                qkv = self.qkv(x)
-                q, k, v = qkv.view(tot, 3, self.num_heads, 64).unbind(dim=1)
-                attn_out = varlen_vit_attention_rope(
-                    q, k, v, cu_seqlens, tile_map, coords, inv_freq
+                qkv = self.qkv(x).view(tot, 3, self.num_heads, self.head_dim)
+                attn_out = varlen_vit_qkv_attention_rope(
+                    qkv, cu_seqlens, tile_map, coords, inv_freq, bwd_tile_map=bwd_tile_map
                 ).reshape(tot, self.embed_dim)
                 return self.proj(attn_out)
-        qkv = self.qkv(x)
-        q, k, v = qkv.view(tot, 3, self.num_heads, 64).unbind(dim=1)
-        attn_out = varlen_vit_attention_rope(
-            q, k, v, cu_seqlens, tile_map, coords, inv_freq
+        qkv = self.qkv(x).view(tot, 3, self.num_heads, self.head_dim)
+        attn_out = varlen_vit_qkv_attention_rope(
+            qkv, cu_seqlens, tile_map, coords, inv_freq, bwd_tile_map=bwd_tile_map
         ).reshape(tot, self.embed_dim)
         return self.proj(attn_out)
 
@@ -191,30 +193,50 @@ class StrataViTBlock(nn.Module):
         tok_to_crop: torch.Tensor | None = None,
         seed_lo: int = 12345,
         use_half_linear: bool = True,
+        bwd_tile_map: torch.Tensor | None = None,
     ) -> torch.Tensor:
         dp = self.drop_path if self.training else 0.0
         if use_half_linear and x.is_cuda:
             hd = _tc_half_dtype(x.device)
             x_h = x.to(hd) if x.dtype != hd else x
             h = vit_layernorm(x_h, self.norm1_w, self.norm1_b, 1e-6)
-            a = self.attn(h, cu_seqlens, tile_map, coords, inv_freq, use_half_linear=True)
-            x_h = vit_layerscale_droppath_res(
-                a, x_h, self.ls1, self.attn.proj_bias, tok_to_crop, dp, seed_lo, self.layer_idx * 2 + 1
+            a = self.attn(
+                h, cu_seqlens, tile_map, coords, inv_freq, use_half_linear=True, bwd_tile_map=bwd_tile_map
             )
-            h2 = vit_layernorm(x_h, self.norm2_w, self.norm2_b, 1e-6)
-            with torch.amp.autocast("cuda", dtype=hd):
-                m1 = self.fc1(h2)
-                m1 = vit_gelu_bias(m1, self.fc1_bias)
-                m2 = self.fc2(m1)
+            x_h, h2 = vit_ls_dp_res_ln(
+                a,
+                x_h,
+                self.ls1,
+                self.norm2_w,
+                self.norm2_b,
+                self.attn.proj_bias,
+                tok_to_crop,
+                dp,
+                seed_lo,
+                self.layer_idx * 2 + 1,
+                1e-6,
+            )
+            m2 = vit_fused_mlp(h2, self.fc1.weight, self.fc1_bias, self.fc2.weight)
             return vit_layerscale_droppath_res(
                 m2, x_h, self.ls2, self.fc2_bias, tok_to_crop, dp, seed_lo, self.layer_idx * 2 + 2
             )
         h = vit_layernorm(x, self.norm1_w, self.norm1_b, 1e-6)
-        a = self.attn(h, cu_seqlens, tile_map, coords, inv_freq, use_half_linear=False)
-        x = vit_layerscale_droppath_res(
-            a, x, self.ls1, self.attn.proj_bias, tok_to_crop, dp, seed_lo, self.layer_idx * 2 + 1
+        a = self.attn(
+            h, cu_seqlens, tile_map, coords, inv_freq, use_half_linear=False, bwd_tile_map=bwd_tile_map
         )
-        h2 = vit_layernorm(x, self.norm2_w, self.norm2_b, 1e-6)
+        x, h2 = vit_ls_dp_res_ln(
+            a,
+            x,
+            self.ls1,
+            self.norm2_w,
+            self.norm2_b,
+            self.attn.proj_bias,
+            tok_to_crop,
+            dp,
+            seed_lo,
+            self.layer_idx * 2 + 1,
+            1e-6,
+        )
         m1 = vit_gelu_bias(self.fc1(h2), self.fc1_bias)
         m2 = self.fc2(m1)
         return vit_layerscale_droppath_res(
@@ -263,7 +285,8 @@ class StrataDINOv3Backbone(nn.Module):
         )
         self.norm_w = nn.Parameter(torch.ones((embed_dim,), dtype=torch.float32))
         self.norm_b = nn.Parameter(torch.zeros((embed_dim,), dtype=torch.float32))
-        self.register_buffer("rope_inv_freq", build_2d_rope_inv_freq(64, rope_base))
+        self.head_dim = self.embed_dim // self.num_heads
+        self.register_buffer("rope_inv_freq", build_2d_rope_inv_freq(self.head_dim, rope_base))
 
     def forward_tokens(
         self,
@@ -274,7 +297,69 @@ class StrataDINOv3Backbone(nn.Module):
         tok_to_crop: torch.Tensor | None = None,
         seed_lo: int = 12345,
         use_half_linear: bool = True,
+        bwd_tile_map: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if not (self.use_checkpoint and self.training) and use_half_linear and tokens.is_cuda and len(self.blocks) > 0:
+            # M38 Cross-Block Super-Fused Chain: fuses ALL 2*L residual+LayerNorm transitions
+            # (mid-block + inter-block + final norm!) + zero-copy packed QKV + zero-m1-storage MLP!
+            hd = _tc_half_dtype(tokens.device)
+            x_h = tokens.to(hd) if tokens.dtype != hd else tokens
+            h = vit_layernorm(x_h, self.blocks[0].norm1_w, self.blocks[0].norm1_b, 1e-6)
+            last_idx = len(self.blocks) - 1
+            with torch.amp.autocast("cuda", dtype=hd):
+                for i, blk in enumerate(self.blocks):
+                    dp = blk.drop_path if blk.training else 0.0
+                    tot = int(h.shape[0])
+                    qkv = blk.attn.qkv(h).view(tot, 3, blk.attn.num_heads, blk.attn.head_dim)
+                    attn_out = varlen_vit_qkv_attention_rope(
+                        qkv, cu_seqlens, attn_tile_map, coords, self.rope_inv_freq, bwd_tile_map=bwd_tile_map
+                    ).reshape(tot, blk.attn.embed_dim)
+                    a = blk.attn.proj(attn_out)
+                    x_mid, h2 = vit_ls_dp_res_ln(
+                        a,
+                        x_h,
+                        blk.ls1,
+                        blk.norm2_w,
+                        blk.norm2_b,
+                        blk.attn.proj_bias,
+                        tok_to_crop,
+                        dp,
+                        seed_lo,
+                        blk.layer_idx * 2 + 1,
+                        1e-6,
+                    )
+                    m2 = vit_fused_mlp(h2, blk.fc1.weight, blk.fc1_bias, blk.fc2.weight)
+                    if i < last_idx:
+                        nxt = self.blocks[i + 1]
+                        x_h, h = vit_ls_dp_res_ln(
+                            m2,
+                            x_mid,
+                            blk.ls2,
+                            nxt.norm1_w,
+                            nxt.norm1_b,
+                            blk.fc2_bias,
+                            tok_to_crop,
+                            dp,
+                            seed_lo,
+                            blk.layer_idx * 2 + 2,
+                            1e-6,
+                        )
+                    else:
+                        _, h = vit_ls_dp_res_ln(
+                            m2,
+                            x_mid,
+                            blk.ls2,
+                            self.norm_w,
+                            self.norm_b,
+                            blk.fc2_bias,
+                            tok_to_crop,
+                            dp,
+                            seed_lo,
+                            blk.layer_idx * 2 + 2,
+                            1e-6,
+                        )
+            return h
+
         x = tokens
         for blk in self.blocks:
             if self.use_checkpoint and self.training:
@@ -288,6 +373,7 @@ class StrataDINOv3Backbone(nn.Module):
                         tok_to_crop,
                         seed_lo,
                         use_half_linear,
+                        bwd_tile_map,
                     ),
                     x,
                     use_reentrant=False,
@@ -302,6 +388,7 @@ class StrataDINOv3Backbone(nn.Module):
                     tok_to_crop,
                     seed_lo,
                     use_half_linear,
+                    bwd_tile_map,
                 )
         return vit_layernorm(x, self.norm_w, self.norm_b, 1e-6)
 

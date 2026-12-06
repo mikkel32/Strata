@@ -1569,3 +1569,429 @@ pub unsafe extern "C" fn strata_py_sinkhorn_slices(
         res.map_err(|e| e.to_string())
     })
 }
+
+// =========================================================================
+// Milestone 38 — FA4 Universal D=64..128 + Packed-QKV & Super-Fused ViT Blocks
+// =========================================================================
+
+/// M38 FA4 Varlen Bidirectional TC Attention + Fused 2D Axial RoPE Forward supporting universal
+/// `head_dim in {64, 80, 96, 128}` and zero-copy packed-QKV `qkv_row_stride_elems` (`H*D` or `3*H*D`).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_varlen_vit_attn_v2_fwd(
+    q_half: u64,
+    k_half: u64,
+    v_half: u64,
+    o_half: u64,
+    lse_f32: u64,
+    cu_seqlens_u32: u64,
+    tile_map_u32: u64,
+    coords_f32: u64,
+    inv_freq_f32: u64,
+    n_tiles: u32,
+    heads: u32,
+    head_dim: u32,
+    qkv_row_stride_elems: u32,
+    scale: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q_half, 1) };
+        let bk = unsafe { s.borrow_device_ptr(k_half, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v_half, 1) };
+        let bo = unsafe { s.borrow_device_ptr(o_half, 1) };
+        let blse = unsafe { s.borrow_device_ptr(lse_f32, 1) };
+        let bcu = unsafe { s.borrow_device_ptr(cu_seqlens_u32, 1) };
+        let btm = unsafe { s.borrow_device_ptr(tile_map_u32, 1) };
+        let bco = unsafe { s.borrow_device_ptr(coords_f32, 1) };
+        let bif = unsafe { s.borrow_device_ptr(inv_freq_f32, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.varlen_vit_attn_tc_fwd_async(
+            &bq,
+            &bk,
+            &bv,
+            &bo,
+            &blse,
+            &bcu,
+            &btm,
+            &bco,
+            &bif,
+            n_tiles,
+            heads,
+            head_dim,
+            qkv_row_stride_elems,
+            scale,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M38 FA4 Varlen Bidirectional 5-MMA TC Backward + Single-Pass Deferred `dQ` Inverse RoPE & Cast
+/// supporting universal `head_dim in {64, 80, 96, 128}` and zero-copy packed-QKV `dqkv`!
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_varlen_vit_attn_v2_bwd(
+    q_half: u64,
+    k_half: u64,
+    v_half: u64,
+    o_half: u64,
+    do_half: u64,
+    lse_f32: u64,
+    drow_f32: u64,
+    dq_f32: u64,
+    dq_out: u64,
+    dk_half: u64,
+    dv_half: u64,
+    cu_seqlens_u32: u64,
+    tile_map_u32: u64,
+    coords_f32: u64,
+    inv_freq_f32: u64,
+    total_tokens: u32,
+    n_tiles: u32,
+    heads: u32,
+    head_dim: u32,
+    qkv_row_stride_elems: u32,
+    dq_out_is_half: u32,
+    scale: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q_half, 1) };
+        let bk = unsafe { s.borrow_device_ptr(k_half, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v_half, 1) };
+        let bo = unsafe { s.borrow_device_ptr(o_half, 1) };
+        let bdo = unsafe { s.borrow_device_ptr(do_half, 1) };
+        let blse = unsafe { s.borrow_device_ptr(lse_f32, 1) };
+        let bdr = unsafe { s.borrow_device_ptr(drow_f32, 1) };
+        let bdqf = unsafe { s.borrow_device_ptr(dq_f32, 1) };
+        let bdqo = unsafe { s.borrow_device_ptr(dq_out, 1) };
+        let bdk = unsafe { s.borrow_device_ptr(dk_half, 1) };
+        let bdv = unsafe { s.borrow_device_ptr(dv_half, 1) };
+        let bcu = unsafe { s.borrow_device_ptr(cu_seqlens_u32, 1) };
+        let btm = unsafe { s.borrow_device_ptr(tile_map_u32, 1) };
+        let bco = unsafe { s.borrow_device_ptr(coords_f32, 1) };
+        let bif = unsafe { s.borrow_device_ptr(inv_freq_f32, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.varlen_vit_attn_tc_bwd_async(
+            &bq,
+            &bk,
+            &bv,
+            &bo,
+            &bdo,
+            &blse,
+            &bdr,
+            &bdqf,
+            &bdqo,
+            &bdk,
+            &bdv,
+            &bcu,
+            &btm,
+            &bco,
+            &bif,
+            total_tokens,
+            n_tiles,
+            heads,
+            head_dim,
+            qkv_row_stride_elems,
+            dq_out_is_half != 0,
+            scale,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M38 Single-Pass Fused `Bias + LayerScale + Philox DropPath + Residual + LayerNorm` Forward.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_vit_ls_dp_res_ln_fwd(
+    a: u64,
+    x: u64,
+    bias: u64,
+    ls: u64,
+    ln_w: u64,
+    ln_b: u64,
+    tok_to_sample: u64,
+    res_out: u64,
+    ln_out: u64,
+    mean: u64,
+    rstd: u64,
+    n: u32,
+    d: u32,
+    drop_prob: f32,
+    seed_lo: u32,
+    seed_hi: u32,
+    eps: f32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let ba = unsafe { s.borrow_device_ptr(a, 1) };
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bls = unsafe { s.borrow_device_ptr(ls, 1) };
+        let blnw = unsafe { s.borrow_device_ptr(ln_w, 1) };
+        let blnb = unsafe { s.borrow_device_ptr(ln_b, 1) };
+        let bres = unsafe { s.borrow_device_ptr(res_out, 1) };
+        let blno = unsafe { s.borrow_device_ptr(ln_out, 1) };
+        let bmean = unsafe { s.borrow_device_ptr(mean, 1) };
+        let brstd = unsafe { s.borrow_device_ptr(rstd, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.vit_ls_dp_res_ln_fwd_async(
+            &ba,
+            &bx,
+            bias,
+            &bls,
+            &blnw,
+            &blnb,
+            tok_to_sample,
+            &bres,
+            &blno,
+            &bmean,
+            &brstd,
+            n,
+            d,
+            drop_prob,
+            seed_lo,
+            seed_hi,
+            eps,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M38 Single-Pass Fused `Bias + LayerScale + Philox DropPath + Residual + LayerNorm` Backward.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_vit_ls_dp_res_ln_bwd(
+    dln_out: u64,
+    dres_in: u64,
+    a: u64,
+    res_out: u64,
+    bias: u64,
+    ls: u64,
+    ln_w: u64,
+    mean: u64,
+    rstd: u64,
+    tok_to_sample: u64,
+    da: u64,
+    dx: u64,
+    dls: u64,
+    dbias: u64,
+    dln_w: u64,
+    dln_b: u64,
+    n: u32,
+    d: u32,
+    drop_prob: f32,
+    seed_lo: u32,
+    seed_hi: u32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdln = unsafe { s.borrow_device_ptr(dln_out, 1) };
+        let ba = unsafe { s.borrow_device_ptr(a, 1) };
+        let bres = unsafe { s.borrow_device_ptr(res_out, 1) };
+        let bls = unsafe { s.borrow_device_ptr(ls, 1) };
+        let blnw = unsafe { s.borrow_device_ptr(ln_w, 1) };
+        let bmean = unsafe { s.borrow_device_ptr(mean, 1) };
+        let brstd = unsafe { s.borrow_device_ptr(rstd, 1) };
+        let bda = unsafe { s.borrow_device_ptr(da, 1) };
+        let bdx = unsafe { s.borrow_device_ptr(dx, 1) };
+        let bdls = unsafe { s.borrow_device_ptr(dls, 1) };
+        let bdb = if dbias != 0 {
+            Some(unsafe { s.borrow_device_ptr(dbias, 1) })
+        } else {
+            None
+        };
+        let bdlnw = unsafe { s.borrow_device_ptr(dln_w, 1) };
+        let bdlnb = unsafe { s.borrow_device_ptr(dln_b, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.vit_ls_dp_res_ln_bwd_async(
+            &bdln,
+            dres_in,
+            &ba,
+            &bres,
+            bias,
+            &bls,
+            &blnw,
+            &bmean,
+            &brstd,
+            tok_to_sample,
+            &bda,
+            &bdx,
+            &bdls,
+            bdb.as_ref(),
+            &bdlnw,
+            &bdlnb,
+            n,
+            d,
+            drop_prob,
+            seed_lo,
+            seed_hi,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M38 `128x128` 2-CTA/SM Tensor Core `FC1 + Bias + GELU` Fused Forward.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_vit_fc1_gelu_tc_fwd(
+    x_half: u64,
+    w_half: u64,
+    bias: u64,
+    pre_out: u64,
+    out_half: u64,
+    m: u32,
+    k: u32,
+    n: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x_half, 1) };
+        let bw = unsafe { s.borrow_device_ptr(w_half, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out_half, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .vit_fc1_gelu_tc_fwd_async(&bx, &bw, bias, pre_out, &bo, m, k, n);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M38 Single-Pass Fused `GELU-Bwd + dbias + m1_recompute`.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_vit_gelu_bwd_recompute(
+    dy: u64,
+    pre: u64,
+    dpre: u64,
+    m1_out: u64,
+    dbias: u64,
+    n: u32,
+    d: u32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bpre = unsafe { s.borrow_device_ptr(pre, 1) };
+        let bdpre = unsafe { s.borrow_device_ptr(dpre, 1) };
+        let bdb = if dbias != 0 {
+            Some(unsafe { s.borrow_device_ptr(dbias, 1) })
+        } else {
+            None
+        };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.vit_gelu_bwd_recompute_async(
+            &bdy,
+            &bpre,
+            &bdpre,
+            m1_out,
+            bdb.as_ref(),
+            n,
+            d,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M38 Single-Pass Fused `SwiGLU` Forward: `out = silu(gate) * up`.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_vit_swiglu_fwd(
+    gate: u64,
+    up: u64,
+    out: u64,
+    total: u32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bg = unsafe { s.borrow_device_ptr(gate, 1) };
+        let bu = unsafe { s.borrow_device_ptr(up, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .vit_swiglu_fwd_async(&bg, &bu, &bo, total, is_half != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M38 Single-Pass Fused `SwiGLU` Backward + Optional `h = silu(gate) * up` Recompute.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_vit_swiglu_bwd(
+    dh: u64,
+    gate: u64,
+    up: u64,
+    dgate: u64,
+    dup: u64,
+    h_out: u64,
+    total: u32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdh = unsafe { s.borrow_device_ptr(dh, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gate, 1) };
+        let bu = unsafe { s.borrow_device_ptr(up, 1) };
+        let bdg = unsafe { s.borrow_device_ptr(dgate, 1) };
+        let bdu = unsafe { s.borrow_device_ptr(dup, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res =
+            st.kernels
+                .vit_swiglu_bwd_async(&bdh, &bg, &bu, &bdg, &bdu, h_out, total, is_half != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

@@ -98,10 +98,15 @@ if TORCH_OPS_REGISTERED:
         gram_anchoring_loss,
         koleo_loss,
         varlen_vit_attention_rope,
+        varlen_vit_qkv_attention_rope,
         vision_multicrop_patchify,
+        vit_fused_mlp,
         vit_gelu_bias,
         vit_layerscale_droppath_res,
         vit_layernorm,
+        vit_ls_dp_res_ln,
+        vit_swiglu,
+        vit_swiglu_ffn,
     )
     from .optim import StrataFusedAdamW, StrataMuon
     from .vision import (
@@ -167,9 +172,14 @@ if TORCH_OPS_REGISTERED:
         "t158_linear",
         "t158_linear_cached",
         "varlen_vit_attention_rope",
+        "varlen_vit_qkv_attention_rope",
         "vision",
         "vision_multicrop_patchify",
+        "vit_fused_mlp",
         "vit_gelu_bias",
         "vit_layerscale_droppath_res",
         "vit_layernorm",
+        "vit_ls_dp_res_ln",
+        "vit_swiglu",
+        "vit_swiglu_ffn",
     ]

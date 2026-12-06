@@ -25,13 +25,15 @@ use crate::target::PtxTarget;
 /// loss for `dQ` & GQA `dK`/`dV`, direct non-atomic stores for MHA `dK`/`dV`).
 pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &mut String) {
     let is_d64 = hdim == 64;
+    let is_partial_d = hdim == 80 || hdim == 96;
+    let d_pad: u32 = if is_d64 { 64 } else { 128 };
     let bc: u32 = if is_d64 { 64 } else { 32 };
     let bc_shift: u32 = if is_d64 { 6 } else { 5 };
-    let d_tiles = hdim / 16; // 4 for D=64, 8 for D=128
+    let d_tiles = hdim / 16; // 4, 5, 6, 8
     let row_shift: u32 = if is_d64 { 7 } else { 8 };
-    let half16_bytes: u32 = 16 * hdim * 2; // 2048 for D=64, 4096 for D=128
-    let smem_kv_bytes: u32 = bc * hdim * 2; // 8192 for both D=64(64x64) and D=128(32x128)!
-    let smem_q_bytes: u32 = 32 * hdim * 2; // 4096 (D=64) or 8192 (D=128)
+    let half16_bytes: u32 = 16 * d_pad * 2; // 2048 for D=64, 4096 for D=80/96/128
+    let smem_kv_bytes: u32 = bc * d_pad * 2; // 8192 for ALL 4 head dims!
+    let smem_q_bytes: u32 = 32 * d_pad * 2; // 4096 (D=64) or 8192 (D=80/96/128)
     // Stride 80 B (40 halfs, 16B-aligned) avoids shared bank conflicts on ldmatrix.x4.trans!
     // For D=64, total SRAM with separate smem_ds[5120] is 29,696 B (< 32 KiB = 2 CTAs/SM, 0 extra barrier).
     // For D=128, smem_ds[2560] aliases smem_do[8192] (dead after step 4) to fit exact 32,768 B (2 CTAs/SM!).
@@ -568,6 +570,11 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
 
     let chunks_per_wdq: u32 = if is_d64 { 4 } else { 8 }; // 32 cols (4x8) or 64 cols (8x8)
     for dq_pass in 0..dq_passes {
+        if is_partial_d && dq_pass == 1 {
+            // For D=80/96, w_dq==1 pass 1 covers cols 96..127 (all >= hdim) -> warp-uniform skip!
+            let _ = writeln!(out, "    setp.ne.u32 %p11, %r44, 0;");
+            let _ = writeln!(out, "    @%p11 bra L_DQ_PASS_SKIP_{dq_pass};");
+        }
         for i in 0..16 {
             let _ = writeln!(out, "    mov.f32 %fs{i}, {zero_hex};");
         }
@@ -629,7 +636,7 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
             }
         }
 
-        // Atomic-add this 16x32 FP32 dQ block into `dQ_f32`! (dQ_row_stride_B = 2 * q_row_stride_half_B!)
+        // Fire-and-forget `red.global.add.f32` into `dQ_f32`! (dQ_row_stride_B = 2 * q_row_stride_half_B!)
         let _ = writeln!(out, "    shl.b64 %rd25, %rd9, 1;"); // dq_row_stride_f32_B
         let _ = writeln!(out, "    shl.b32 %r28, %r30, 3;"); // base_d_col = chunk * 8
         let _ = writeln!(out, "    add.u32 %r28, %r28, %r40;"); // + t*2
@@ -647,16 +654,21 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
                 let s1 = s0 + 1;
                 let off0 = n_col * 32; // 8 floats = 32 B
                 let off1 = off0 + 4;
-                let _ = writeln!(
-                    out,
-                    "    atom.global.add.f32 %ft6, [%rd27+{off0}], %fs{s0};"
-                );
-                let _ = writeln!(
-                    out,
-                    "    atom.global.add.f32 %ft6, [%rd27+{off1}], %fs{s1};"
-                );
+                if is_partial_d {
+                    let _ = writeln!(out, "    add.u32 %r31, %r28, {};", n_col * 8);
+                    let _ = writeln!(out, "    setp.lt.u32 %p11, %r31, {hdim};");
+                    let _ = writeln!(out, "    @!%p11 bra L_DQ_COL_{dq_pass}_{qr_idx}_{n_col};");
+                }
+                let _ = writeln!(out, "    red.global.add.f32 [%rd27+{off0}], %fs{s0};");
+                let _ = writeln!(out, "    red.global.add.f32 [%rd27+{off1}], %fs{s1};");
+                if is_partial_d {
+                    let _ = writeln!(out, "L_DQ_COL_{dq_pass}_{qr_idx}_{n_col}:");
+                }
             }
             let _ = writeln!(out, "L_DQ_SKIP_{dq_pass}_{qr_idx}:");
+        }
+        if is_partial_d && dq_pass == 1 {
+            let _ = writeln!(out, "L_DQ_PASS_SKIP_{dq_pass}:");
         }
     }
 
@@ -665,7 +677,7 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
     let _ = writeln!(out, "    bra L_BQ_LOOP;");
     let _ = writeln!(out);
 
-    // ==================== EPILOGUE: Write dK_f32 & dV_f32 (direct if MHA, atomic if GQA!) ====================
+    // ==================== EPILOGUE: Write dK_f32 & dV_f32 (direct if MHA, fire-and-forget red if GQA!) ====================
     let _ = writeln!(out, "L_BQ_DONE:");
     let _ = writeln!(out, "    setp.gt.u32 %p9, %r2, %r10;"); // is_gqa = heads_q > heads_kv
     let _ = writeln!(out, "    shl.b64 %rd25, %rd10, 1;"); // kv_row_stride_f32_B
@@ -690,10 +702,18 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
             let i1 = i0 + 1;
             let off0 = n_col * 32;
             let off1 = off0 + 4;
+            if is_partial_d {
+                let _ = writeln!(out, "    add.u32 %r31, %r28, {};", n_col * 8);
+                let _ = writeln!(out, "    setp.lt.u32 %p11, %r31, {hdim};");
+                let _ = writeln!(out, "    @!%p11 bra L_DKV_MHA_{r}_{n_col};");
+            }
             let _ = writeln!(out, "    st.global.f32 [%rd28+{off0}], %fdk{i0};");
             let _ = writeln!(out, "    st.global.f32 [%rd28+{off1}], %fdk{i1};");
             let _ = writeln!(out, "    st.global.f32 [%rd29+{off0}], %fdv{i0};");
             let _ = writeln!(out, "    st.global.f32 [%rd29+{off1}], %fdv{i1};");
+            if is_partial_d {
+                let _ = writeln!(out, "L_DKV_MHA_{r}_{n_col}:");
+            }
         }
         let _ = writeln!(out, "    bra L_DKV_SKIP_{r};");
         let _ = writeln!(out, "L_DKV_GQA_{r}:");
@@ -702,22 +722,18 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
             let i1 = i0 + 1;
             let off0 = n_col * 32;
             let off1 = off0 + 4;
-            let _ = writeln!(
-                out,
-                "    atom.global.add.f32 %ft6, [%rd28+{off0}], %fdk{i0};"
-            );
-            let _ = writeln!(
-                out,
-                "    atom.global.add.f32 %ft6, [%rd28+{off1}], %fdk{i1};"
-            );
-            let _ = writeln!(
-                out,
-                "    atom.global.add.f32 %ft6, [%rd29+{off0}], %fdv{i0};"
-            );
-            let _ = writeln!(
-                out,
-                "    atom.global.add.f32 %ft6, [%rd29+{off1}], %fdv{i1};"
-            );
+            if is_partial_d {
+                let _ = writeln!(out, "    add.u32 %r31, %r28, {};", n_col * 8);
+                let _ = writeln!(out, "    setp.lt.u32 %p11, %r31, {hdim};");
+                let _ = writeln!(out, "    @!%p11 bra L_DKV_GQAC_{r}_{n_col};");
+            }
+            let _ = writeln!(out, "    red.global.add.f32 [%rd28+{off0}], %fdk{i0};");
+            let _ = writeln!(out, "    red.global.add.f32 [%rd28+{off1}], %fdk{i1};");
+            let _ = writeln!(out, "    red.global.add.f32 [%rd29+{off0}], %fdv{i0};");
+            let _ = writeln!(out, "    red.global.add.f32 [%rd29+{off1}], %fdv{i1};");
+            if is_partial_d {
+                let _ = writeln!(out, "L_DKV_GQAC_{r}_{n_col}:");
+            }
         }
         let _ = writeln!(out, "L_DKV_SKIP_{r}:");
     }

@@ -25,11 +25,20 @@ def _tc_half_dtype(device: torch.device) -> torch.dtype:
     return torch.bfloat16 if major >= 8 else torch.float16
 
 
-def build_varlen_tile_map(cu_seqlens: torch.Tensor, tile_size: int = 64) -> torch.Tensor:
-    """Build zero-waste `[N_tiles, 2]` `(crop_idx, tile_in_crop)` map on `cu_seqlens.device`."""
+def build_varlen_tile_map(
+    cu_seqlens: torch.Tensor, tile_size: int = 64, lpt_sort: bool = True
+) -> torch.Tensor:
+    """Build zero-waste `[N_tiles, 2]` `(crop_idx, tile_in_crop)` map on `cu_seqlens.device`.
+
+    When `lpt_sort=True` (FA4 default), orders crops by descending sequence length (Longest
+    Processing Time First) so long global crops dispatch first and short local crops fill SM tails!
+    """
     lens = (cu_seqlens[1:] - cu_seqlens[:-1]).cpu().tolist()
+    order = list(enumerate(lens))
+    if lpt_sort:
+        order.sort(key=lambda pair: (-int(pair[1]), pair[0]))
     pairs: list[tuple[int, int]] = []
-    for c_idx, slen in enumerate(lens):
+    for c_idx, slen in order:
         nt = (int(slen) + tile_size - 1) // tile_size
         for t in range(nt):
             pairs.append((c_idx, t))
@@ -48,9 +57,14 @@ def build_patch_tile_map(crop_meta: torch.Tensor, tile_patches: int = 16) -> tor
     return torch.tensor(pairs, dtype=torch.int32, device=crop_meta.device)
 
 
-def build_2d_rope_inv_freq(head_dim: int = 64, base: float = 100.0, device: torch.device | None = None) -> torch.Tensor:
-    """Build `[head_dim // 4]` inverse angular frequencies for 2D Axial RoPE (DINOv3 default base=100)."""
-    assert head_dim == 64, f"2D Axial RoPE requires head_dim=64, got {head_dim}"
+def build_2d_rope_inv_freq(
+    head_dim: int = 64, base: float = 100.0, device: torch.device | None = None
+) -> torch.Tensor:
+    """Build `[head_dim // 4]` inverse angular frequencies for 2D Axial RoPE (`D in {64,80,96,128}`)."""
+    if head_dim not in (64, 80, 96, 128):
+        raise StrataRuntimeError(
+            f"2D Axial RoPE requires head_dim in {{64, 80, 96, 128}}, got {head_dim}"
+        )
     idx = torch.arange(0, head_dim // 4, dtype=torch.float32, device=device)
     return 1.0 / (base ** (idx / (head_dim // 4)))
 
@@ -217,7 +231,8 @@ def vision_multicrop_patchify(
 
 
 # ---------------------------------------------------------------------------
-# 2. Varlen Block-Diagonal Bidirectional TC FlashAttn-2 + Fused 2D Axial RoPE
+# 2. M33/M38 FA4 Varlen Block-Diagonal Bidirectional TC Attn + 2D Axial RoPE
+#    Universal D in {64, 80, 96, 128} + Zero-Copy Packed-QKV Stride!
 # ---------------------------------------------------------------------------
 class _VarlenVitAttnRopeFn(torch.autograd.Function):
     @staticmethod
@@ -231,28 +246,31 @@ class _VarlenVitAttnRopeFn(torch.autograd.Function):
         coords: torch.Tensor,
         inv_freq: torch.Tensor,
         scale: float | None,
+        bwd_tile_map: torch.Tensor | None,
     ) -> torch.Tensor:
         if not q.is_cuda:
             raise StrataRuntimeError("varlen_vit_attention_rope requires CUDA tensors")
         dev = q.device
         hdtype = _tc_half_dtype(dev)
-        qh = q.contiguous().to(hdtype)
-        kh = k.contiguous().to(hdtype)
-        vh = v.contiguous().to(hdtype)
-        cu = cu_seqlens.contiguous().to(torch.int32)
-        tm = tile_map.contiguous().to(torch.int32)
-        co = coords.contiguous().float()
-        invf = inv_freq.contiguous().float()
+        qh = q if (q.dtype == hdtype and q.is_contiguous()) else q.contiguous().to(hdtype)
+        kh = k if (k.dtype == hdtype and k.is_contiguous()) else k.contiguous().to(hdtype)
+        vh = v if (v.dtype == hdtype and v.is_contiguous()) else v.contiguous().to(hdtype)
+        cu = cu_seqlens if (cu_seqlens.dtype == torch.int32 and cu_seqlens.is_contiguous()) else cu_seqlens.contiguous().to(torch.int32)
+        tm = tile_map if (tile_map.dtype == torch.int32 and tile_map.is_contiguous()) else tile_map.contiguous().to(torch.int32)
+        co = coords if (coords.dtype == torch.float32 and coords.is_contiguous()) else coords.contiguous().float()
+        invf = inv_freq if (inv_freq.dtype == torch.float32 and inv_freq.is_contiguous()) else inv_freq.contiguous().float()
         tot, heads, d_head = int(qh.shape[0]), int(qh.shape[1]), int(qh.shape[2])
-        if d_head != 64:
-            raise StrataRuntimeError(f"varlen_vit_attention_rope requires head_dim=64, got {d_head}")
+        if d_head not in (64, 80, 96, 128):
+            raise StrataRuntimeError(
+                f"varlen_vit_attention_rope requires head_dim in {{64, 80, 96, 128}}, got {d_head}"
+            )
         sc = float(scale) if scale is not None else (1.0 / math.sqrt(d_head))
         out = torch.empty_like(qh)
         lse = torch.empty((tot, heads), dtype=torch.float32, device=dev)
 
         lib = get_lib()
         lib.check(
-            lib.cdll.strata_py_varlen_vit_attn_fwd(
+            lib.cdll.strata_py_varlen_vit_attn_v2_fwd(
                 qh.data_ptr(),
                 kh.data_ptr(),
                 vh.data_ptr(),
@@ -264,30 +282,41 @@ class _VarlenVitAttnRopeFn(torch.autograd.Function):
                 invf.data_ptr(),
                 int(tm.shape[0]),
                 heads,
+                d_head,
+                heads * d_head,
                 sc,
                 _cur_stream(qh),
             ),
-            "strata_py_varlen_vit_attn_fwd",
+            "strata_py_varlen_vit_attn_v2_fwd",
         )
-        ctx.save_for_backward(qh, kh, vh, out, lse, cu, tm, co, invf)
+        if d_head == 64:
+            btm = tm
+        elif bwd_tile_map is not None:
+            btm = bwd_tile_map.contiguous().to(torch.int32)
+        else:
+            btm = build_varlen_tile_map(cu, tile_size=32, lpt_sort=True)
+        ctx.save_for_backward(qh, kh, vh, out, lse, cu, btm, co, invf)
         ctx.scale = sc
+        ctx.d_head = d_head
         ctx.in_dtype = q.dtype
-        return out.to(q.dtype)
+        return out if out.dtype == q.dtype else out.to(q.dtype)
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
-        qh, kh, vh, out, lse, cu, tm, co, invf = ctx.saved_tensors
+        qh, kh, vh, out, lse, cu, btm, co, invf = ctx.saved_tensors
         dev = qh.device
-        doh = grad_out.contiguous().to(qh.dtype)
-        tot, heads, _d = int(qh.shape[0]), int(qh.shape[1]), int(qh.shape[2])
+        doh = grad_out if (grad_out.dtype == qh.dtype and grad_out.is_contiguous()) else grad_out.contiguous().to(qh.dtype)
+        tot, heads, d_head = int(qh.shape[0]), int(qh.shape[1]), int(ctx.d_head)
         drow = torch.empty((tot, heads), dtype=torch.float32, device=dev)
-        dq = torch.empty((tot, heads, 64), dtype=torch.float32, device=dev)
+        dq_f32 = torch.empty((tot, heads, d_head), dtype=torch.float32, device=dev)
+        dq_is_half = 1 if ctx.in_dtype == qh.dtype else 0
+        dq_out = torch.empty_like(qh) if dq_is_half else dq_f32
         dk = torch.empty_like(kh)
         dv = torch.empty_like(vh)
 
         lib = get_lib()
         lib.check(
-            lib.cdll.strata_py_varlen_vit_attn_bwd(
+            lib.cdll.strata_py_varlen_vit_attn_v2_bwd(
                 qh.data_ptr(),
                 kh.data_ptr(),
                 vh.data_ptr(),
@@ -295,22 +324,36 @@ class _VarlenVitAttnRopeFn(torch.autograd.Function):
                 doh.data_ptr(),
                 lse.data_ptr(),
                 drow.data_ptr(),
-                dq.data_ptr(),
+                dq_f32.data_ptr(),
+                dq_out.data_ptr(),
                 dk.data_ptr(),
                 dv.data_ptr(),
                 cu.data_ptr(),
-                tm.data_ptr(),
+                btm.data_ptr(),
                 co.data_ptr(),
                 invf.data_ptr(),
                 tot,
-                int(tm.shape[0]),
+                int(btm.shape[0]),
                 heads,
+                d_head,
+                heads * d_head,
+                dq_is_half,
                 ctx.scale,
                 _cur_stream(qh),
             ),
-            "strata_py_varlen_vit_attn_bwd",
+            "strata_py_varlen_vit_attn_v2_bwd",
         )
-        return dq.to(ctx.in_dtype), dk.to(ctx.in_dtype), dv.to(ctx.in_dtype), None, None, None, None, None
+        return (
+            dq_out if dq_out.dtype == ctx.in_dtype else dq_out.to(ctx.in_dtype),
+            dk if dk.dtype == ctx.in_dtype else dk.to(ctx.in_dtype),
+            dv if dv.dtype == ctx.in_dtype else dv.to(ctx.in_dtype),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
 
 
 def varlen_vit_attention_rope(
@@ -322,9 +365,162 @@ def varlen_vit_attention_rope(
     coords: torch.Tensor,
     inv_freq: torch.Tensor,
     scale: float | None = None,
+    bwd_tile_map: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Packed Varlen Bidirectional TC FlashAttn-2 + Fused 2D Axial RoPE (`[TotalTokens, H, 64]`)."""
-    return _VarlenVitAttnRopeFn.apply(q, k, v, cu_seqlens, tile_map, coords, inv_freq, scale)
+    """FA4 Packed Varlen Bidirectional TC Attn + 2D Axial RoPE (`[Tot, H, D]`, `D in {64,80,96,128}`)."""
+    return _VarlenVitAttnRopeFn.apply(
+        q, k, v, cu_seqlens, tile_map, coords, inv_freq, scale, bwd_tile_map
+    )
+
+
+class _VarlenVitQkvAttnRopeFn(torch.autograd.Function):
+    """M38 Zero-Copy Packed-QKV FA4 Varlen Attention (`[Tot, 3, H, D]` -> `[Tot, H, D]`, 0 copies!)."""
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        qkv: torch.Tensor,
+        cu_seqlens: torch.Tensor,
+        tile_map: torch.Tensor,
+        coords: torch.Tensor,
+        inv_freq: torch.Tensor,
+        scale: float | None,
+        bwd_tile_map: torch.Tensor | None,
+    ) -> torch.Tensor:
+        if not qkv.is_cuda:
+            raise StrataRuntimeError("varlen_vit_qkv_attention_rope requires CUDA tensors")
+        dev = qkv.device
+        hdtype = _tc_half_dtype(dev)
+        qkv_h = qkv if (qkv.dtype == hdtype and qkv.is_contiguous()) else qkv.contiguous().to(hdtype)
+        tot, three, heads, d_head = (
+            int(qkv_h.shape[0]),
+            int(qkv_h.shape[1]),
+            int(qkv_h.shape[2]),
+            int(qkv_h.shape[3]),
+        )
+        if three != 3:
+            raise StrataRuntimeError(f"expected packed QKV shape [Tot, 3, H, D], got {tuple(qkv_h.shape)}")
+        if d_head not in (64, 80, 96, 128):
+            raise StrataRuntimeError(
+                f"varlen_vit_qkv_attention_rope requires head_dim in {{64, 80, 96, 128}}, got {d_head}"
+            )
+        cu = cu_seqlens if (cu_seqlens.dtype == torch.int32 and cu_seqlens.is_contiguous()) else cu_seqlens.contiguous().to(torch.int32)
+        tm = tile_map if (tile_map.dtype == torch.int32 and tile_map.is_contiguous()) else tile_map.contiguous().to(torch.int32)
+        co = coords if (coords.dtype == torch.float32 and coords.is_contiguous()) else coords.contiguous().float()
+        invf = inv_freq if (inv_freq.dtype == torch.float32 and inv_freq.is_contiguous()) else inv_freq.contiguous().float()
+        sc = float(scale) if scale is not None else (1.0 / math.sqrt(d_head))
+        out = torch.empty((tot, heads, d_head), dtype=hdtype, device=dev)
+        lse = torch.empty((tot, heads), dtype=torch.float32, device=dev)
+
+        base_ptr = qkv_h.data_ptr()
+        hd_bytes = heads * d_head * 2
+        row_stride_elems = 3 * heads * d_head
+
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_varlen_vit_attn_v2_fwd(
+                base_ptr,
+                base_ptr + hd_bytes,
+                base_ptr + 2 * hd_bytes,
+                out.data_ptr(),
+                lse.data_ptr(),
+                cu.data_ptr(),
+                tm.data_ptr(),
+                co.data_ptr(),
+                invf.data_ptr(),
+                int(tm.shape[0]),
+                heads,
+                d_head,
+                row_stride_elems,
+                sc,
+                _cur_stream(qkv_h),
+            ),
+            "strata_py_varlen_vit_attn_v2_fwd",
+        )
+        if d_head == 64:
+            btm = tm
+        elif bwd_tile_map is not None:
+            btm = bwd_tile_map.contiguous().to(torch.int32)
+        else:
+            btm = build_varlen_tile_map(cu, tile_size=32, lpt_sort=True)
+        ctx.save_for_backward(qkv_h, out, lse, cu, btm, co, invf)
+        ctx.scale = sc
+        ctx.in_dtype = qkv.dtype
+        return out if out.dtype == qkv.dtype else out.to(qkv.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        qkv_h, out, lse, cu, btm, co, invf = ctx.saved_tensors
+        dev = qkv_h.device
+        tot, _three, heads, d_head = (
+            int(qkv_h.shape[0]),
+            int(qkv_h.shape[1]),
+            int(qkv_h.shape[2]),
+            int(qkv_h.shape[3]),
+        )
+        doh = grad_out if (grad_out.dtype == qkv_h.dtype and grad_out.is_contiguous()) else grad_out.contiguous().to(qkv_h.dtype)
+        drow = torch.empty((tot, heads), dtype=torch.float32, device=dev)
+        dq_f32 = torch.empty((tot, heads, d_head), dtype=torch.float32, device=dev)
+        dqkv = torch.empty_like(qkv_h)
+
+        base_ptr = qkv_h.data_ptr()
+        dbase_ptr = dqkv.data_ptr()
+        hd_bytes = heads * d_head * 2
+        row_stride_elems = 3 * heads * d_head
+
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_varlen_vit_attn_v2_bwd(
+                base_ptr,
+                base_ptr + hd_bytes,
+                base_ptr + 2 * hd_bytes,
+                out.data_ptr(),
+                doh.data_ptr(),
+                lse.data_ptr(),
+                drow.data_ptr(),
+                dq_f32.data_ptr(),
+                dbase_ptr,
+                dbase_ptr + hd_bytes,
+                dbase_ptr + 2 * hd_bytes,
+                cu.data_ptr(),
+                btm.data_ptr(),
+                co.data_ptr(),
+                invf.data_ptr(),
+                tot,
+                int(btm.shape[0]),
+                heads,
+                d_head,
+                row_stride_elems,
+                1,
+                ctx.scale,
+                _cur_stream(qkv_h),
+            ),
+            "strata_py_varlen_vit_attn_v2_bwd",
+        )
+        return (
+            dqkv if dqkv.dtype == ctx.in_dtype else dqkv.to(ctx.in_dtype),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+
+
+def varlen_vit_qkv_attention_rope(
+    qkv: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    tile_map: torch.Tensor,
+    coords: torch.Tensor,
+    inv_freq: torch.Tensor,
+    scale: float | None = None,
+    bwd_tile_map: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Zero-copy packed `[Tot, 3, H, D]` FA4 Varlen TC Attn + 2D Axial RoPE (`D in {64,80,96,128}`)."""
+    return _VarlenVitQkvAttnRopeFn.apply(
+        qkv, cu_seqlens, tile_map, coords, inv_freq, scale, bwd_tile_map
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -542,6 +738,414 @@ class _VitGeluBiasFn(torch.autograd.Function):
 
 def vit_gelu_bias(x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
     return _VitGeluBiasFn.apply(x, bias)
+
+
+# ---------------------------------------------------------------------------
+# 3b. Milestone 38 — Cross-Op Super-Fused ViT & Transformer Block Ops
+# ---------------------------------------------------------------------------
+class _VitLsDpResLnFn(torch.autograd.Function):
+    """Single-pass fused `Bias + LayerScale + Philox DropPath + Residual + LayerNorm`."""
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        a: torch.Tensor,
+        x: torch.Tensor,
+        bias: torch.Tensor | None,
+        ls: torch.Tensor,
+        ln_w: torch.Tensor,
+        ln_b: torch.Tensor,
+        tok_to_sample: torch.Tensor | None,
+        drop_prob: float,
+        seed_lo: int,
+        seed_hi: int,
+        eps: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        ac, is_half = _prepare_epilogue_tensor(a)
+        xc = x if (x.dtype == ac.dtype and x.is_contiguous()) else x.contiguous().to(ac.dtype)
+        bc = bias.contiguous().float() if bias is not None else None
+        lsc = ls.contiguous().float()
+        lnwc = ln_w.contiguous().float()
+        lnbc = ln_b.contiguous().float()
+        t2s = tok_to_sample.contiguous().to(torch.int32) if tok_to_sample is not None else None
+        n, d = int(ac.shape[0]), int(ac.shape[1])
+        res_out = torch.empty_like(ac)
+        ln_out = torch.empty_like(ac)
+        mean = torch.empty((n,), dtype=torch.float32, device=ac.device)
+        rstd = torch.empty((n,), dtype=torch.float32, device=ac.device)
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_vit_ls_dp_res_ln_fwd(
+                ac.data_ptr(),
+                xc.data_ptr(),
+                bc.data_ptr() if bc is not None else 0,
+                lsc.data_ptr(),
+                lnwc.data_ptr(),
+                lnbc.data_ptr(),
+                t2s.data_ptr() if t2s is not None else 0,
+                res_out.data_ptr(),
+                ln_out.data_ptr(),
+                mean.data_ptr(),
+                rstd.data_ptr(),
+                n,
+                d,
+                float(drop_prob),
+                int(seed_lo) & 0xFFFFFFFF,
+                int(seed_hi) & 0xFFFFFFFF,
+                float(eps),
+                is_half,
+                _cur_stream(ac),
+            ),
+            "strata_py_vit_ls_dp_res_ln_fwd",
+        )
+        saved = [ac, res_out, lsc, lnwc, mean, rstd]
+        if bc is not None:
+            saved.append(bc)
+        if t2s is not None:
+            saved.append(t2s)
+        ctx.save_for_backward(*saved)
+        ctx.has_bias = bc is not None
+        ctx.has_t2s = t2s is not None
+        ctx.drop_prob = float(drop_prob)
+        ctx.seed_lo = int(seed_lo) & 0xFFFFFFFF
+        ctx.seed_hi = int(seed_hi) & 0xFFFFFFFF
+        ctx.is_half = is_half
+        ctx.in_dtype = a.dtype
+        return (
+            res_out if res_out.dtype == a.dtype else res_out.to(a.dtype),
+            ln_out if ln_out.dtype == a.dtype else ln_out.to(a.dtype),
+        )
+
+    @staticmethod
+    def backward(ctx, grad_res: torch.Tensor | None, grad_ln: torch.Tensor | None):  # type: ignore[override]
+        saved = ctx.saved_tensors
+        ac, res_out, lsc, lnwc, mean, rstd = saved[:6]
+        idx = 6
+        bc = saved[idx] if ctx.has_bias else None
+        if ctx.has_bias:
+            idx += 1
+        t2s = saved[idx] if ctx.has_t2s else None
+        n, d = int(ac.shape[0]), int(ac.shape[1])
+
+        if grad_ln is None:
+            dln = torch.zeros_like(ac)
+        else:
+            dln = grad_ln if (grad_ln.dtype == ac.dtype and grad_ln.is_contiguous()) else grad_ln.contiguous().to(ac.dtype)
+        dres = None
+        if grad_res is not None:
+            dres = grad_res if (grad_res.dtype == ac.dtype and grad_res.is_contiguous()) else grad_res.contiguous().to(ac.dtype)
+
+        da = torch.empty_like(ac)
+        dx = torch.empty_like(ac)
+        dls = torch.empty_like(lsc)
+        db = torch.empty_like(bc) if bc is not None else None
+        dlnw = torch.empty_like(lnwc)
+        dlnb = torch.empty_like(lnwc)
+
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_vit_ls_dp_res_ln_bwd(
+                dln.data_ptr(),
+                dres.data_ptr() if dres is not None else 0,
+                ac.data_ptr(),
+                res_out.data_ptr(),
+                bc.data_ptr() if bc is not None else 0,
+                lsc.data_ptr(),
+                lnwc.data_ptr(),
+                mean.data_ptr(),
+                rstd.data_ptr(),
+                t2s.data_ptr() if t2s is not None else 0,
+                da.data_ptr(),
+                dx.data_ptr(),
+                dls.data_ptr(),
+                db.data_ptr() if db is not None else 0,
+                dlnw.data_ptr(),
+                dlnb.data_ptr(),
+                n,
+                d,
+                ctx.drop_prob,
+                ctx.seed_lo,
+                ctx.seed_hi,
+                ctx.is_half,
+                _cur_stream(ac),
+            ),
+            "strata_py_vit_ls_dp_res_ln_bwd",
+        )
+        return (
+            da if da.dtype == ctx.in_dtype else da.to(ctx.in_dtype),
+            dx if dx.dtype == ctx.in_dtype else dx.to(ctx.in_dtype),
+            db,
+            dls,
+            dlnw,
+            dlnb,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+
+
+def vit_ls_dp_res_ln(
+    a: torch.Tensor,
+    x: torch.Tensor,
+    ls: torch.Tensor,
+    ln_w: torch.Tensor,
+    ln_b: torch.Tensor,
+    bias: torch.Tensor | None = None,
+    tok_to_sample: torch.Tensor | None = None,
+    drop_prob: float = 0.0,
+    seed_lo: int = 12345,
+    seed_hi: int = 67890,
+    eps: float = 1e-6,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Single-pass fused `Bias + LayerScale + DropPath + Residual + LayerNorm` -> `(res_out, ln_out)`."""
+    return _VitLsDpResLnFn.apply(
+        a, x, bias, ls, ln_w, ln_b, tok_to_sample, drop_prob, seed_lo, seed_hi, eps
+    )
+
+
+class _VitFusedMlpFn(torch.autograd.Function):
+    """M38 Super-Fused ViT MLP (`128x128` TC `FC1+Bias+GELU` + `FC2` + zero stored `m1`!)."""
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        x: torch.Tensor,
+        w1: torch.Tensor,
+        b1: torch.Tensor | None,
+        w2: torch.Tensor,
+    ) -> torch.Tensor:
+        if not x.is_cuda:
+            raise StrataRuntimeError("vit_fused_mlp requires CUDA tensors")
+        dev = x.device
+        hdtype = _tc_half_dtype(dev)
+        xh = x if (x.dtype == hdtype and x.is_contiguous()) else x.contiguous().to(hdtype)
+        w1h = w1 if (w1.dtype == hdtype and w1.is_contiguous()) else w1.contiguous().to(hdtype)
+        w2h = w2 if (w2.dtype == hdtype and w2.is_contiguous()) else w2.contiguous().to(hdtype)
+        b1f = b1.contiguous().float() if b1 is not None else None
+
+        m, k = int(xh.shape[0]), int(xh.shape[1])
+        n_mlp = int(w1h.shape[0])
+        need_grad = ctx.needs_input_grad[0] or ctx.needs_input_grad[1] or ctx.needs_input_grad[2] or ctx.needs_input_grad[3]
+
+        m1 = torch.empty((m, n_mlp), dtype=hdtype, device=dev)
+        m1_pre = torch.empty((m, n_mlp), dtype=hdtype, device=dev) if need_grad else None
+
+        lib = get_lib()
+        if k % 8 == 0 and n_mlp % 2 == 0:
+            lib.check(
+                lib.cdll.strata_py_vit_fc1_gelu_tc_fwd(
+                    xh.data_ptr(),
+                    w1h.data_ptr(),
+                    b1f.data_ptr() if b1f is not None else 0,
+                    m1_pre.data_ptr() if m1_pre is not None else 0,
+                    m1.data_ptr(),
+                    m,
+                    k,
+                    n_mlp,
+                    _cur_stream(xh),
+                ),
+                "strata_py_vit_fc1_gelu_tc_fwd",
+            )
+        else:
+            pre = torch.matmul(xh, w1h.t())
+            if b1f is not None:
+                pre = pre + b1f.to(hdtype)
+            if m1_pre is not None:
+                m1_pre.copy_(pre)
+            m1 = torch.nn.functional.gelu(pre, approximate="tanh")
+
+        out = torch.matmul(m1, w2h.t())
+        del m1  # NEVER saved across layers (-861 MiB on 12L ViT-B/16!)
+
+        if need_grad:
+            assert m1_pre is not None
+            ctx.save_for_backward(xh, w1, w2, m1_pre)
+        ctx.has_b1 = b1 is not None
+        ctx.b1_dtype = b1.dtype if b1 is not None else torch.float32
+        ctx.x_dtype = x.dtype
+        ctx.w1_dtype = w1.dtype
+        ctx.w2_dtype = w2.dtype
+        ctx.hdtype = hdtype
+        return out if out.dtype == x.dtype else out.to(x.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        xh, w1, w2, m1_pre = ctx.saved_tensors
+        hdtype = ctx.hdtype
+        dy = grad_out if (grad_out.dtype == hdtype and grad_out.is_contiguous()) else grad_out.contiguous().to(hdtype)
+        w1h = w1 if (w1.dtype == hdtype and w1.is_contiguous()) else w1.contiguous().to(hdtype)
+        w2h = w2 if (w2.dtype == hdtype and w2.is_contiguous()) else w2.contiguous().to(hdtype)
+
+        m, n_mlp = int(m1_pre.shape[0]), int(m1_pre.shape[1])
+        d_m1 = torch.matmul(dy, w2h)
+        d_pre = torch.empty_like(m1_pre)
+        m1_recomp = torch.empty_like(m1_pre) if ctx.needs_input_grad[3] else None
+        db1 = torch.empty((n_mlp,), dtype=torch.float32, device=xh.device) if (ctx.has_b1 and ctx.needs_input_grad[2]) else None
+
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_vit_gelu_bwd_recompute(
+                d_m1.data_ptr(),
+                m1_pre.data_ptr(),
+                d_pre.data_ptr(),
+                m1_recomp.data_ptr() if m1_recomp is not None else 0,
+                db1.data_ptr() if db1 is not None else 0,
+                m,
+                n_mlp,
+                1,
+                _cur_stream(xh),
+            ),
+            "strata_py_vit_gelu_bwd_recompute",
+        )
+        del d_m1
+        dw2 = torch.matmul(dy.t(), m1_recomp) if m1_recomp is not None else None
+        del m1_recomp
+        dx = torch.matmul(d_pre, w1h) if ctx.needs_input_grad[0] else None
+        dw1 = torch.matmul(d_pre.t(), xh) if ctx.needs_input_grad[1] else None
+        del d_pre
+        return (
+            (dx if dx.dtype == ctx.x_dtype else dx.to(ctx.x_dtype)) if dx is not None else None,
+            (dw1 if dw1.dtype == ctx.w1_dtype else dw1.to(ctx.w1_dtype)) if dw1 is not None else None,
+            (db1 if db1.dtype == ctx.b1_dtype else db1.to(ctx.b1_dtype)) if db1 is not None else None,
+            (dw2 if dw2.dtype == ctx.w2_dtype else dw2.to(ctx.w2_dtype)) if dw2 is not None else None,
+        )
+
+
+def vit_fused_mlp(
+    x: torch.Tensor,
+    w1: torch.Tensor,
+    b1: torch.Tensor | None,
+    w2: torch.Tensor,
+) -> torch.Tensor:
+    """Super-fused ViT MLP (`128x128` TC `FC1+Bias+GELU` + `FC2` + single-pass `GELU-Bwd` & `m1` recompute)."""
+    return _VitFusedMlpFn.apply(x, w1, b1, w2)
+
+
+class _VitSwiGluFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, gate: torch.Tensor, up: torch.Tensor):  # type: ignore[override]
+        gc, is_half = _prepare_epilogue_tensor(gate)
+        uc = up if (up.dtype == gc.dtype and up.is_contiguous()) else up.contiguous().to(gc.dtype)
+        out = torch.empty_like(gc)
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_vit_swiglu_fwd(
+                gc.data_ptr(), uc.data_ptr(), out.data_ptr(), int(gc.numel()), is_half, _cur_stream(gc)
+            ),
+            "strata_py_vit_swiglu_fwd",
+        )
+        ctx.save_for_backward(gc, uc)
+        ctx.is_half = is_half
+        ctx.in_dtype = gate.dtype
+        return out if out.dtype == gate.dtype else out.to(gate.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        gc, uc = ctx.saved_tensors
+        dh = grad_out if (grad_out.dtype == gc.dtype and grad_out.is_contiguous()) else grad_out.contiguous().to(gc.dtype)
+        dg = torch.empty_like(gc)
+        du = torch.empty_like(uc)
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_vit_swiglu_bwd(
+                dh.data_ptr(), gc.data_ptr(), uc.data_ptr(), dg.data_ptr(), du.data_ptr(),
+                0, int(gc.numel()), ctx.is_half, _cur_stream(gc),
+            ),
+            "strata_py_vit_swiglu_bwd",
+        )
+        return (
+            dg if dg.dtype == ctx.in_dtype else dg.to(ctx.in_dtype),
+            du if du.dtype == ctx.in_dtype else du.to(ctx.in_dtype),
+        )
+
+
+def vit_swiglu(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+    """Single-pass fused `SwiGLU`: `silu(gate) * up`."""
+    return _VitSwiGluFn.apply(gate, up)
+
+
+class _VitSwiGluFfnFn(torch.autograd.Function):
+    """M38 Zero-`h`-Storage Fused SwiGLU FFN (`down(silu(gate(x)) * up(x))` with single-pass recompute!)."""
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        x: torch.Tensor,
+        w_gate: torch.Tensor,
+        w_up: torch.Tensor,
+        w_down: torch.Tensor,
+    ) -> torch.Tensor:
+        dev = x.device
+        hdtype = _tc_half_dtype(dev)
+        xh = x if (x.dtype == hdtype and x.is_contiguous()) else x.contiguous().to(hdtype)
+        wgh = w_gate if (w_gate.dtype == hdtype and w_gate.is_contiguous()) else w_gate.contiguous().to(hdtype)
+        wuh = w_up if (w_up.dtype == hdtype and w_up.is_contiguous()) else w_up.contiguous().to(hdtype)
+        wdh = w_down if (w_down.dtype == hdtype and w_down.is_contiguous()) else w_down.contiguous().to(hdtype)
+        gate = torch.matmul(xh, wgh.t())
+        up = torch.matmul(xh, wuh.t())
+        h = torch.empty_like(gate)
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_vit_swiglu_fwd(
+                gate.data_ptr(), up.data_ptr(), h.data_ptr(), int(gate.numel()), 1, _cur_stream(xh)
+            ),
+            "strata_py_vit_swiglu_fwd",
+        )
+        out = torch.matmul(h, wdh.t())
+        del h
+        ctx.save_for_backward(xh, w_gate, w_up, w_down, gate, up)
+        ctx.x_dtype = x.dtype
+        ctx.w_dtypes = (w_gate.dtype, w_up.dtype, w_down.dtype)
+        ctx.hdtype = hdtype
+        return out if out.dtype == x.dtype else out.to(x.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        xh, w_gate, w_up, w_down, gate, up = ctx.saved_tensors
+        hdtype = ctx.hdtype
+        dy = grad_out if (grad_out.dtype == hdtype and grad_out.is_contiguous()) else grad_out.contiguous().to(hdtype)
+        wgh = w_gate if (w_gate.dtype == hdtype and w_gate.is_contiguous()) else w_gate.contiguous().to(hdtype)
+        wuh = w_up if (w_up.dtype == hdtype and w_up.is_contiguous()) else w_up.contiguous().to(hdtype)
+        wdh = w_down if (w_down.dtype == hdtype and w_down.is_contiguous()) else w_down.contiguous().to(hdtype)
+        dh = torch.matmul(dy, wdh)
+        dgate = torch.empty_like(gate)
+        dup = torch.empty_like(up)
+        h_recomp = torch.empty_like(gate) if ctx.needs_input_grad[3] else None
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_vit_swiglu_bwd(
+                dh.data_ptr(), gate.data_ptr(), up.data_ptr(),
+                dgate.data_ptr(), dup.data_ptr(),
+                h_recomp.data_ptr() if h_recomp is not None else 0,
+                int(gate.numel()), 1, _cur_stream(xh),
+            ),
+            "strata_py_vit_swiglu_bwd",
+        )
+        del dh
+        dw_down = torch.matmul(dy.t(), h_recomp) if h_recomp is not None else None
+        del h_recomp
+        dx = (torch.matmul(dgate, wgh) + torch.matmul(dup, wuh)) if ctx.needs_input_grad[0] else None
+        dw_gate = torch.matmul(dgate.t(), xh) if ctx.needs_input_grad[1] else None
+        dw_up = torch.matmul(dup.t(), xh) if ctx.needs_input_grad[2] else None
+        wg_dt, wu_dt, wd_dt = ctx.w_dtypes
+        return (
+            (dx if dx.dtype == ctx.x_dtype else dx.to(ctx.x_dtype)) if dx is not None else None,
+            (dw_gate if dw_gate.dtype == wg_dt else dw_gate.to(wg_dt)) if dw_gate is not None else None,
+            (dw_up if dw_up.dtype == wu_dt else dw_up.to(wu_dt)) if dw_up is not None else None,
+            (dw_down if dw_down.dtype == wd_dt else dw_down.to(wd_dt)) if dw_down is not None else None,
+        )
+
+
+def vit_swiglu_ffn(
+    x: torch.Tensor,
+    w_gate: torch.Tensor,
+    w_up: torch.Tensor,
+    w_down: torch.Tensor,
+) -> torch.Tensor:
+    """Zero-`h`-storage fused SwiGLU FFN with single-pass `dgate + dup + h` recomputation."""
+    return _VitSwiGluFfnFn.apply(x, w_gate, w_up, w_down)
 
 
 # ---------------------------------------------------------------------------

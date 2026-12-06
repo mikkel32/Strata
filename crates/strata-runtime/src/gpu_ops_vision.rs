@@ -164,7 +164,67 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
-    /// M33 Packed Varlen Block-Diagonal Bidirectional TC FlashAttention-2 + Fused 2D Axial RoPE Fwd (`D=64`).
+    /// M33/M38 FA4 Packed Varlen Block-Diagonal Bidirectional TC Attention + Fused 2D Axial RoPE Fwd
+    /// supporting universal `head_dim in {64, 80, 96, 128}` and zero-copy packed-QKV `qkv_row_stride_elems`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn varlen_vit_attn_tc_fwd_async(
+        &self,
+        q_half: &DeviceBuffer,
+        k_half: &DeviceBuffer,
+        v_half: &DeviceBuffer,
+        o_half: &DeviceBuffer,
+        lse_f32: &DeviceBuffer,
+        cu_seqlens_u32: &DeviceBuffer,
+        tile_map_u32: &DeviceBuffer,
+        coords_f32: &DeviceBuffer,
+        inv_freq_f32: &DeviceBuffer,
+        n_tiles: u32,
+        heads: u32,
+        head_dim: u32,
+        qkv_row_stride_elems: u32,
+        scale: f32,
+    ) -> Result<(), RuntimeError> {
+        let sym = match head_dim {
+            64 => "strata_rt_varlen_vit_attn_tc_fwd_d64",
+            80 => "strata_rt_varlen_vit_attn_tc_fwd_d80",
+            96 => "strata_rt_varlen_vit_attn_tc_fwd_d96",
+            128 => "strata_rt_varlen_vit_attn_tc_fwd_d128",
+            other => {
+                return Err(RuntimeError::InvalidArgument(format!(
+                    "varlen_vit_attn_tc_fwd requires head_dim in {{64, 80, 96, 128}}, got {other}"
+                )));
+            }
+        };
+        let mut p0 = q_half.as_device_ptr();
+        let mut p1 = k_half.as_device_ptr();
+        let mut p2 = v_half.as_device_ptr();
+        let mut p3 = o_half.as_device_ptr();
+        let mut p4 = lse_f32.as_device_ptr();
+        let mut p5 = cu_seqlens_u32.as_device_ptr();
+        let mut p6 = tile_map_u32.as_device_ptr();
+        let mut p7 = coords_f32.as_device_ptr();
+        let mut p8 = inv_freq_f32.as_device_ptr();
+        let mut ph = heads;
+        let mut pstride = qkv_row_stride_elems;
+        let mut ps = scale;
+        let mut params: [*mut c_void; 12] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut ph as *mut u32).cast(),
+            (&mut pstride as *mut u32).cast(),
+            (&mut ps as *mut f32).cast(),
+        ];
+        self.launch_vision(sym, (n_tiles, heads, 1), (128, 1, 1), &mut params)
+    }
+
+    /// Compatibility helper for `D=64` contiguous `[Tot, H, 64]` Varlen ViT Attention Fwd.
     #[allow(clippy::too_many_arguments)]
     pub fn varlen_vit_attn_tc_fwd_d64_async(
         &self,
@@ -181,40 +241,157 @@ impl<'a> GpuKernelLib<'a> {
         heads: u32,
         scale: f32,
     ) -> Result<(), RuntimeError> {
-        let mut p0 = q_half.as_device_ptr();
-        let mut p1 = k_half.as_device_ptr();
-        let mut p2 = v_half.as_device_ptr();
-        let mut p3 = o_half.as_device_ptr();
-        let mut p4 = lse_f32.as_device_ptr();
-        let mut p5 = cu_seqlens_u32.as_device_ptr();
-        let mut p6 = tile_map_u32.as_device_ptr();
-        let mut p7 = coords_f32.as_device_ptr();
-        let mut p8 = inv_freq_f32.as_device_ptr();
-        let mut ph = heads;
-        let mut ps = scale;
-        let mut params: [*mut c_void; 11] = [
+        self.varlen_vit_attn_tc_fwd_async(
+            q_half,
+            k_half,
+            v_half,
+            o_half,
+            lse_f32,
+            cu_seqlens_u32,
+            tile_map_u32,
+            coords_f32,
+            inv_freq_f32,
+            n_tiles,
+            heads,
+            64,
+            heads * 64,
+            scale,
+        )
+    }
+
+    /// M33/M38 FA4 Packed Varlen Bidirectional 5-MMA TC Backward + Deferred Single-Pass `dQ` Inverse
+    /// 2D Axial RoPE + Native Half/FP32 Cast supporting universal `head_dim in {64, 80, 96, 128}` and
+    /// zero-copy packed-QKV `qkv_row_stride_elems` (`H*D` or `3*H*D`)!
+    #[allow(clippy::too_many_arguments)]
+    pub fn varlen_vit_attn_tc_bwd_async(
+        &self,
+        q_half: &DeviceBuffer,
+        k_half: &DeviceBuffer,
+        v_half: &DeviceBuffer,
+        o_half: &DeviceBuffer,
+        do_half: &DeviceBuffer,
+        lse_f32: &DeviceBuffer,
+        drow_f32: &DeviceBuffer,
+        dq_f32: &DeviceBuffer,
+        dq_out: &DeviceBuffer,
+        dk_half: &DeviceBuffer,
+        dv_half: &DeviceBuffer,
+        cu_seqlens_u32: &DeviceBuffer,
+        tile_map_u32: &DeviceBuffer,
+        coords_f32: &DeviceBuffer,
+        inv_freq_f32: &DeviceBuffer,
+        total_tokens: u32,
+        n_tiles: u32,
+        heads: u32,
+        head_dim: u32,
+        qkv_row_stride_elems: u32,
+        dq_out_is_half: bool,
+        scale: f32,
+    ) -> Result<(), RuntimeError> {
+        let sym = match head_dim {
+            64 => "strata_rt_varlen_vit_attn_tc_bwd_d64",
+            80 => "strata_rt_varlen_vit_attn_tc_bwd_d80",
+            96 => "strata_rt_varlen_vit_attn_tc_bwd_d96",
+            128 => "strata_rt_varlen_vit_attn_tc_bwd_d128",
+            other => {
+                return Err(RuntimeError::InvalidArgument(format!(
+                    "varlen_vit_attn_tc_bwd requires head_dim in {{64, 80, 96, 128}}, got {other}"
+                )));
+            }
+        };
+        // 1. Zero dQ_f32 asynchronously on active stream
+        self.fill_f32(dq_f32, 0.0, total_tokens * heads * head_dim)?;
+        // 2. Compute D_row[tok, h] = dot(O, dO)
+        {
+            let mut p0 = o_half.as_device_ptr();
+            let mut p1 = do_half.as_device_ptr();
+            let mut p2 = drow_f32.as_device_ptr();
+            let (mut pt, mut ph, mut pd) = (total_tokens, heads, head_dim);
+            let mut params: [*mut c_void; 6] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut pt as *mut u32).cast(),
+                (&mut ph as *mut u32).cast(),
+                (&mut pd as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_varlen_vit_attn_bwd_prep",
+                (total_tokens, heads, 1),
+                (32, 1, 1),
+                &mut params,
+            )?;
+        }
+        // 3. FA4 5-MMA bidirectional backward (accumulates dQ_rot via red.global.add.f32, writes dK/dV!)
+        {
+            let mut p0 = q_half.as_device_ptr();
+            let mut p1 = k_half.as_device_ptr();
+            let mut p2 = v_half.as_device_ptr();
+            let mut p3 = do_half.as_device_ptr();
+            let mut p4 = lse_f32.as_device_ptr();
+            let mut p5 = drow_f32.as_device_ptr();
+            let mut p6 = dq_f32.as_device_ptr();
+            let mut p7 = dk_half.as_device_ptr();
+            let mut p8 = dv_half.as_device_ptr();
+            let mut p9 = cu_seqlens_u32.as_device_ptr();
+            let mut p10 = tile_map_u32.as_device_ptr();
+            let mut p11 = coords_f32.as_device_ptr();
+            let mut p12 = inv_freq_f32.as_device_ptr();
+            let mut ph = heads;
+            let mut pstride = qkv_row_stride_elems;
+            let mut ps = scale;
+            let mut params: [*mut c_void; 16] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut p6 as *mut u64).cast(),
+                (&mut p7 as *mut u64).cast(),
+                (&mut p8 as *mut u64).cast(),
+                (&mut p9 as *mut u64).cast(),
+                (&mut p10 as *mut u64).cast(),
+                (&mut p11 as *mut u64).cast(),
+                (&mut p12 as *mut u64).cast(),
+                (&mut ph as *mut u32).cast(),
+                (&mut pstride as *mut u32).cast(),
+                (&mut ps as *mut f32).cast(),
+            ];
+            self.launch_vision(sym, (n_tiles, heads, 1), (128, 1, 1), &mut params)?;
+        }
+        // 4. Single-pass exact linear inverse 2D RoPE R(-theta) + cast directly into dq_out!
+        let mut p0 = dq_f32.as_device_ptr();
+        let mut p1 = dq_out.as_device_ptr();
+        let mut p2 = coords_f32.as_device_ptr();
+        let mut p3 = inv_freq_f32.as_device_ptr();
+        let (mut pt, mut ph, mut pd, mut pstride, mut pih) = (
+            total_tokens,
+            heads,
+            head_dim,
+            qkv_row_stride_elems,
+            u32::from(dq_out_is_half),
+        );
+        let mut params: [*mut c_void; 9] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
             (&mut p3 as *mut u64).cast(),
-            (&mut p4 as *mut u64).cast(),
-            (&mut p5 as *mut u64).cast(),
-            (&mut p6 as *mut u64).cast(),
-            (&mut p7 as *mut u64).cast(),
-            (&mut p8 as *mut u64).cast(),
+            (&mut pt as *mut u32).cast(),
             (&mut ph as *mut u32).cast(),
-            (&mut ps as *mut f32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pstride as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
         ];
         self.launch_vision(
-            "strata_rt_varlen_vit_attn_tc_fwd_d64",
-            (n_tiles, heads, 1),
-            (128, 1, 1),
+            "strata_rt_varlen_dq_inv_rope_cast",
+            (total_tokens, heads, 1),
+            (64, 1, 1),
             &mut params,
         )
     }
 
-    /// M33 Packed Varlen Bidirectional 5-MMA TC FlashAttn-2 Backward + Fused Inverse 2D Axial RoPE (`D=64`).
-    /// `dk_half` & `dv_half` are stored directly in half (`f16` on `sm_75`, `bf16` on `sm_80+`) for 2x lower VRAM.
+    /// Compatibility helper for `D=64` contiguous `[Tot, H, 64]` Varlen ViT Attention Bwd (in-place `dq_f32`).
     #[allow(clippy::too_many_arguments)]
     pub fn varlen_vit_attn_tc_bwd_d64_async(
         &self,
@@ -237,66 +414,29 @@ impl<'a> GpuKernelLib<'a> {
         heads: u32,
         scale: f32,
     ) -> Result<(), RuntimeError> {
-        // 1. Zero dQ_f32 asynchronously on active stream
-        self.fill_f32(dq_f32, 0.0, total_tokens * heads * 64)?;
-        // 2. Compute D_row[tok, h] = dot(O, dO)
-        {
-            let mut p0 = o_half.as_device_ptr();
-            let mut p1 = do_half.as_device_ptr();
-            let mut p2 = drow_f32.as_device_ptr();
-            let (mut pt, mut ph) = (total_tokens, heads);
-            let mut params: [*mut c_void; 5] = [
-                (&mut p0 as *mut u64).cast(),
-                (&mut p1 as *mut u64).cast(),
-                (&mut p2 as *mut u64).cast(),
-                (&mut pt as *mut u32).cast(),
-                (&mut ph as *mut u32).cast(),
-            ];
-            self.launch_vision(
-                "strata_rt_varlen_vit_attn_bwd_prep",
-                (total_tokens, heads, 1),
-                (32, 1, 1),
-                &mut params,
-            )?;
-        }
-        // 3. 5-MMA bidirectional backward + fused inverse 2D Axial RoPE on dQ & dK!
-        let mut p0 = q_half.as_device_ptr();
-        let mut p1 = k_half.as_device_ptr();
-        let mut p2 = v_half.as_device_ptr();
-        let mut p3 = do_half.as_device_ptr();
-        let mut p4 = lse_f32.as_device_ptr();
-        let mut p5 = drow_f32.as_device_ptr();
-        let mut p6 = dq_f32.as_device_ptr();
-        let mut p7 = dk_half.as_device_ptr();
-        let mut p8 = dv_half.as_device_ptr();
-        let mut p9 = cu_seqlens_u32.as_device_ptr();
-        let mut p10 = tile_map_u32.as_device_ptr();
-        let mut p11 = coords_f32.as_device_ptr();
-        let mut p12 = inv_freq_f32.as_device_ptr();
-        let mut ph = heads;
-        let mut ps = scale;
-        let mut params: [*mut c_void; 15] = [
-            (&mut p0 as *mut u64).cast(),
-            (&mut p1 as *mut u64).cast(),
-            (&mut p2 as *mut u64).cast(),
-            (&mut p3 as *mut u64).cast(),
-            (&mut p4 as *mut u64).cast(),
-            (&mut p5 as *mut u64).cast(),
-            (&mut p6 as *mut u64).cast(),
-            (&mut p7 as *mut u64).cast(),
-            (&mut p8 as *mut u64).cast(),
-            (&mut p9 as *mut u64).cast(),
-            (&mut p10 as *mut u64).cast(),
-            (&mut p11 as *mut u64).cast(),
-            (&mut p12 as *mut u64).cast(),
-            (&mut ph as *mut u32).cast(),
-            (&mut ps as *mut f32).cast(),
-        ];
-        self.launch_vision(
-            "strata_rt_varlen_vit_attn_tc_bwd_d64",
-            (n_tiles, heads, 1),
-            (128, 1, 1),
-            &mut params,
+        self.varlen_vit_attn_tc_bwd_async(
+            q_half,
+            k_half,
+            v_half,
+            o_half,
+            do_half,
+            lse_f32,
+            drow_f32,
+            dq_f32,
+            dq_f32,
+            dk_half,
+            dv_half,
+            cu_seqlens_u32,
+            tile_map_u32,
+            coords_f32,
+            inv_freq_f32,
+            total_tokens,
+            n_tiles,
+            heads,
+            64,
+            heads * 64,
+            false,
+            scale,
         )
     }
 
@@ -1622,6 +1762,321 @@ impl<'a> GpuKernelLib<'a> {
         self.launch_vision(
             "strata_rt_multi_adamw_ema_step",
             (n_chunks.max(1), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Milestone 38 — Cross-Op Super-Fused ViT & Transformer Block Kernels
+    // -------------------------------------------------------------------------
+
+    /// M38 Single-Pass Fused `Bias + LayerScale + Philox DropPath + Residual + LayerNorm` Forward.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vit_ls_dp_res_ln_fwd_async(
+        &self,
+        a: &DeviceBuffer,
+        x: &DeviceBuffer,
+        bias_ptr: u64,
+        ls: &DeviceBuffer,
+        ln_w: &DeviceBuffer,
+        ln_b: &DeviceBuffer,
+        tok_to_sample_ptr: u64,
+        res_out: &DeviceBuffer,
+        ln_out: &DeviceBuffer,
+        mean: &DeviceBuffer,
+        rstd: &DeviceBuffer,
+        n: u32,
+        d: u32,
+        drop_prob: f32,
+        seed_lo: u32,
+        seed_hi: u32,
+        eps: f32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 || d == 0 {
+            return Ok(());
+        }
+        let mut p0 = a.as_device_ptr();
+        let mut p1 = x.as_device_ptr();
+        let mut p2 = bias_ptr;
+        let mut p3 = ls.as_device_ptr();
+        let mut p4 = ln_w.as_device_ptr();
+        let mut p5 = ln_b.as_device_ptr();
+        let mut p6 = tok_to_sample_ptr;
+        let mut p7 = res_out.as_device_ptr();
+        let mut p8 = ln_out.as_device_ptr();
+        let mut p9 = mean.as_device_ptr();
+        let mut p10 = rstd.as_device_ptr();
+        let (mut pn, mut pd, mut pdp, mut psl, mut psh, mut peps, mut pih) =
+            (n, d, drop_prob, seed_lo, seed_hi, eps, u32::from(is_half));
+        let mut params: [*mut c_void; 18] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut p9 as *mut u64).cast(),
+            (&mut p10 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pdp as *mut f32).cast(),
+            (&mut psl as *mut u32).cast(),
+            (&mut psh as *mut u32).cast(),
+            (&mut peps as *mut f32).cast(),
+            (&mut pih as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_vit_ls_dp_res_ln_fwd",
+            (n, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M38 Single-Pass Fused `Bias + LayerScale + Philox DropPath + Residual + LayerNorm` Backward.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vit_ls_dp_res_ln_bwd_async(
+        &self,
+        dln_out: &DeviceBuffer,
+        dres_in_ptr: u64,
+        a: &DeviceBuffer,
+        res_out: &DeviceBuffer,
+        bias_ptr: u64,
+        ls: &DeviceBuffer,
+        ln_w: &DeviceBuffer,
+        mean: &DeviceBuffer,
+        rstd: &DeviceBuffer,
+        tok_to_sample_ptr: u64,
+        da: &DeviceBuffer,
+        dx: &DeviceBuffer,
+        dls: &DeviceBuffer,
+        dbias: Option<&DeviceBuffer>,
+        dln_w: &DeviceBuffer,
+        dln_b: &DeviceBuffer,
+        n: u32,
+        d: u32,
+        drop_prob: f32,
+        seed_lo: u32,
+        seed_hi: u32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        self.fill_f32(dls, 0.0, d)?;
+        self.fill_f32(dln_w, 0.0, d)?;
+        self.fill_f32(dln_b, 0.0, d)?;
+        if let Some(db) = dbias {
+            self.fill_f32(db, 0.0, d)?;
+        }
+        if n == 0 || d == 0 {
+            return Ok(());
+        }
+        let mut p0 = dln_out.as_device_ptr();
+        let mut p1 = dres_in_ptr;
+        let mut p2 = a.as_device_ptr();
+        let mut p3 = res_out.as_device_ptr();
+        let mut p4 = bias_ptr;
+        let mut p5 = ls.as_device_ptr();
+        let mut p6 = ln_w.as_device_ptr();
+        let mut p7 = mean.as_device_ptr();
+        let mut p8 = rstd.as_device_ptr();
+        let mut p9 = tok_to_sample_ptr;
+        let mut p10 = da.as_device_ptr();
+        let mut p11 = dx.as_device_ptr();
+        let mut p12 = dls.as_device_ptr();
+        let mut p13 = dbias.map_or(0, DeviceBuffer::as_device_ptr);
+        let mut p14 = dln_w.as_device_ptr();
+        let mut p15 = dln_b.as_device_ptr();
+        let (mut pn, mut pd, mut pdp, mut psl, mut psh, mut pih) =
+            (n, d, drop_prob, seed_lo, seed_hi, u32::from(is_half));
+        let mut params: [*mut c_void; 22] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut p9 as *mut u64).cast(),
+            (&mut p10 as *mut u64).cast(),
+            (&mut p11 as *mut u64).cast(),
+            (&mut p12 as *mut u64).cast(),
+            (&mut p13 as *mut u64).cast(),
+            (&mut p14 as *mut u64).cast(),
+            (&mut p15 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pdp as *mut f32).cast(),
+            (&mut psl as *mut u32).cast(),
+            (&mut psh as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_vit_ls_dp_res_ln_bwd",
+            (n.min(80), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M38 `128x128` 2-CTA/SM Tensor Core `FC1 + Bias + GELU` Fused Forward (`pre_out_ptr == 0` skips pre!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn vit_fc1_gelu_tc_fwd_async(
+        &self,
+        x_half: &DeviceBuffer,
+        w_half: &DeviceBuffer,
+        bias_ptr: u64,
+        pre_out_ptr: u64,
+        out_half: &DeviceBuffer,
+        m: u32,
+        k: u32,
+        n: u32,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || k == 0 || n == 0 {
+            return Ok(());
+        }
+        let mut p0 = x_half.as_device_ptr();
+        let mut p1 = w_half.as_device_ptr();
+        let mut p2 = bias_ptr;
+        let mut p3 = pre_out_ptr;
+        let mut p4 = out_half.as_device_ptr();
+        let (mut pm, mut pk, mut pn) = (m, k, n);
+        let mut params: [*mut c_void; 8] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut pm as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+        let grid_x = m.div_ceil(128) * 8;
+        let grid_y = n.div_ceil(128).div_ceil(8);
+        self.launch_vision(
+            "strata_rt_vit_fc1_gelu_tc_fwd",
+            (grid_x, grid_y, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M38 Single-Pass `GELU-Bwd + dbias + m1_recompute` (`m1_out_ptr == 0` skips recompute).
+    #[allow(clippy::too_many_arguments)]
+    pub fn vit_gelu_bwd_recompute_async(
+        &self,
+        dy: &DeviceBuffer,
+        pre: &DeviceBuffer,
+        dpre: &DeviceBuffer,
+        m1_out_ptr: u64,
+        dbias: Option<&DeviceBuffer>,
+        n: u32,
+        d: u32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if let Some(db) = dbias {
+            self.fill_f32(db, 0.0, d)?;
+        }
+        if n == 0 || d == 0 {
+            return Ok(());
+        }
+        let mut p0 = dy.as_device_ptr();
+        let mut p1 = pre.as_device_ptr();
+        let mut p2 = dpre.as_device_ptr();
+        let mut p3 = m1_out_ptr;
+        let mut p4 = dbias.map_or(0, DeviceBuffer::as_device_ptr);
+        let (mut pn, mut pd, mut pih) = (n, d, u32::from(is_half));
+        let mut params: [*mut c_void; 8] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
+        ];
+        let grid_y = n.div_ceil(16).clamp(1, 128);
+        self.launch_vision(
+            "strata_rt_vit_gelu_bwd_recompute",
+            (d.div_ceil(128), grid_y, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M38 Single-Pass Fused `SwiGLU` Forward: `out = silu(gate) * up`.
+    pub fn vit_swiglu_fwd_async(
+        &self,
+        gate: &DeviceBuffer,
+        up: &DeviceBuffer,
+        out: &DeviceBuffer,
+        total: u32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if total == 0 {
+            return Ok(());
+        }
+        let mut p0 = gate.as_device_ptr();
+        let mut p1 = up.as_device_ptr();
+        let mut p2 = out.as_device_ptr();
+        let (mut pt, mut pih) = (total, u32::from(is_half));
+        let mut params: [*mut c_void; 5] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut pt as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_vit_swiglu_fwd",
+            (total.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M38 Single-Pass Fused `SwiGLU` Backward + Optional `h_out = silu(gate) * up` Recompute.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vit_swiglu_bwd_async(
+        &self,
+        dh: &DeviceBuffer,
+        gate: &DeviceBuffer,
+        up: &DeviceBuffer,
+        dgate: &DeviceBuffer,
+        dup: &DeviceBuffer,
+        h_out_ptr: u64,
+        total: u32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if total == 0 {
+            return Ok(());
+        }
+        let mut p0 = dh.as_device_ptr();
+        let mut p1 = gate.as_device_ptr();
+        let mut p2 = up.as_device_ptr();
+        let mut p3 = dgate.as_device_ptr();
+        let mut p4 = dup.as_device_ptr();
+        let mut p5 = h_out_ptr;
+        let (mut pt, mut pih) = (total, u32::from(is_half));
+        let mut params: [*mut c_void; 8] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut pt as *mut u32).cast(),
+            (&mut pih as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_vit_swiglu_bwd",
+            (total.div_ceil(256), 1, 1),
             (256, 1, 1),
             &mut params,
         )

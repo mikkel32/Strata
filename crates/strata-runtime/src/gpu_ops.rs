@@ -75,6 +75,20 @@ impl<'a> GpuKernelLib<'a> {
             Some(f) => f,
             None => {
                 let f = self.session.get_function(&self.module, name)?;
+                if matches!(
+                    name,
+                    "strata_rt_flash_attn_tc_fwd_d80"
+                        | "strata_rt_flash_attn_tc_fwd_d96"
+                        | "strata_rt_flash_attn_tc_fwd_d128"
+                        | "strata_rt_flash_attn_tc_bwd_d64"
+                        | "strata_rt_flash_attn_tc_bwd_d80"
+                        | "strata_rt_flash_attn_tc_bwd_d96"
+                        | "strata_rt_flash_attn_tc_bwd_d128"
+                        | "strata_rt_gemm_tc_128x128"
+                ) {
+                    // SAFETY: `f` was just resolved from `self.module` which outlives `self`.
+                    let _ = unsafe { self.session.set_func_shared_carveout_max(f) };
+                }
                 self.func_cache.borrow_mut().insert(name.to_owned(), f);
                 f
             }
@@ -132,8 +146,14 @@ impl<'a> GpuKernelLib<'a> {
                         | "strata_rt_dinov3_proto_fwd_tc"
                         | "strata_rt_dinov3_proto_bwd_dz_dot_tc_1to1"
                         | "strata_rt_dinov3_proto_bwd_dz_tc"
-                        | "strata_rt_varlen_vit_attn_fwd"
-                        | "strata_rt_varlen_vit_attn_bwd"
+                        | "strata_rt_varlen_vit_attn_tc_fwd_d80"
+                        | "strata_rt_varlen_vit_attn_tc_fwd_d96"
+                        | "strata_rt_varlen_vit_attn_tc_fwd_d128"
+                        | "strata_rt_varlen_vit_attn_tc_bwd_d64"
+                        | "strata_rt_varlen_vit_attn_tc_bwd_d80"
+                        | "strata_rt_varlen_vit_attn_tc_bwd_d96"
+                        | "strata_rt_varlen_vit_attn_tc_bwd_d128"
+                        | "strata_rt_vit_fc1_gelu_tc_fwd"
                 ) {
                     // SAFETY: `f` was just resolved from `self.vision_module` which outlives `self`.
                     let _ = unsafe { self.session.set_func_shared_carveout_max(f) };
@@ -1444,10 +1464,12 @@ impl<'a> GpuKernelLib<'a> {
         }
         let kernel_name = match hdim {
             64 => "strata_rt_flash_attn_tc_fwd_d64",
+            80 => "strata_rt_flash_attn_tc_fwd_d80",
+            96 => "strata_rt_flash_attn_tc_fwd_d96",
             128 => "strata_rt_flash_attn_tc_fwd_d128",
             other => {
                 return Err(RuntimeError::InvalidArgument(format!(
-                    "flash_attn_tc_fwd requires hdim 64 or 128, got {other}"
+                    "flash_attn_tc_fwd requires hdim in {{64, 80, 96, 128}}, got {other}"
                 )));
             }
         };
@@ -1521,10 +1543,12 @@ impl<'a> GpuKernelLib<'a> {
         }
         let (kernel_name, bc) = match hdim {
             64 => ("strata_rt_flash_attn_tc_bwd_d64", 64_u32),
+            80 => ("strata_rt_flash_attn_tc_bwd_d80", 32_u32),
+            96 => ("strata_rt_flash_attn_tc_bwd_d96", 32_u32),
             128 => ("strata_rt_flash_attn_tc_bwd_d128", 32_u32),
             other => {
                 return Err(RuntimeError::InvalidArgument(format!(
-                    "flash_attn_tc_bwd requires hdim 64 or 128, got {other}"
+                    "flash_attn_tc_bwd requires hdim in {{64, 80, 96, 128}}, got {other}"
                 )));
             }
         };

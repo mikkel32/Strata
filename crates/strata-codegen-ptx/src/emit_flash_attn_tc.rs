@@ -16,8 +16,11 @@ use crate::emit_gemm::ptx_f32_hex;
 use crate::target::{PtxError, PtxTarget};
 use crate::verify::verify_ptx;
 
-/// Emit a standalone verified PTX module containing ONLY the M27 Tensor Core FlashAttention-2
-/// kernels (`fwd_d64`, `fwd_d128`, `bwd_prep`, `bwd_d64`, `bwd_d128`).
+/// Supported universal head dimensions for FA4 Tensor Core FlashAttention.
+pub const FLASH_ATTN_HEAD_DIMS: [u32; 4] = [64, 80, 96, 128];
+
+/// Emit a standalone verified PTX module containing ONLY the M27/M38 FA4 Tensor Core FlashAttention
+/// kernels (`fwd_d{64,80,96,128}`, `bwd_prep`, `bwd_d{64,80,96,128}`).
 pub fn emit_flash_attn_tc_only_ptx(target: PtxTarget) -> Result<String, PtxError> {
     let mut out = crate::emit_header(target);
     emit_flash_attn_tc_kernels(target, &mut out);
@@ -25,18 +28,19 @@ pub fn emit_flash_attn_tc_only_ptx(target: PtxTarget) -> Result<String, PtxError
     Ok(out)
 }
 
-/// Emit all Milestone 27 Tensor Core FlashAttention-2 kernels (`fwd_d64`, `fwd_d128`, `bwd_prep`,
-/// `bwd_d64`, `bwd_d128`).
+/// Emit all Milestone 27/38 FA4 Tensor Core FlashAttention kernels (`fwd_d{64,80,96,128}`,
+/// `bwd_prep`, `bwd_d{64,80,96,128}`).
 pub(crate) fn emit_flash_attn_tc_kernels(target: PtxTarget, out: &mut String) {
-    emit_flash_attn_tc_fwd_sized(target, 64, out);
-    out.push('\n');
-    emit_flash_attn_tc_fwd_sized(target, 128, out);
-    out.push('\n');
+    for hdim in FLASH_ATTN_HEAD_DIMS {
+        emit_flash_attn_tc_fwd_sized(target, hdim, out);
+        out.push('\n');
+    }
     emit_flash_attn_tc_bwd_prep(target, out);
     out.push('\n');
-    crate::emit_flash_attn_tc_bwd::emit_flash_attn_tc_bwd_sized(target, 64, out);
-    out.push('\n');
-    crate::emit_flash_attn_tc_bwd::emit_flash_attn_tc_bwd_sized(target, 128, out);
+    for hdim in FLASH_ATTN_HEAD_DIMS {
+        crate::emit_flash_attn_tc_bwd::emit_flash_attn_tc_bwd_sized(target, hdim, out);
+        out.push('\n');
+    }
 }
 
 /// Emit `cvt` + pack of two FP32 scalars `(f_lo, f_hi)` into one packed `.b32` half-pair `dst_b32`
@@ -91,10 +95,11 @@ pub(crate) fn emit_mma_k16(
     }
 }
 
-/// Emit cooperative 128-bit load of `rows x hdim` half matrix from global memory into XOR-swizzled
-/// shared memory (`smem_base_rd`), handling `row < seq_len` predication cleanly (zero-filling OOB).
-/// Uses `tid` (`%r_tid`, 0..127), `base_row_r`, `seq_r`, `g_base_rd`, `row_stride_bytes_rd`, and
-/// scratch regs `%r28..%r33`, `%rd20..%rd23`, `%p10`, `%rb20..%rb23`.
+/// Emit cooperative 128-bit load of `rows x hdim` half matrix (zero-padded to `d_pad = 64|128`)
+/// from global memory into XOR-swizzled shared memory (`smem_base_rd`), handling both `row < seq_len`
+/// and `chunk < hdim/8` predication cleanly (zero-filling OOB).
+/// Uses `tid` (`%r3`, 0..127), `base_row_r`, `seq_r`, `g_base_rd`, `row_stride_bytes_rd`, and
+/// scratch regs `%r28..%r33`, `%rd20..%rd23`, `%p10..%p11`, `%rb20..%rb23`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_coop_load_half_tile(
     target: PtxTarget,
@@ -108,17 +113,23 @@ pub(crate) fn emit_coop_load_half_tile(
     smem_base_rd: &str,
     out: &mut String,
 ) {
-    let d_chunks = hdim / 8; // 8 for D=64, 16 for D=128
-    let total_chunks = rows * d_chunks;
+    let is_d64 = hdim == 64;
+    let d_chunks = hdim / 8; // 8, 10, 12, 16
+    let d_pad_chunks: u32 = if is_d64 { 8 } else { 16 };
+    let total_chunks = rows * d_pad_chunks;
     let passes = total_chunks / 128; // 2 passes for 32x64, 4 passes for 64x64 or 32x128, 8 passes for 64x128
-    let rows_per_pass = 128 / d_chunks; // 16 for D=64, 8 for D=128
-    let chunk_shift = if hdim == 64 { 3_u32 } else { 4_u32 };
-    let chunk_mask = d_chunks - 1;
-    let row_shift = if hdim == 64 { 7_u32 } else { 8_u32 };
+    let rows_per_pass = 128 / d_pad_chunks; // 16 for D=64, 8 for D=80/96/128
+    let chunk_shift = if is_d64 { 3_u32 } else { 4_u32 };
+    let chunk_mask = d_pad_chunks - 1;
+    let row_shift = if is_d64 { 7_u32 } else { 8_u32 };
+    let need_chunk_guard = d_chunks < d_pad_chunks;
 
-    // %r28 = tid >> chunk_shift (local row in pass), %r29 = tid & chunk_mask (chunk in 0..d_chunks-1)
+    // %r28 = tid >> chunk_shift (local row in pass), %r29 = tid & chunk_mask (chunk in 0..d_pad_chunks-1)
     let _ = writeln!(out, "    shr.u32 %r28, %r3, {chunk_shift};");
     let _ = writeln!(out, "    and.b32 %r29, %r3, {chunk_mask};");
+    if need_chunk_guard {
+        let _ = writeln!(out, "    setp.lt.u32 %p11, %r29, {d_chunks};");
+    }
     for pass in 0..passes {
         let row_add = pass * rows_per_pass;
         if row_add == 0 {
@@ -138,6 +149,9 @@ pub(crate) fn emit_coop_load_half_tile(
         // global_row = base_row + local_row
         let _ = writeln!(out, "    add.u32 %r33, {base_row_r}, %r30;");
         let _ = writeln!(out, "    setp.lt.u32 %p10, %r33, {seq_r};");
+        if need_chunk_guard {
+            let _ = writeln!(out, "    and.pred %p10, %p10, %p11;");
+        }
         let _ = writeln!(out, "    cvt.u64.u32 %rd21, %r33;");
         let _ = writeln!(out, "    mul.lo.u64 %rd21, %rd21, {row_stride_bytes_rd};");
         let _ = writeln!(out, "    shl.b32 %r31, %r29, 4;"); // chunk * 16 bytes
@@ -410,7 +424,8 @@ fn emit_flash_attn_tc_fwd_sized(target: PtxTarget, hdim: u32, out: &mut String) 
 
     let smem_k_rd = if is_d64 { "%rd9" } else { "%rd10" };
     let smem_v_rd = if is_d64 { "%rd10" } else { "%rd11" };
-    let half16_bytes = 16 * hdim * 2; // 2048 for D=64, 4096 for D=128
+    let d_pad: u32 = if is_d64 { 64 } else { 128 };
+    let half16_bytes = 16 * d_pad * 2; // 2048 for D=64, 4096 for D=80/96/128
 
     // ==================== MAIN KV TILE LOOP (`kv_base += 32`) ====================
     let _ = writeln!(out, "L_KV_LOOP:");
@@ -588,8 +603,12 @@ fn emit_flash_attn_tc_fwd_sized(target: PtxTarget, hdim: u32, out: &mut String) 
         let _ = writeln!(out, "    max.f32 %ft1, %ft1, %ft2;");
 
         // m_new = max(m_old, m_tile); m_sub = max(m_new, -1e20) (zero-branch all-masked guard!)
+        // FA4 Bit-Exact Conditional Softmax Rescaling: skip O/l rescaling when m_new == m_old warp-wide!
         let _ = writeln!(out, "    max.f32 %ft3, {m_reg}, %ft1;"); // m_new
         let _ = writeln!(out, "    max.f32 %ft4, %ft3, {neg_clamp};"); // m_sub
+        let _ = writeln!(out, "    setp.gt.f32 %p12, %ft3, {m_reg};");
+        let _ = writeln!(out, "    vote.sync.any.pred %p12, %p12, 0xffffffff;");
+        let _ = writeln!(out, "    @!%p12 bra L_FA_SKIP_RESC_{r};");
         let _ = writeln!(out, "    sub.f32 %ft5, {m_reg}, %ft4;");
         let _ = writeln!(out, "    ex2.approx.f32 %ft5, %ft5;"); // alpha = exp2(m_old - m_sub)
         let _ = writeln!(out, "    mov.f32 {m_reg}, %ft3;");
@@ -602,6 +621,7 @@ fn emit_flash_attn_tc_fwd_sized(target: PtxTarget, hdim: u32, out: &mut String) 
             let _ = writeln!(out, "    mul.f32 %fo{o0}, %fo{o0}, %ft5;");
             let _ = writeln!(out, "    mul.f32 %fo{o1}, %fo{o1}, %ft5;");
         }
+        let _ = writeln!(out, "L_FA_SKIP_RESC_{r}:");
 
         // p_k = exp2(s_k - m_sub), accumulate l_tile -> %ft6
         let _ = writeln!(out, "    mov.f32 %ft6, {zero_hex};");

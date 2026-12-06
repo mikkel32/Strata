@@ -711,3 +711,23 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 
 
 
+
+---
+
+## 41. Strata 8.0 Extensions — Milestone 38 (FlashAttention-4 Universal `D=64..128` & Cross-Op Super-Fused ViT/Transformer Blocks)
+
+- **FlashAttention-4 Universal `D = 64, 80, 96, 128` + Zero-Copy Packed-QKV (`emit_varlen_vit_attn.rs`, `emit_flash_attn_tc.rs`, `emit_flash_attn_tc_bwd.rs`):**
+  - Supports universal head dimensions `D in {64, 80, 96, 128}` across BOTH `varlen_vit_attention_rope` / `varlen_vit_qkv_attention_rope` (`D/8` chunk-aligned 2D Axial RoPE `(Y, X)` split) AND `flash_attention_tc` (causal/bidirectional/sliding-window GQA).
+  - Applies FA4 bit-exact `vote.sync.any.pred` conditional softmax rescaling, register-resident `Q` (`%rq0..15`, `8.3 KiB` SRAM, `96` regs for `D=64`), LPT descending-crop-length SM tile ordering (`build_varlen_tile_map(..., lpt_sort=True)`), zero-copy packed-QKV stride (`qkv_row_stride_elems = 3 * H * D`), SRAM-cached `inv_freq`/`LSE`/`D_row`, fire-and-forget `red.global.add.f32`, and single-pass deferred `dQ` inverse 2D RoPE + cast (`strata_rt_varlen_dq_inv_rope_cast`).
+  - **Live RTX 2070 SUPER results (`0` stack, `0` spills across `sm_75`/`sm_80`/`sm_90`):**
+    - Varlen 2D-RoPE ViT Attention (`11,680` tokens, `H=12, D=64`): Fwd **`0.453 ms`** vs PyTorch 2.6 `2.030 ms` (**`4.48×` faster**, `4×` below `< 1.8 ms` gate!), Fwd+Bwd **`2.360 ms`** vs `7.439 ms` (**`3.15×` faster**).
+    - Exact parity (`<= 3.89e-4` fwd, `<= 1.19e-3` bwd) + live CUDA central finite-difference `gradcheck` PASSED on ALL 4 dims `D = 64, 80, 96, 128`.
+- **Cross-Op Super-Fused ViT & Transformer Blocks (`emit_fused_vit_block.rs`, `emit_vit_fc1_gelu_tc.rs`, `ops_vision.py`, `vision.py`):**
+  - `strata_rt_vit_ls_dp_res_ln_fwd` / `bwd` (`28` / `98` regs, `64 B` SRAM in bwd, `256`-thread register-resident for `D <= 1024`): fuses `Bias + LayerScale + Philox-4x32-10 DropPath + Residual + LayerNorm` across mid-block AND inter-block transitions (`5.31e-6` parity, `1.20e-4` DropPath FD `gradcheck`).
+  - `strata_rt_vit_fc1_gelu_tc_fwd` (`128×128×32`, exact `128` regs, `0` stack, `0` spills, `32.0 KiB` XOR SRAM, zero-div 8-wide L2 CTA swizzle, `2` CTAs/SM): **`1.165 ms` eval vs cuBLAS+GELU `1.232 ms` = `1.06×` faster than NVIDIA cuBLAS + PyTorch GELU!**
+  - `strata_rt_vit_gelu_bwd_recompute` (`32` regs) & `strata_rt_vit_swiglu_fwd` / `bwd` (`24` regs): single-pass activation gradient + on-the-fly `m1`/`h` recomputation eliminating `[N, 4D]` MLP activation storage across all layers (`-922 MiB` at `B=8`, `-1,658 MiB` at `B=16` on 12-layer ViT-B/16!).
+  - **Live 12-Layer Dense ViT-B/16 (`D=768, H=12, MLP=3072`, `drop_path=0.1`, identical-weight parity `3.23e-3`):**
+    - `B=2` (`1,460` tok): **`40.17 ms` (`1,416.4 MiB`)** vs PyTorch 2.6 `98.09 ms` (`1,731.3 MiB`) = **`2.44×` faster, `-314.9 MiB` VRAM**.
+    - `B=8` (`5,840` tok): **`134.51 ms` (`2,591.8 MiB`)** vs PyTorch 2.6 `202.52 ms` (`3,513.9 MiB`) = **`1.51×` faster, `-922.1 MiB` VRAM** (~82% of pure cuBLAS GEMM physics ceiling!).
+    - `B=16` (`11,680` tok): **`243.19 ms` (`4,227.0 MiB`)** vs PyTorch 2.6 `363.76 ms` (`5,884.6 MiB`) = **`1.50×` faster, `-1,657.6 MiB` VRAM**.
+    - Full 131.82M DINOv3 Boss Fight (`B=8`) peak VRAM dropped further to **`4,475.2 MiB`** (**`1,506.7 MiB` less than PyTorch's `5,981.9 MiB`**!).

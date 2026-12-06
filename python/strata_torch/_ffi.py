@@ -602,6 +602,56 @@ class StrataLib:
         ]
         c.strata_py_sinkhorn_slices.restype = _C_I32
 
+        # Milestone 38: FA4 Universal D=64..128 + Packed-QKV & Super-Fused ViT Blocks
+        c.strata_py_varlen_vit_attn_v2_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_varlen_vit_attn_v2_fwd.restype = _C_I32
+
+        c.strata_py_varlen_vit_attn_v2_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_varlen_vit_attn_v2_bwd.restype = _C_I32
+
+        c.strata_py_vit_ls_dp_res_ln_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_ls_dp_res_ln_fwd.restype = _C_I32
+
+        c.strata_py_vit_ls_dp_res_ln_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_ls_dp_res_ln_bwd.restype = _C_I32
+
+        c.strata_py_vit_fc1_gelu_tc_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_fc1_gelu_tc_fwd.restype = _C_I32
+
+        c.strata_py_vit_gelu_bwd_recompute.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_gelu_bwd_recompute.restype = _C_I32
+
+        c.strata_py_vit_swiglu_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_swiglu_fwd.restype = _C_I32
+
+        c.strata_py_vit_swiglu_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_vit_swiglu_bwd.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)
