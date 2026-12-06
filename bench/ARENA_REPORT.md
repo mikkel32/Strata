@@ -8,6 +8,7 @@ FP16 Tensor Core / SDPA / cuBLAS / `AdamW(fused=True)` / `torch._foreach_lerp_` 
 ## Hardware & Empirically Probed Silicon Ceilings
 
 - **GPU:** `GPU 0: NVIDIA GeForce RTX 2070 SUPER (sm_75, 40 SMs, 8.00 GiB VRAM)`
+- **Live Cloud Ada/Ampere Silicon (`NVIDIA L4 sm_89`, CUDA 13.0, PyTorch `2.14.1+cu130`, Linux Triton `3.8.0` / `torch.compile(mode="max-autotune")`, 15/15 Rust GPU tests + real-data `288.7M` MoE LM & `131.8M` CIFAR-10 DINOv3 training):** See [`bench/CLOUD_ARENA_REPORT.md`](CLOUD_ARENA_REPORT.md) and raw JSONs in [`bench/results/l4_sm89/`](results/l4_sm89/).
 - **Empirically Probed Real Silicon Ceilings (`strata_torch.hw_profile()` / `strata profile`):** Tensor Core **`32.27 TFLOP/s`** | FP32 **`7.98–9.06 TFLOP/s`** | HBM Bandwidth **`377.0 GB/s`** | L2 Bandwidth **`1,476 GB/s`**
 - **Real NVIDIA `ptxas` CUBIN Cross-Target Check:** `sm_75`, `sm_80`, `sm_89`, `sm_90`, Hopper `sm_90a`, and Blackwell `sm_100a` compiled via NVIDIA Driver `cuLink*` into genuine ELF64 CUBINs with **`0` stack & `0` local-memory spills**.
 

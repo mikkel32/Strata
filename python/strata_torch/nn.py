@@ -243,7 +243,10 @@ class StrataJaggedTernaryMoE(nn.Module):
         self.mark_dirty()
 
     def _pack_tensor_twobit(
-        self, w: torch.Tensor
+        self,
+        w: torch.Tensor,
+        dst_u8: torch.Tensor | None = None,
+        dst_gmeta: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         w_f32 = w.detach().contiguous().float()
         gamma = w_f32.abs().mean().clamp(min=1e-5)
@@ -251,7 +254,17 @@ class StrataJaggedTernaryMoE(nn.Module):
         w_norm = (w_f32 / gamma).contiguous()
         n_elems = w_norm.numel()
         dev = w_norm.device
-        w_u8 = torch.empty(((n_elems + 3) // 4,), dtype=torch.uint8, device=dev)
+        u8_len = (n_elems + 3) // 4
+        if (
+            dst_u8 is not None
+            and dst_u8.device == dev
+            and dst_u8.dtype == torch.uint8
+            and dst_u8.is_contiguous()
+            and dst_u8.numel() == u8_len
+        ):
+            w_u8 = dst_u8
+        else:
+            w_u8 = torch.empty((u8_len,), dtype=torch.uint8, device=dev)
         w_ste_tmp = torch.empty_like(w_f32)
         ops.pack_t158_ptrs(
             w_norm.data_ptr(), w_u8.data_ptr(), w_ste_tmp.data_ptr(), n_elems, _cur_stream(w_norm)
@@ -264,7 +277,17 @@ class StrataJaggedTernaryMoE(nn.Module):
             else w_ste_tmp.to(_tc_half_dtype(dev))
         )
         del w_ste_tmp
-        g_meta = torch.zeros((3,), dtype=torch.float32, device=dev)
+        if (
+            dst_gmeta is not None
+            and dst_gmeta.device == dev
+            and dst_gmeta.dtype == torch.float32
+            and dst_gmeta.is_contiguous()
+            and dst_gmeta.numel() == 3
+        ):
+            g_meta = dst_gmeta
+            g_meta.zero_()
+        else:
+            g_meta = torch.zeros((3,), dtype=torch.float32, device=dev)
         g_meta[0].copy_(gamma)
         g_meta[2] = 1.0 / float(max(n_elems, 1))
         return w_u8, w_ste_keep, g_meta
@@ -317,8 +340,18 @@ class StrataJaggedTernaryMoE(nn.Module):
                     ),
                 }
             else:
-                up_u8, up_ste, g_up_meta = self._pack_tensor_twobit(self.w_up)
-                dn_u8, dn_ste, g_dn_meta = self._pack_tensor_twobit(self.w_down)
+                # Reuse existing `up_u8`/`dn_u8`/`g_*_meta` storage in-place so raw GPU descriptor
+                # pointers cached by `StrataFusedAdamW` NEVER dangle across `eval()` / `train()`!
+                up_u8, up_ste, g_up_meta = self._pack_tensor_twobit(
+                    self.w_up,
+                    dst_u8=self._cache.get("up_u8"),
+                    dst_gmeta=self._cache.get("g_up_meta"),
+                )
+                dn_u8, dn_ste, g_dn_meta = self._pack_tensor_twobit(
+                    self.w_down,
+                    dst_u8=self._cache.get("dn_u8"),
+                    dst_gmeta=self._cache.get("g_dn_meta"),
+                )
                 self._cache = {
                     "up_u8": up_u8,
                     "up_ste": up_ste,

@@ -580,13 +580,18 @@ fn live_gpu_m28_gated_recurrence_tc_and_f32_parity_plus_stdlib_vjp() {
         eprintln!(
             "[M28 GATED-REC PARITY {label:<14}] TC(y={err_y_tc:.2e}, hf={err_hf_tc:.2e}, dQ={err_dq_tc:.2e}, dK={err_dk_tc:.2e}, dV={err_dv_tc:.2e}, dG={err_dg_tc:.2e}, dH0={err_dh0_tc:.2e}) | F32(y={err_y:.2e}, hf={err_hf:.2e}, dQ={err_dq:.2e}, dK={err_dk:.2e}, dV={err_dv:.2e}, dG={err_dg:.2e}, dH0={err_dh0:.2e})"
         );
-        assert!(err_y_tc <= 5e-3, "{label}: tc y err {err_y_tc}");
-        assert!(err_hf_tc <= 5e-3, "{label}: tc hf err {err_hf_tc}");
-        assert!(err_dq_tc <= 5e-3, "{label}: tc dq err {err_dq_tc}");
-        assert!(err_dk_tc <= 5e-3, "{label}: tc dk err {err_dk_tc}");
-        assert!(err_dv_tc <= 5e-3, "{label}: tc dv err {err_dv_tc}");
-        assert!(err_dg_tc <= 5e-3, "{label}: tc dg err {err_dg_tc}");
-        assert!(err_dh0_tc <= 5e-3, "{label}: tc dh0 err {err_dh0_tc}");
+        // sm_75 uses FP16 (10-bit mantissa -> <= 5e-3); sm_80+ uses BF16 (7-bit mantissa -> <= 1e-2;
+        // dG accumulates across all T timesteps so <= 2.0e-2 in BF16).
+        let is_bf16 = devs[0].compute_major >= 8;
+        let tc_tol = if is_bf16 { 1.0e-2 } else { 5.0e-3 };
+        let tc_dg_tol = if is_bf16 { 2.0e-2 } else { 5.0e-3 };
+        assert!(err_y_tc <= tc_tol, "{label}: tc y err {err_y_tc}");
+        assert!(err_hf_tc <= tc_tol, "{label}: tc hf err {err_hf_tc}");
+        assert!(err_dq_tc <= tc_tol, "{label}: tc dq err {err_dq_tc}");
+        assert!(err_dk_tc <= tc_tol, "{label}: tc dk err {err_dk_tc}");
+        assert!(err_dv_tc <= tc_tol, "{label}: tc dv err {err_dv_tc}");
+        assert!(err_dg_tc <= tc_dg_tol, "{label}: tc dg err {err_dg_tc}");
+        assert!(err_dh0_tc <= tc_tol, "{label}: tc dh0 err {err_dh0_tc}");
         assert!(err_y <= 1e-4, "{label}: f32 y err {err_y}");
         assert!(err_hf <= 1e-4, "{label}: f32 hf err {err_hf}");
         assert!(err_dq <= 2e-4, "{label}: dq err {err_dq}");

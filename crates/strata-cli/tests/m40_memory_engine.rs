@@ -151,8 +151,11 @@ fn live_gpu_m40_vram_arena_zero_alloc_and_sub_3pct_fragmentation() {
     );
 }
 
+static PCIE_DMA_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn live_gpu_m40_async_pcie_prefetcher_hides_over_80pct_h2d_latency() {
+    let _dma_guard = PCIE_DMA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let devs = detect_cuda_devices().expect("CUDA device");
     let session = CudaSession::new(devs[0].ordinal).expect("CUDA session");
     let kernels = GpuKernelLib::load(&session).expect("GPU kernels");
@@ -173,8 +176,10 @@ fn live_gpu_m40_async_pcie_prefetcher_hides_over_80pct_h2d_latency() {
         })
         .collect();
 
-    // Heavy TC GEMM (`2048x2048x2048`, ~0.75 ms x 4 = ~3.0 ms/step) representing real training step compute.
+    // Heavy TC GEMM (`2048x2048x2048`, ~3 ms/step: 4 reps on Turing, 10 reps on Ampere/Ada/Hopper)
+    // representing real training step compute that exceeds a single 4.8 MiB PCIe H2D batch transfer.
     let (m, k, n) = (2048_u32, 2048_u32, 2048_u32);
+    let gemm_reps: usize = if devs[0].compute_major >= 8 { 10 } else { 4 };
     let a_h = session.alloc_bytes((m * k * 2) as usize).expect("a_h");
     let b_h = session.alloc_bytes((k * n * 2) as usize).expect("b_h");
     let c_f = session.alloc_bytes((m * n * 4) as usize).expect("c_f");
@@ -194,7 +199,7 @@ fn live_gpu_m40_async_pcie_prefetcher_hides_over_80pct_h2d_latency() {
     let ev_c1 = CudaEvent::new_timed(&session).expect("ev_c1");
     ev_c0.record(&compute_stream).expect("rec c0");
     for _ in 0..num_batches {
-        for _ in 0..4 {
+        for _ in 0..gemm_reps {
             kernels
                 .gemm_tc_128x128_async(&a_h, &b_h, &c_f, m, k, n, false)
                 .expect("gemm");
@@ -209,7 +214,7 @@ fn live_gpu_m40_async_pcie_prefetcher_hides_over_80pct_h2d_latency() {
     let t_sync0 = std::time::Instant::now();
     for batch in &batches {
         sync_dev.copy_from_host_u8(batch).expect("sync htod");
-        for _ in 0..4 {
+        for _ in 0..gemm_reps {
             kernels
                 .gemm_tc_128x128_async(&a_h, &b_h, &c_f, m, k, n, false)
                 .expect("gemm sync");
@@ -231,7 +236,7 @@ fn live_gpu_m40_async_pcie_prefetcher_hides_over_80pct_h2d_latency() {
         // on the dedicated DMA stream while GPU executes compute(b)!
         let (slot, _dev_ptr, len) = pf.acquire_on_stream(&compute_stream).expect("acquire");
         assert_eq!(len, batch_bytes);
-        for _ in 0..4 {
+        for _ in 0..gemm_reps {
             kernels
                 .gemm_tc_128x128_async(&a_h, &b_h, &c_f, m, k, n, false)
                 .expect("gemm overlapped");
@@ -289,6 +294,7 @@ fn live_gpu_m40_async_pcie_prefetcher_hides_over_80pct_h2d_latency() {
 
 #[test]
 fn live_gpu_m40_24_layer_lossless_async_pcie_offload_zero_drift() {
+    let _dma_guard = PCIE_DMA_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let devs = detect_cuda_devices().expect("CUDA device");
     let session = CudaSession::new(devs[0].ordinal).expect("CUDA session");
     let kernels = GpuKernelLib::load(&session).expect("GPU kernels");

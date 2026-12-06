@@ -269,8 +269,9 @@ def main() -> int:
         build_release_binaries()
 
     DIST.mkdir(parents=True, exist_ok=True)
-    # Remove stale older-version wheels/VSIX packages so dist/ stays clean at VERSION
-    for old in list(DIST.glob("strata_torch-*.whl")) + list(DIST.glob("strata-lang-*.vsix")):
+    # Remove stale older-version wheels for THIS platform (preserving cross-platform wheels such as manylinux!)
+    cur_plat = platform_tag()
+    for old in list(DIST.glob(f"strata_torch-*-{cur_plat}.whl")) + list(DIST.glob("strata-lang-*.vsix")):
         old.unlink(missing_ok=True)
     rel_dir = ROOT / "target" / "release"
     cli_name, lsp_name, py_lib_name = binary_names()

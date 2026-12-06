@@ -247,7 +247,8 @@ def main() -> int:
         f"  [OK] vision_multicrop_patchify parity: out={err_tok:.2e} coords={err_co:.2e} "
         f"dW={g_errs[0]:.2e} dB={g_errs[1]:.2e} dCls={g_errs[2]:.2e} dReg={g_errs[3]:.2e} dMask={g_errs[4]:.2e}"
     )
-    assert err_tok <= 3e-3 and err_co <= 1e-6 and max(g_errs) <= 5e-3
+    is_bf16 = torch.cuda.get_device_capability(dev)[0] >= 8
+    assert err_tok <= (1.2e-2 if is_bf16 else 3e-3) and err_co <= 1e-6 and max(g_errs) <= (1.5e-2 if is_bf16 else 5e-3)
 
     # Live gradcheck on patchify
     assert torch.autograd.gradcheck(
@@ -289,7 +290,7 @@ def main() -> int:
     ea_k = (dk_s - k_t.grad).abs().max().item()
     ea_v = (dv_s - v_t.grad).abs().max().item()
     print(f"  [OK] varlen_vit_attention_rope parity: O={ea_o:.2e} dQ={ea_q:.2e} dK={ea_k:.2e} dV={ea_v:.2e}")
-    assert max(ea_o, ea_q, ea_k, ea_v) <= 3e-3
+    assert max(ea_o, ea_q, ea_k, ea_v) <= (1.5e-2 if is_bf16 else 3e-3)
 
     assert torch.autograd.gradcheck(
         lambda q, k, v: strata_torch.varlen_vit_attention_rope(q, k, v, cu_seqlens, atmap, coords_s, inv_freq),

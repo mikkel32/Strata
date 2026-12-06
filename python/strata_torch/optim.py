@@ -102,7 +102,11 @@ class StrataFusedAdamW(Optimizer):
         self._mt_m: list[torch.Tensor] = []
         self._mt_v: list[torch.Tensor] = []
         self._mt_aux_ptrs: list[tuple[int, int, int, int]] = []  # (aux32, half40, flags, gmeta56)
+        self._mt_aux_refs: list[tuple[torch.Tensor, ...]] = []
         self._mt_last_grad_ptrs: list[int] = []
+        self._mt_last_aux_ptrs: list[tuple[int, int, int, int]] = []
+        self._mt_param_to_moe: dict[int, tuple[torch.nn.Module, str]] = {}
+        self._mt_param_to_ce: dict[int, torch.nn.Module] = {}
         self._mt_fused_moe_mods: list[torch.nn.Module] = []
         self._mt_external_dirty: list[torch.nn.Module] = []
         self._mt_has_ternary = False
@@ -136,10 +140,13 @@ class StrataFusedAdamW(Optimizer):
         dev = ps[0].device
         hdtype = _tc_half_dtype(dev)
 
-        # Map parameter data_ptr -> fused ternary repack or FP16 student mirror metadata!
-        tern_map: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
-        half_map: dict[int, torch.Tensor] = {}
+        # Map parameter data_ptr -> fused ternary repack or FP16/BF16 student mirror owner!
+        tern_map: dict[int, tuple[torch.nn.Module, str, torch.Tensor, torch.Tensor]] = {}
+        half_map: dict[int, tuple[torch.nn.Module, torch.Tensor]] = {}
         fused_moes: set[int] = set()
+        self._mt_fused_moe_mods = []
+        self._mt_param_to_moe = {}
+        self._mt_param_to_ce = {}
         for mod in self._all_modules:
             if isinstance(mod, StrataJaggedTernaryMoE) and mod.codec == "twobit":
                 mod._ensure_packed()
@@ -148,19 +155,21 @@ class StrataFusedAdamW(Optimizer):
                     mod._fused_repack_active = True
                     fused_moes.add(id(mod))
                     self._mt_fused_moe_mods.append(mod)
-                    tern_map[mod.w_up.data_ptr()] = (c["up_u8"], c["g_up_meta"])
-                    tern_map[mod.w_down.data_ptr()] = (c["dn_u8"], c["g_dn_meta"])
+                    tern_map[mod.w_up.data_ptr()] = (mod, "up", c["up_u8"], c["g_up_meta"])
+                    tern_map[mod.w_down.data_ptr()] = (mod, "dn", c["dn_u8"], c["g_dn_meta"])
             elif isinstance(mod, StrataChunkedCrossEntropy) and mod.use_tc:
                 if mod._weight_half is None or mod._weight_half.device != dev:
                     mod._weight_half = mod.weight.detach().to(hdtype).contiguous()
-                half_map[mod.weight.data_ptr()] = mod._weight_half
+                half_map[mod.weight.data_ptr()] = (mod, mod._weight_half)
 
         self._mt_external_dirty = [m for m in self._dirty_modules if id(m) not in fused_moes]
         self._mt_params = []
         self._mt_m = []
         self._mt_v = []
         self._mt_aux_ptrs = []
+        self._mt_aux_refs = []
         self._mt_last_grad_ptrs = []
+        self._mt_last_aux_ptrs = []
         self._mt_has_ternary = False
 
         chunks: list[tuple[int, int]] = []
@@ -178,16 +187,23 @@ class StrataFusedAdamW(Optimizer):
             aux32 = 0
             half40 = 0
             gmeta56 = 0
+            refs: tuple[torch.Tensor, ...] = ()
             if p_ptr in tern_map:
-                u8_buf, gm_buf = tern_map[p_ptr]
+                moe_mod, which, u8_buf, gm_buf = tern_map[p_ptr]
                 aux32 = u8_buf.data_ptr()
                 gmeta56 = gm_buf.data_ptr()
                 flags |= 4  # M41 in-kernel TwoBitFast ternary repack + absmean gamma!
                 self._mt_has_ternary = True
+                self._mt_param_to_moe[idx] = (moe_mod, which)
+                refs = (u8_buf, gm_buf)
             elif p_ptr in half_map:
-                half40 = half_map[p_ptr].data_ptr()
+                ce_mod, half_buf = half_map[p_ptr]
+                half40 = half_buf.data_ptr()
                 flags |= 2  # M41 in-kernel student FP16/BF16 mirror!
+                self._mt_param_to_ce[idx] = ce_mod
+                refs = (half_buf,)
             self._mt_aux_ptrs.append((aux32, half40, flags, gmeta56))
+            self._mt_aux_refs.append(refs)
             self._mt_last_grad_ptrs.append(-1)
             n_el = int(p.numel())
             for off in range(0, n_el, 4096):
@@ -213,11 +229,34 @@ class StrataFusedAdamW(Optimizer):
             if p.grad is not None and (not p.grad.is_contiguous() or p.grad.dtype != torch.float32):
                 p.grad = p.grad.contiguous().float()
                 cur_ptrs[i] = p.grad.data_ptr()
-        if cur_ptrs == self._mt_last_grad_ptrs:
+
+        # Re-validate live auxiliary buffer pointers (prevents use-after-free if eval()/load_state_dict()
+        # re-populated a module cache between steps) and re-arm fused repack!
+        cur_aux: list[tuple[int, int, int, int]] = list(self._mt_aux_ptrs)
+        for idx, (moe_mod, which) in self._mt_param_to_moe.items():
+            c = moe_mod._cache  # type: ignore[attr-defined]
+            u8_key = "up_u8" if which == "up" else "dn_u8"
+            gm_key = "g_up_meta" if which == "up" else "g_dn_meta"
+            if u8_key not in c or gm_key not in c:
+                moe_mod._ensure_packed()  # type: ignore[attr-defined]
+                c = moe_mod._cache  # type: ignore[attr-defined]
+            u8_buf, gm_buf = c[u8_key], c[gm_key]
+            moe_mod._fused_repack_active = True  # type: ignore[attr-defined]
+            moe_mod._strata_dirty = False  # type: ignore[attr-defined]
+            cur_aux[idx] = (u8_buf.data_ptr(), 0, cur_aux[idx][2], gm_buf.data_ptr())
+            self._mt_aux_refs[idx] = (u8_buf, gm_buf)
+        for idx, ce_mod in self._mt_param_to_ce.items():
+            half_buf = ce_mod._weight_half  # type: ignore[attr-defined]
+            if half_buf is not None:
+                cur_aux[idx] = (0, half_buf.data_ptr(), cur_aux[idx][2], 0)
+                self._mt_aux_refs[idx] = (half_buf,)
+        self._mt_aux_ptrs = cur_aux
+
+        if cur_ptrs == self._mt_last_grad_ptrs and cur_aux == self._mt_last_aux_ptrs:
             return
         desc = bytearray()
         for p, g_ptr, m, v, (aux32, half40, flags, gmeta56) in zip(
-            self._mt_params, cur_ptrs, self._mt_m, self._mt_v, self._mt_aux_ptrs
+            self._mt_params, cur_ptrs, self._mt_m, self._mt_v, cur_aux
         ):
             desc += struct.pack(
                 "<6Q2IQ",
@@ -234,6 +273,7 @@ class StrataFusedAdamW(Optimizer):
         assert self._mt_desc is not None
         self._mt_desc.copy_(torch.frombuffer(desc, dtype=torch.uint8))
         self._mt_last_grad_ptrs = cur_ptrs
+        self._mt_last_aux_ptrs = list(cur_aux)
 
     def prepare_static_grads(self) -> None:
         """Pre-allocate persistent static FP32 grad buffers so descriptor pointers never change."""

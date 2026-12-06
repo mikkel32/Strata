@@ -47,7 +47,8 @@ def pytorch_dinov3_block_loss(
 ):
     T, D = x.shape
     H, Dh = 12, 64
-    with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+    amp_dt = torch.bfloat16 if torch.cuda.get_device_capability(x.device)[0] >= 8 else torch.float16
+    with torch.amp.autocast("cuda", dtype=amp_dt, enabled=use_amp):
         h = x
         for _ in range(8):
             xn1 = F.layer_norm(h, (D,), ln1_w.view(-1), ln1_b.view(-1), eps=1e-5)
@@ -83,7 +84,8 @@ def pytorch_hybrid_moe_block_loss(
 ):
     T, D = x.shape
     E = moe_wg.shape[0]
-    with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+    amp_dt = torch.bfloat16 if torch.cuda.get_device_capability(x.device)[0] >= 8 else torch.float16
+    with torch.amp.autocast("cuda", dtype=amp_dt, enabled=use_amp):
         n1 = x * torch.rsqrt((x * x).mean(dim=1, keepdim=True) + 1e-5) * norm1_w
         u_in = F.silu(n1 @ w_in)
         g_mix = F.silu(n1 @ w_g)
@@ -206,8 +208,9 @@ def race_dinov3_native_str() -> dict:
     max_grad_err = max(float((sg - rg).abs().max().item()) for sg, rg in zip(st_grads, ref_grads))
     print(f"  Compiler stats: {stats}")
     print(f"  Parity vs PyTorch FP32: loss_err={loss_err:.3e}, max_grad_err={max_grad_err:.3e}")
-    assert loss_err <= 2e-3, f"DINOv3 native .str loss parity failed: {loss_err}"
-    assert max_grad_err <= 5e-3, f"DINOv3 native .str grad parity failed: {max_grad_err}"
+    is_bf16 = torch.cuda.get_device_capability(0)[0] >= 8
+    assert loss_err <= (1.5e-2 if is_bf16 else 2e-3), f"DINOv3 native .str loss parity failed: {loss_err}"
+    assert max_grad_err <= (2.5e-2 if is_bf16 else 5e-3), f"DINOv3 native .str grad parity failed: {max_grad_err}"
     assert stats["tc_clusters"] >= 10, f"expected >= 10 synthesized TC clusters, got {stats}"
     assert stats["cuda_graph_nodes"] > 0, f"expected captured CUDA Graph, got {stats}"
 
@@ -331,8 +334,9 @@ def race_hybrid_moe_native_str() -> dict:
         f"  Parity vs PyTorch FP32: ref_loss={float(ref_loss.item()):.4f}, "
         f"loss_err={loss_err:.3e} (rel={loss_rel:.3e}), max_grad_err={max_grad_err:.3e}"
     )
-    assert loss_err <= 2e-3, f"Hybrid MoE native .str loss parity failed: {loss_err}"
-    assert max_grad_err <= 5e-3, f"Hybrid MoE native .str grad parity failed: {max_grad_err} ({grad_errs})"
+    is_bf16 = torch.cuda.get_device_capability(0)[0] >= 8
+    assert loss_err <= (1.5e-2 if is_bf16 else 2e-3), f"Hybrid MoE native .str loss parity failed: {loss_err}"
+    assert max_grad_err <= (2.5e-2 if is_bf16 else 5e-3), f"Hybrid MoE native .str grad parity failed: {max_grad_err} ({grad_errs})"
     assert stats["tc_clusters"] >= 8, f"expected >= 8 synthesized TC clusters, got {stats}"
 
     strata_ms = bench_cuda_ms(lambda: compiled.run_torch(strata_inputs, out_tensors=out_tensors))

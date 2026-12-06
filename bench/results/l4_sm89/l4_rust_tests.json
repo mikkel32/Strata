@@ -1,0 +1,106 @@
+{
+  "gpu": "NVIDIA L4 (sm_89)",
+  "passed": 14,
+  "failed": 0,
+  "total": 14,
+  "results": [
+    {
+      "test": "m21_hopper_blackwell",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 1.56,
+      "tail": ""
+    },
+    {
+      "test": "m27_flash_attn_tc",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 4.24,
+      "tail": ""
+    },
+    {
+      "test": "m28_bitcos_and_recurrence",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 5.18,
+      "tail": ""
+    },
+    {
+      "test": "m29_splitk_and_block_arena",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 4.27,
+      "tail": ""
+    },
+    {
+      "test": "m32_hw_probe_and_superopt",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 8.72,
+      "tail": ""
+    },
+    {
+      "test": "m33_vision_pipeline",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 19.14,
+      "tail": ""
+    },
+    {
+      "test": "m34_dinov3_losses",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 8.91,
+      "tail": ""
+    },
+    {
+      "test": "m35_adamw_ema_and_graph",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 1.37,
+      "tail": ""
+    },
+    {
+      "test": "m38_fa4_fused_blocks",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 13.24,
+      "tail": ""
+    },
+    {
+      "test": "m40_memory_engine",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 1.71,
+      "tail": ""
+    },
+    {
+      "test": "m41_convnext_fp8_turbo",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 2.95,
+      "tail": ""
+    },
+    {
+      "test": "m42_megakernel_distributed",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 2.23,
+      "tail": ""
+    },
+    {
+      "test": "m43_q16_adamw_and_boss_fights",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 1.26,
+      "tail": ""
+    },
+    {
+      "test": "m44_profiler_and_release",
+      "status": "PASS",
+      "rc": 0,
+      "seconds": 3.76,
+      "tail": ""
+    }
+  ]
+}

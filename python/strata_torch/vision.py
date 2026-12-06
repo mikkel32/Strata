@@ -329,15 +329,16 @@ class StrataDINOv3Backbone(nn.Module):
                     blk._fc2_w_h.copy_(blk.fc2.weight)
 
     def offload_frozen_blocks_to_pinned_cpu(self) -> None:
-        """M43 Zero-VRAM Frozen Gram Teacher Streaming: move 2D FP16 block weights to pinned host RAM."""
+        """M43 Zero-VRAM Frozen Gram Teacher Streaming: move 2D native-half block weights to pinned host RAM."""
+        hd = _tc_half_dtype(self.norm_w.device)
         pinned: list[dict[str, torch.Tensor]] = []
         with torch.no_grad():
             for blk in self.blocks:
                 entry = {
-                    "qkv": blk.attn.qkv.weight.detach().to(torch.float16).cpu().pin_memory(),
-                    "proj": blk.attn.proj.weight.detach().to(torch.float16).cpu().pin_memory(),
-                    "fc1": blk.fc1.weight.detach().to(torch.float16).cpu().pin_memory(),
-                    "fc2": blk.fc2.weight.detach().to(torch.float16).cpu().pin_memory(),
+                    "qkv": blk.attn.qkv.weight.detach().to(hd).cpu().pin_memory(),
+                    "proj": blk.attn.proj.weight.detach().to(hd).cpu().pin_memory(),
+                    "fc1": blk.fc1.weight.detach().to(hd).cpu().pin_memory(),
+                    "fc2": blk.fc2.weight.detach().to(hd).cpu().pin_memory(),
                 }
                 pinned.append(entry)
                 blk.attn.qkv.weight = nn.Parameter(torch.empty((0,), device=self.norm_w.device), requires_grad=False)

@@ -73,20 +73,43 @@ fn f16_bits_to_f32(h: u16) -> f32 {
     f32::from_bits(sign | (((exp - 15 + 127) as u32) << 23) | (mant << 13))
 }
 
-fn encode_f16_bytes(v: &[f32]) -> Vec<u8> {
+fn bf16_bits_to_f32(h: u16) -> f32 {
+    f32::from_bits(u32::from(h) << 16)
+}
+
+fn f32_to_bf16_bits(val: f32) -> u16 {
+    let bits = val.to_bits();
+    let lsb = (bits >> 16) & 1;
+    let rounded = bits.wrapping_add(0x7FFF + lsb);
+    (rounded >> 16) as u16
+}
+
+fn encode_half_bytes(v: &[f32], is_bf16: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(v.len() * 2);
     for &x in v {
-        out.extend_from_slice(&f32_to_f16_bits(x).to_le_bytes());
+        let bits = if is_bf16 {
+            f32_to_bf16_bits(x)
+        } else {
+            f32_to_f16_bits(x)
+        };
+        out.extend_from_slice(&bits.to_le_bytes());
     }
     out
 }
 
-fn decode_f16_bytes(bytes: &[u8]) -> Vec<f32> {
+fn decode_half_bytes(bytes: &[u8], is_bf16: bool) -> Vec<f32> {
     bytes
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|c| f16_bits_to_f32(u16::from_le_bytes(*c)))
+        .map(|c| {
+            let bits = u16::from_le_bytes(*c);
+            if is_bf16 {
+                bf16_bits_to_f32(bits)
+            } else {
+                f16_bits_to_f32(bits)
+            }
+        })
         .collect()
 }
 
@@ -169,6 +192,8 @@ fn m38_flash_attn_fa4_universal_head_dims_live_parity() {
     let session = CudaSession::new(devs[0].ordinal).expect("CUDA session");
     let lib = GpuKernelLib::load(&session).expect("load GPU kernel lib");
 
+    let is_bf16 = devs[0].compute_major >= 8;
+    let tol = if is_bf16 { 1.2e-2_f32 } else { 3e-3_f32 };
     let (b, seq, hq, hkv) = (2_u32, 73_u32, 4_u32, 2_u32);
     for hdim in [64_u32, 80, 96, 128] {
         let q_len = (b * hq * seq * hdim) as usize;
@@ -176,10 +201,10 @@ fn m38_flash_attn_fa4_universal_head_dims_live_parity() {
         let q_f32 = det_vec(q_len, 1001 + u64::from(hdim), 0.35);
         let k_f32 = det_vec(kv_len, 2002 + u64::from(hdim), 0.35);
         let v_f32 = det_vec(kv_len, 3003 + u64::from(hdim), 0.35);
-        // Round through f16 for exact input parity with sm_75 hardware
-        let q_h = decode_f16_bytes(&encode_f16_bytes(&q_f32));
-        let k_h = decode_f16_bytes(&encode_f16_bytes(&k_f32));
-        let v_h = decode_f16_bytes(&encode_f16_bytes(&v_f32));
+        // Round through target native half (f16 on sm_75, bf16 on sm_80+)
+        let q_h = decode_half_bytes(&encode_half_bytes(&q_f32, is_bf16), is_bf16);
+        let k_h = decode_half_bytes(&encode_half_bytes(&k_f32, is_bf16), is_bf16);
+        let v_h = decode_half_bytes(&encode_half_bytes(&v_f32, is_bf16), is_bf16);
 
         let scale = 1.0_f32 / (hdim as f32).sqrt();
         let d_qf32 = session.alloc_and_upload_f32(&q_h).expect("qf32");
@@ -206,7 +231,7 @@ fn m38_flash_attn_fa4_universal_head_dims_live_parity() {
         .expect("flash_attn_tc_fwd");
         session.synchronize().expect("sync");
 
-        let gpu_o = decode_f16_bytes(&dout_buf.copy_to_host_u8(q_len * 2).expect("dl o"));
+        let gpu_o = decode_half_bytes(&dout_buf.copy_to_host_u8(q_len * 2).expect("dl o"), is_bf16);
 
         // Exact FP64 causal GQA reference
         let mut max_err = 0.0_f32;
@@ -251,8 +276,8 @@ fn m38_flash_attn_fa4_universal_head_dims_live_parity() {
         }
         eprintln!("[M38 FA4 FlashAttn Causal GQA D={hdim}] max_abs_err={max_err:.3e}");
         assert!(
-            max_err < 3e-3,
-            "FA4 FlashAttn D={hdim} max_abs_err={max_err:.3e} exceeds 3e-3"
+            max_err < tol,
+            "FA4 FlashAttn D={hdim} max_abs_err={max_err:.3e} exceeds {tol:.1e}"
         );
     }
 }

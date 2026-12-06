@@ -97,7 +97,7 @@ class RooflineProfiler:
         self.device = torch.device(device) if device is not None else torch.device("cuda")
         self._hw: dict[str, Any] = {}
         try:
-            self._hw = hw_profile(force=False)
+            self._hw = hw_profile(force_reprobe=False)
         except Exception:
             self._hw = {
                 "device_name": torch.cuda.get_device_name(self.device) if torch.cuda.is_available() else "CPU",

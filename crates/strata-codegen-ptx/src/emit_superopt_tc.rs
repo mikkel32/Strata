@@ -232,9 +232,6 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
     let _ = writeln!(out, "    .shared .align 16 .b8 smem_b[{smem_b_bytes}];");
     let _ = writeln!(out);
 
-    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_a];");
-    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_b];");
-    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_out];");
     let _ = writeln!(out, "    ld.param.u32 %r0, [p_m];");
     let _ = writeln!(out, "    ld.param.u32 %r1, [p_k];");
     let _ = writeln!(out, "    ld.param.u32 %r2, [p_n];");
@@ -370,6 +367,19 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
     };
 
     if cfg.persistent_cta_waves > 0 {
+        let _ = writeln!(out, "    mov.u32 %r54, %ctaid.x;"); // cur_tid (ONLY persistent loop-carried reg!)
+        let _ = writeln!(out, "L_SO_PERS_LOOP:");
+        // Reload params & derive tile counts inside loop header so p_a/p_b/p_out/tiles_*
+        // are NEVER live across the K-loop (frees 12+ registers on sm_75 under CUDA 12 & 13!).
+        let _ = writeln!(out, "    ld.param.u64 %rd0, [p_a];");
+        let _ = writeln!(out, "    ld.param.u64 %rd1, [p_b];");
+        let _ = writeln!(out, "    ld.param.u32 %r0, [p_m];");
+        let _ = writeln!(out, "    ld.param.u32 %r1, [p_k];");
+        let _ = writeln!(out, "    ld.param.u32 %r2, [p_n];");
+        let _ = writeln!(out, "    mov.u32 %r3, %tid.x;");
+        let _ = writeln!(out, "    shr.u32 %r20, %r3, 2;");
+        let _ = writeln!(out, "    and.b32 %r27, %r3, {b_c_mask};");
+        let _ = writeln!(out, "    shl.b32 %r28, %r27, 3;");
         let _ = writeln!(out, "    add.u32 %r49, %r0, {};", bm - 1);
         let _ = writeln!(out, "    shr.u32 %r49, %r49, {bm_shift};"); // tiles_m
         let _ = writeln!(out, "    add.u32 %r48, %r2, {};", bn - 1);
@@ -380,9 +390,6 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
         } else {
             let _ = writeln!(out, "    mov.u32 %r53, %r52;");
         }
-        let _ = writeln!(out, "    mov.u32 %r54, %ctaid.x;"); // cur_tid
-        let _ = writeln!(out, "    mov.u32 %r55, %nctaid.x;"); // grid_stride
-        let _ = writeln!(out, "L_SO_PERS_LOOP:");
         let _ = writeln!(out, "    setp.ge.u32 %p18, %r54, %r53;");
         let _ = writeln!(out, "    @%p18 bra L_SO_EXIT;");
         if cfg.split_k > 1 {
@@ -396,6 +403,8 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
         let _ = writeln!(out, "    rem.u32 %r4, %r50, %r48;"); // tile_n
         emit_l2_swizzle(out);
     } else {
+        let _ = writeln!(out, "    ld.param.u64 %rd0, [p_a];");
+        let _ = writeln!(out, "    ld.param.u64 %rd1, [p_b];");
         let _ = writeln!(out, "    mov.u32 %r4, %ctaid.x;");
         let _ = writeln!(out, "    mov.u32 %r5, %ctaid.y;");
         let _ = writeln!(out, "    mov.u32 %r48, %nctaid.x;");
@@ -428,7 +437,7 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
         let _ = writeln!(out, "    mov.u32 %r46, %r1;");
     }
 
-    // Global pointers for A loads (%rd7, and %rd8 if a_loads==2)
+    // Global pointer for A0 (%rd7); A1 (%rd8) derived on the fly in emit_stage_load (frees 2 regs!).
     let _ = writeln!(out, "    add.u32 %r25, %r5, %r20;");
     let _ = writeln!(out, "    setp.lt.u32 %p0, %r25, %r0;");
     let _ = writeln!(out, "    mul.wide.u32 %rd7, %r25, %r1;");
@@ -441,11 +450,9 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
     if a_loads == 2 {
         let _ = writeln!(out, "    add.u32 %r25, %r25, {a_load_row_step};");
         let _ = writeln!(out, "    setp.lt.u32 %p1, %r25, %r0;");
-        let _ = writeln!(out, "    mul.wide.u32 %rd22, %r1, {};", a_load_row_step * 2);
-        let _ = writeln!(out, "    add.u64 %rd8, %rd7, %rd22;");
     }
 
-    // Global pointers for B loads (%rd10, and %rd11 if b_loads==2)
+    // Global pointer for B0 (%rd10); B1 (%rd11) & K-step stride (%rd12) derived on the fly (frees 4 regs!).
     let _ = writeln!(out, "    add.u32 %r31, %r4, %r28;"); // b_n_col
     let _ = writeln!(out, "    add.u32 %r32, %r31, 7;");
     let _ = writeln!(out, "    setp.lt.u32 %p2, %r32, %r2;"); // b_n_vec_ok
@@ -456,13 +463,6 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
     let _ = writeln!(out, "    add.u64 %rd10, %rd10, %rd22;");
     let _ = writeln!(out, "    shl.b64 %rd10, %rd10, 1;");
     let _ = writeln!(out, "    add.u64 %rd10, %rd1, %rd10;");
-    if b_loads == 2 {
-        let _ = writeln!(out, "    mul.wide.u32 %rd22, %r2, {};", b_load_k_step * 2);
-        let _ = writeln!(out, "    add.u64 %rd11, %rd10, %rd22;");
-    }
-
-    // K-step strides for A (+64B) and B (+64*N B)
-    let _ = writeln!(out, "    mul.wide.u32 %rd12, %r2, 64;");
 
     // Zero FP32 accumulators
     for i in 0_u32..num_accs {
@@ -474,10 +474,10 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
     let _ = writeln!(out, "    setp.ge.u32 %p15, %r33, %r46;");
     let _ = writeln!(out, "    @%p15 bra L_SO_EPILOGUE;");
 
-    // Helper: issue prefetch of current K-tile (`%r33`) into stage `st` (sm_80+) or `%rb0..` (sm_75)
-    let emit_stage_load = |tag: &str, st: u32, out: &mut String| {
+    // Helper: issue A-tile and B-tile prefetches (split-half A/B reuses %rb0..%rb7 on sm_75,
+    // cutting live prefetch registers from 16 -> 8 for guaranteed 0B spill on CUDA 12 & 13!).
+    let emit_stage_load_a = |tag: &str, st: u32, out: &mut String| {
         let a_st_off = st * a_stage_bytes;
-        let b_st_off = st * b_stage_bytes;
         // A col check (`cur_k + a_k_off + 7 < k_end`)
         let _ = writeln!(out, "    add.u32 %r34, %r33, %r22;"); // a_k_col
         let _ = writeln!(out, "    add.u32 %r35, %r34, 7;");
@@ -501,6 +501,13 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
             out,
         );
         if a_loads == 2 {
+            let _ = writeln!(out, "    ld.param.u32 %r36, [p_k];");
+            let _ = writeln!(
+                out,
+                "    mul.wide.u32 %rd24, %r36, {};",
+                a_load_row_step * 2
+            );
+            let _ = writeln!(out, "    add.u64 %rd8, %rd7, %rd24;");
             let _ = writeln!(out, "    and.pred %p5, %p1, %p3;");
             emit_prefetch_16b(
                 target,
@@ -519,6 +526,9 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
                 out,
             );
         }
+    };
+    let emit_stage_load_b = |tag: &str, st: u32, out: &mut String| {
+        let b_st_off = st * b_stage_bytes;
         // B row check (`cur_k + b_k_row < k_end`)
         let _ = writeln!(out, "    add.u32 %r34, %r33, %r26;");
         let _ = writeln!(out, "    setp.lt.u32 %p6, %r34, %r46;");
@@ -533,13 +543,15 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
             "%p6",
             "%r31",
             "%r2",
-            8,
+            0,
             "%r36",
             "%p14",
             "%rd24",
             out,
         );
         if b_loads == 2 {
+            let _ = writeln!(out, "    mul.wide.u32 %rd24, %r2, {};", b_load_k_step * 2);
+            let _ = writeln!(out, "    add.u64 %rd11, %rd10, %rd24;");
             let _ = writeln!(out, "    add.u32 %r34, %r34, {b_load_k_step};");
             let _ = writeln!(out, "    setp.lt.u32 %p8, %r34, %r46;");
             let _ = writeln!(out, "    and.pred %p9, %p8, %p2;");
@@ -553,59 +565,94 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
                 "%p8",
                 "%r31",
                 "%r2",
-                12,
+                4,
                 "%r36",
                 "%p14",
                 "%rd24",
                 out,
             );
         }
+    };
+    let emit_stage_load = |tag: &str, st: u32, out: &mut String| {
+        emit_stage_load_a(tag, st, out);
+        emit_stage_load_b(tag, st, out);
         if target.supports_cp_async() {
             let _ = writeln!(out, "    cp.async.commit_group;");
         }
     };
 
-    let emit_stage_commit_sm75 = |st: u32, out: &mut String| {
-        if !target.supports_cp_async() {
-            let a_st_off = st * a_stage_bytes;
-            let b_st_off = st * b_stage_bytes;
+    let emit_stage_commit_a_sm75 = |st: u32, out: &mut String| {
+        let a_st_off = st * a_stage_bytes;
+        let _ = writeln!(
+            out,
+            "    st.shared.v4.b32 [%rd6+{a_st_off}], {{%rb0, %rb1, %rb2, %rb3}};"
+        );
+        if a_loads == 2 {
+            let a1_off = a_st_off + a_load_row_step * a_row_stride;
             let _ = writeln!(
                 out,
-                "    st.shared.v4.b32 [%rd6+{a_st_off}], {{%rb0, %rb1, %rb2, %rb3}};"
+                "    st.shared.v4.b32 [%rd6+{a1_off}], {{%rb4, %rb5, %rb6, %rb7}};"
             );
-            if a_loads == 2 {
-                let a1_off = a_st_off + a_load_row_step * a_row_stride;
-                let _ = writeln!(
-                    out,
-                    "    st.shared.v4.b32 [%rd6+{a1_off}], {{%rb4, %rb5, %rb6, %rb7}};"
-                );
-            }
+        }
+    };
+    let emit_stage_commit_b_sm75 = |st: u32, out: &mut String| {
+        let b_st_off = st * b_stage_bytes;
+        let _ = writeln!(
+            out,
+            "    st.shared.v4.b32 [%rd9+{b_st_off}], {{%rb0, %rb1, %rb2, %rb3}};"
+        );
+        if b_loads == 2 {
+            let b1_off = b_st_off + b_load_k_step * b_row_stride;
             let _ = writeln!(
                 out,
-                "    st.shared.v4.b32 [%rd9+{b_st_off}], {{%rb8, %rb9, %rb10, %rb11}};"
+                "    st.shared.v4.b32 [%rd9+{b1_off}], {{%rb4, %rb5, %rb6, %rb7}};"
             );
-            if b_loads == 2 {
-                let b1_off = b_st_off + b_load_k_step * b_row_stride;
-                let _ = writeln!(
-                    out,
-                    "    st.shared.v4.b32 [%rd9+{b1_off}], {{%rb12, %rb13, %rb14, %rb15}};"
-                );
-            }
         }
     };
 
     let emit_advance_ptrs = |out: &mut String| {
         let _ = writeln!(out, "    add.u64 %rd7, %rd7, 64;");
-        if a_loads == 2 {
-            let _ = writeln!(out, "    add.u64 %rd8, %rd8, 64;");
-        }
-        let _ = writeln!(out, "    add.u64 %rd10, %rd10, %rd12;");
-        if b_loads == 2 {
-            let _ = writeln!(out, "    add.u64 %rd11, %rd11, %rd12;");
-        }
+        let _ = writeln!(out, "    mul.wide.u32 %rd24, %r2, 64;");
+        let _ = writeln!(out, "    add.u64 %rd10, %rd10, %rd24;");
         let _ = writeln!(out, "    add.u32 %r33, %r33, 32;");
     };
 
+    let emit_compute_half_sm75 = |st: u32, half: u32, out: &mut String| {
+        let a_st_off = st * a_stage_bytes;
+        let b_st_off = st * b_stage_bytes;
+        for k8 in (half * 2)..(half * 2 + 2) {
+            let rd_a = 16 + k8;
+            let b_k_off = b_st_off + (k8 * 8) * b_row_stride;
+            let _ = writeln!(
+                out,
+                "    ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%rb16, %rb17, %rb18, %rb19}}, [%rd{rd_a}+{a_st_off}];"
+            );
+            for seg in 0_u32..n_ldm_x4 {
+                let rd_b = 20 + seg;
+                let _ = writeln!(
+                    out,
+                    "    ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%rb20, %rb21, %rb22, %rb23}}, [%rd{rd_b}+{b_k_off}];"
+                );
+                for (m_sub, a0, a1) in [(0_u32, "%rb16", "%rb17"), (1, "%rb18", "%rb19")] {
+                    for (n_sub, b0) in [(0_u32, "%rb20"), (1, "%rb21"), (2, "%rb22"), (3, "%rb23")]
+                    {
+                        let n_idx = seg * 4 + n_sub;
+                        let d0 = (m_sub * n8_subs + n_idx) * 4;
+                        let _ = writeln!(
+                            out,
+                            "    mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {{%f{d0}, %f{}, %f{}, %f{}}}, {{{a0}, {a1}}}, {{{b0}}}, {{%f{d0}, %f{}, %f{}, %f{}}};",
+                            d0 + 1,
+                            d0 + 2,
+                            d0 + 3,
+                            d0 + 1,
+                            d0 + 2,
+                            d0 + 3,
+                        );
+                    }
+                }
+            }
+        }
+    };
     let emit_compute_stage = |st: u32, out: &mut String| {
         let a_st_off = st * a_stage_bytes;
         let b_st_off = st * b_stage_bytes;
@@ -700,24 +747,31 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
         let _ = writeln!(out, "L_SO_KLOOP_DONE:");
         let _ = writeln!(out, "    cp.async.wait_group 0;");
     } else {
-        // sm_75 Register-Overlapped 2-Stage Software Pipeline:
-        // Issue non-blocking global loads into %rb0..%rb15 BEFORE running 2x K16 MMAs on active
-        // stage, hiding global memory latency completely behind Tensor Core issue slots!
-        emit_stage_load("PRO", 0, out);
-        emit_stage_commit_sm75(0, out);
+        // sm_75 Split-Half Register-Overlapped 2-Stage Software Pipeline:
+        // Interleaves A-prefetch (%rb0..%rb7) with k8=0..2 MMAs and B-prefetch (%rb0..%rb7)
+        // with k8=2..4 MMAs, cutting live prefetch registers from 16 -> 8 (0B spill on CUDA 12 & 13!).
+        emit_stage_load_a("PRO", 0, out);
+        emit_stage_commit_a_sm75(0, out);
+        emit_stage_load_b("PRO", 0, out);
+        emit_stage_commit_b_sm75(0, out);
         emit_advance_ptrs(out);
         let _ = writeln!(out, "    bar.sync 0;");
         let _ = writeln!(out, "L_SO_KLOOP:");
         for st in 0_u32..2 {
             let nx = 1 - st;
             let _ = writeln!(out, "    setp.lt.u32 %p16, %r33, %r46;");
-            let _ = writeln!(out, "    @!%p16 bra L_SO_NOPF_{st};");
-            emit_stage_load(&format!("PF{st}"), nx, out);
+            let _ = writeln!(out, "    @!%p16 bra L_SO_NOPF_A_{st};");
+            emit_stage_load_a(&format!("PFA{st}"), nx, out);
+            let _ = writeln!(out, "L_SO_NOPF_A_{st}:");
+            emit_compute_half_sm75(st, 0, out);
+            let _ = writeln!(out, "    @!%p16 bra L_SO_NOPF_B_{st};");
+            emit_stage_commit_a_sm75(nx, out);
+            emit_stage_load_b(&format!("PFB{st}"), nx, out);
             emit_advance_ptrs(out);
-            let _ = writeln!(out, "L_SO_NOPF_{st}:");
-            emit_compute_stage(st, out);
+            let _ = writeln!(out, "L_SO_NOPF_B_{st}:");
+            emit_compute_half_sm75(st, 1, out);
             let _ = writeln!(out, "    @!%p16 bra L_SO_KLOOP_DONE;");
-            emit_stage_commit_sm75(nx, out);
+            emit_stage_commit_b_sm75(nx, out);
             let _ = writeln!(out, "    bar.sync 0;");
         }
         let _ = writeln!(out, "    bra L_SO_KLOOP;");
@@ -725,7 +779,16 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
     }
 
     // ---- EPILOGUE STORE (coalesced v2.f32 fast path + scalar tail safety) ----
+    // Recompute thread/warp coords & reload p_out/p_m/p_n here so none are live across K-loop!
     let _ = writeln!(out, "L_SO_EPILOGUE:");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_out];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_m];");
+    let _ = writeln!(out, "    ld.param.u32 %r2, [p_n];");
+    let _ = writeln!(out, "    mov.u32 %r3, %tid.x;");
+    let _ = writeln!(out, "    shr.u32 %r6, %r3, 5;");
+    let _ = writeln!(out, "    and.b32 %r7, %r3, 31;");
+    let _ = writeln!(out, "    shr.u32 %r8, %r6, {warp_n_shift};");
+    let _ = writeln!(out, "    and.b32 %r9, %r6, {warp_n_mask};");
     let _ = writeln!(out, "    shr.u32 %r33, %r7, 2;"); // group = lane >> 2 (0..8)
     let _ = writeln!(out, "    and.b32 %r34, %r7, 3;"); // tid_in_grp = lane & 3
     let _ = writeln!(out, "    shl.b32 %r35, %r8, 5;");
@@ -785,6 +848,7 @@ fn emit_superopt_tc_entry(cfg: &SuperoptConfig, target: PtxTarget, out: &mut Str
 
     if cfg.persistent_cta_waves > 0 {
         let _ = writeln!(out, "    bar.sync 0;");
+        let _ = writeln!(out, "    mov.u32 %r55, %nctaid.x;");
         let _ = writeln!(out, "    add.u32 %r54, %r54, %r55;");
         let _ = writeln!(out, "    bra L_SO_PERS_LOOP;");
         let _ = writeln!(out, "L_SO_EXIT:");

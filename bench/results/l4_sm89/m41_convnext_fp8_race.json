@@ -1,0 +1,34 @@
+{
+  "gpu": "NVIDIA L4",
+  "arch": "sm_89",
+  "gradcheck": "PASSED",
+  "fp32_block_parity": {
+    "fwd": 2.384185791015625e-07,
+    "dx": 2.384185791015625e-07,
+    "dw_dw": 5.7220458984375e-06,
+    "dgrn": 1.430511474609375e-06,
+    "dw1": 3.814697265625e-06,
+    "dw2": 7.867813110351562e-06
+  },
+  "convnext_stage_race": {
+    "shape": [
+      16,
+      56,
+      56,
+      128
+    ],
+    "depth": 3,
+    "pytorch_fp32_ms": 84.15,
+    "pytorch_fp32_act_vram_mib": 1636.5,
+    "pytorch_amp_ms": 80.803,
+    "pytorch_amp_act_vram_mib": 1663.2,
+    "strata_ms": 18.686,
+    "strata_act_vram_mib": 388.2,
+    "speedup_vs_amp": 4.32,
+    "vram_ratio_vs_amp": 4.28
+  },
+  "fp8_delayed_scaling": {
+    "rel_quant_err": 0.02237,
+    "updated_scale": 17.5899
+  }
+}

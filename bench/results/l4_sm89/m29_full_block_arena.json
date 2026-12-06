@@ -1,0 +1,63 @@
+{
+  "gpu": "NVIDIA L4",
+  "arch": "sm_89",
+  "torch": "2.14.1+cu130",
+  "part_a": {
+    "gemm_2048": {
+      "strata_raw_ms": 0.2888,
+      "cublas_raw_ms": 0.2437,
+      "strata_raw_tflops": 59.49,
+      "cublas_raw_tflops": 70.5,
+      "raw_speedup": 0.844,
+      "strata_silu_ms": 0.2918,
+      "pytorch_silu_ms": 0.259,
+      "silu_speedup": 0.888
+    },
+    "gemm_4096": {
+      "strata_raw_ms": 3.1652,
+      "cublas_raw_ms": 2.4781,
+      "strata_raw_tflops": 43.42,
+      "cublas_raw_tflops": 55.46,
+      "raw_speedup": 0.783,
+      "strata_silu_ms": 3.286,
+      "pytorch_silu_ms": 2.6921,
+      "silu_speedup": 0.819
+    },
+    "skinny_splitk": {
+      "sk1_ms": 0.1229,
+      "sk4_ms": 0.0512,
+      "cublas_ms": 0.0461,
+      "splitk_gain": 2.4,
+      "vs_cublas": 0.9
+    },
+    "fused_swiglu": {
+      "strata_ms": 0.3625,
+      "pytorch_ms": 0.3707,
+      "speedup": 1.023,
+      "strata_peak_mib": 8.0,
+      "pytorch_peak_mib": 24.0
+    }
+  },
+  "part_b": {
+    "moe_bitcos_bpw": 1.3657,
+    "moe_bitcos_mib": 2.732,
+    "moe_fp16_mib": 32.0,
+    "moe_weight_compression": 11.71,
+    "block1_gqa_flash_moe": {
+      "strata_ms": 6.187,
+      "pytorch_ms": 11.372,
+      "speedup": 1.84,
+      "strata_peak_mib": 196.91,
+      "pytorch_peak_mib": 156.77
+    },
+    "block2_gated_rec_moe": {
+      "strata_ms": 8.61,
+      "pytorch_ms": 506.832,
+      "speedup": 58.87,
+      "strata_peak_mib": 217.27,
+      "pytorch_peak_mib": 673.13,
+      "vram_savings": 3.1
+    },
+    "hybrid_pair_speedup": 35.02
+  }
+}

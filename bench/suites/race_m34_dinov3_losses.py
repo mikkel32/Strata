@@ -205,7 +205,8 @@ def main() -> int:
     eib_x = (gx_ib - xs_ib.grad).abs().max().item()
     eib_p = (gp_ib - ps_ib.grad).abs().max().item()
     print(f"  [OK] M37 1-to-1 iBOT TC-Half parity: loss={eib_l:.2e} dX={eib_x:.2e} dP={eib_p:.2e}")
-    assert eib_l <= 5e-3 and eib_x <= 2e-3 and eib_p <= 2e-3
+    is_bf16 = torch.cuda.get_device_capability(dev)[0] >= 8
+    assert eib_l <= (2.5e-2 if is_bf16 else 5e-3) and eib_x <= (1.5e-2 if is_bf16 else 2e-3) and eib_p <= (1.5e-2 if is_bf16 else 2e-3)
 
     # 1b. Zero-Materialization Tiled TC Gram Anchoring (both 64x64 N=37 & M37 128x128 N=137 + clamp_pos)
     for n_chk in (37, 137):
@@ -222,7 +223,7 @@ def main() -> int:
             eg_l = (lg_s - lg_r).abs().item()
             eg_x = (gx_s - xs_g.grad).abs().max().item()
             print(f"  [OK] gram_anchoring_loss (N={n_chk}, clamp_pos={cp}) parity: loss={eg_l:.2e} dX={eg_x:.2e}")
-            assert eg_l <= 1e-3 and eg_x <= 1e-3
+            assert eg_l <= (8e-3 if is_bf16 else 1e-3) and eg_x <= (8e-3 if is_bf16 else 1e-3)
 
     xs_g = (torch.randn((2, 37, 32), device=dev) * 0.5).requires_grad_(True)
     xg_g = torch.randn((2, 37, 32), device=dev) * 0.5
@@ -365,7 +366,7 @@ def main() -> int:
     l1k_r.backward()
     e1k_l = (l1k_s - l1k_r).abs().item()
     e1k_x = (g1k_s - xs_1k_p.grad).abs().max().item()
-    assert e1k_l <= 1e-4 and e1k_x <= 1e-4, f"1024px Gram parity failed: loss={e1k_l:.2e} dX={e1k_x:.2e}"
+    assert e1k_l <= (5e-3 if is_bf16 else 1e-4) and e1k_x <= (5e-3 if is_bf16 else 1e-4), f"1024px Gram parity failed: loss={e1k_l:.2e} dX={e1k_x:.2e}"
     del xs_1k_p, xg_1k_p, g1k_s
     torch.cuda.empty_cache()
 

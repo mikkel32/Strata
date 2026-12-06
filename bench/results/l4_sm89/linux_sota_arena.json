@@ -1,0 +1,147 @@
+{
+  "gpu": "NVIDIA L4",
+  "sm_arch": "sm_89",
+  "dtype": "torch.bfloat16",
+  "torch_version": "2.14.1+cu130",
+  "triton_version": "3.8.0",
+  "has_flash_attn_pkg": false,
+  "hw_profile": {
+    "ordinal": 0,
+    "device_uuid": "GPU-daf67dcc-debb-5e36-3077-408bb16318c6",
+    "device_name": "NVIDIA L4",
+    "compute_major": 8,
+    "compute_minor": 9,
+    "sm_count": 58,
+    "cuda_cores_per_sm": 128,
+    "total_cuda_cores": 7424,
+    "warp_size": 32,
+    "max_threads_per_block": 1024,
+    "max_threads_per_sm": 1536,
+    "max_blocks_per_sm": 24,
+    "max_regs_per_block": 65536,
+    "max_regs_per_sm": 65536,
+    "max_sram_per_block": 49152,
+    "max_sram_per_block_optin": 101376,
+    "max_sram_per_sm": 102400,
+    "l2_cache_bytes": 50331648,
+    "mem_bus_width_bits": 192,
+    "mem_clock_khz": 6251000,
+    "sm_clock_khz": 2040000,
+    "total_vram_bytes": 23659151360,
+    "free_vram_bytes": 23255318528,
+    "measured_hbm_bw_gb_s": 322.84,
+    "measured_l2_bw_gb_s": 3572.45,
+    "measured_fp32_tflops": 26.396,
+    "measured_tc_tflops": 118.322,
+    "probe_wall_ms": 5.18,
+    "from_cache": false
+  },
+  "cat1_gemm": {
+    "gemm_2048": {
+      "strata_raw_ms": 0.2928,
+      "strata_raw_tflops": 58.67,
+      "cublas_raw_ms": 0.2396,
+      "cublas_raw_tflops": 71.7,
+      "strata_silu_ms": 0.2959,
+      "strata_silu_tflops": 58.05,
+      "eager_silu_ms": 0.2508,
+      "compile_max_autotune_silu_ms": 0.384
+    },
+    "gemm_4096": {
+      "strata_raw_ms": 2.2456,
+      "strata_raw_tflops": 61.2,
+      "cublas_raw_ms": 2.3982,
+      "cublas_raw_tflops": 57.31,
+      "strata_silu_ms": 3.2481,
+      "strata_silu_tflops": 42.31,
+      "eager_silu_ms": 2.6204,
+      "compile_max_autotune_silu_ms": 2.6788
+    },
+    "skinny_splitk_64x4096x1024": {
+      "strata_ms": 0.0502,
+      "cublas_ms": 0.043,
+      "compile_ms": 0.1894,
+      "vs_cublas": 0.857,
+      "vs_compile": 3.776
+    }
+  },
+  "cat2_flash_attn": {
+    "causal_D=64": {
+      "strata_fwd_ms": 0.2499,
+      "sdpa_fa2_fwd_ms": 0.1771,
+      "official_fa2_fwd_ms": null,
+      "strata_fwdbwd_ms": 1.45,
+      "sdpa_fa2_fwdbwd_ms": 0.8253,
+      "official_fa2_fwdbwd_ms": null,
+      "fwd_vs_sdpa": 0.709,
+      "fwdbwd_vs_sdpa": 0.569
+    },
+    "causal_D=128": {
+      "strata_fwd_ms": 0.4607,
+      "sdpa_fa2_fwd_ms": 0.3533,
+      "official_fa2_fwd_ms": null,
+      "strata_fwdbwd_ms": 3.8779,
+      "sdpa_fa2_fwdbwd_ms": 1.8575,
+      "official_fa2_fwdbwd_ms": null,
+      "fwd_vs_sdpa": 0.767,
+      "fwdbwd_vs_sdpa": 0.479
+    }
+  },
+  "cat3_ibot_65k": {
+    "strata_ms": 8.9728,
+    "strata_vram_mib": 82.52,
+    "eager_ms": 62.0426,
+    "eager_vram_mib": 1378.01,
+    "compile_ms": 17.857,
+    "compile_vram_mib": 0.0,
+    "vs_eager": 6.915,
+    "vs_compile": 1.99,
+    "vram_vs_eager": 16.7
+  },
+  "cat4_gram": {
+    "512px_B16_N1024": {
+      "strata_ms": 3.7868,
+      "strata_vram_mib": 48.06,
+      "eager_ms": 17.6492,
+      "eager_vram_mib": 416.13,
+      "compile_ms": 4.8501,
+      "compile_vram_mib": 0.0,
+      "vs_eager": 4.661,
+      "vs_compile": 1.281,
+      "vram_vs_eager": 8.658
+    },
+    "1024px_B4_N4096": {
+      "strata_ms": 9.7229,
+      "strata_vram_mib": 48.06,
+      "eager_ms": 45.5332,
+      "eager_vram_mib": 1536.13,
+      "compile_ms": 15.0733,
+      "compile_vram_mib": 0.0,
+      "vs_eager": 4.683,
+      "vs_compile": 1.55,
+      "vram_vs_eager": 31.96
+    }
+  },
+  "cat5_convnext_v2_stage1": {
+    "strata_ms": 18.6855,
+    "strata_vram_mib": 399.47,
+    "eager_ms": 80.8284,
+    "eager_vram_mib": 1676.91,
+    "compile_ms": 16.6892,
+    "compile_vram_mib": null,
+    "vs_eager": 4.326,
+    "vs_compile": 0.893,
+    "vram_vs_eager": 4.198
+  },
+  "cat6_vit_b16_12l_b16": {
+    "strata_ms": 200.8596,
+    "strata_vram_mib": 2801.61,
+    "eager_ms": 288.3354,
+    "eager_vram_mib": 4542.07,
+    "compile_ms": 213.8342,
+    "compile_vram_mib": 34.22,
+    "vs_eager": 1.436,
+    "vs_compile": 1.065,
+    "vram_vs_eager": 1.621
+  }
+}

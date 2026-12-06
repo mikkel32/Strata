@@ -266,6 +266,46 @@ def main() -> int:
         f"updated_scale={next_scale:.3f}, amax_reset=0.0 PASS"
     )
 
+    # ------------------------------------------------------------------
+    # 4. Regression Proof: StrataFusedAdamW + StrataJaggedTernaryMoE eval()/train() UAF Guard
+    # ------------------------------------------------------------------
+    torch.manual_seed(4109)
+    moe_reg = strata_torch.StrataJaggedTernaryMoE(
+        d_model=128, d_expert=128, num_experts=4, top_k=2, codec="twobit"
+    ).to(dev)
+    opt_reg = strata_torch.StrataFusedAdamW(
+        moe_reg.parameters(), lr=1e-3, weight_decay=0.01, max_grad_norm=1.0, modules=moe_reg
+    )
+    x_reg = torch.randn((32, 128), device=dev, dtype=torch.float32) * 0.25
+    # Prime optimizer + descriptors on step 0, record raw GPU pointers of packed buffers
+    opt_reg.zero_grad()
+    y0, lb0 = moe_reg(x_reg, return_aux_loss=True)
+    (y0.pow(2).mean() + 0.01 * lb0).backward()
+    opt_reg.step()
+    p_up_u8 = moe_reg._cache["up_u8"].data_ptr()
+    p_dn_u8 = moe_reg._cache["dn_u8"].data_ptr()
+    p_g_up = moe_reg._cache["g_up_meta"].data_ptr()
+    p_g_dn = moe_reg._cache["g_dn_meta"].data_ptr()
+    # Interleave eval() + no_grad validation + train() + opt.step() for 5 steps
+    for st_i in range(5):
+        moe_reg.eval()
+        with torch.no_grad():
+            ye = moe_reg(x_reg)
+            assert torch.isfinite(ye).all(), f"Non-finite eval output at iter {st_i}"
+        moe_reg.train()
+        opt_reg.zero_grad()
+        yt, lbt = moe_reg(x_reg, return_aux_loss=True)
+        assert torch.isfinite(yt).all(), f"Non-finite train output at iter {st_i}"
+        (yt.pow(2).mean() + 0.01 * lbt).backward()
+        opt_reg.step()
+        assert moe_reg._cache["up_u8"].data_ptr() == p_up_u8, "up_u8 pointer drifted across eval()/train()!"
+        assert moe_reg._cache["dn_u8"].data_ptr() == p_dn_u8, "dn_u8 pointer drifted across eval()/train()!"
+        assert moe_reg._cache["g_up_meta"].data_ptr() == p_g_up, "g_up_meta pointer drifted across eval()/train()!"
+        assert moe_reg._cache["g_dn_meta"].data_ptr() == p_g_dn, "g_dn_meta pointer drifted across eval()/train()!"
+        for p_chk in moe_reg.parameters():
+            assert torch.isfinite(p_chk).all(), f"Non-finite MoE param at iter {st_i}"
+    print("  [OK] M41 StrataFusedAdamW + MoE eval()/train() zero-UAF pointer-stability regression PASSED")
+
     assert spd_vs_amp >= 2.5, f"ConvNeXt-V2 speedup vs AMP {spd_vs_amp:.2f}x < 2.5x gate"
     assert vram_vs_amp >= 2.0, f"ConvNeXt-V2 VRAM savings vs AMP {vram_vs_amp:.2f}x < 2.0x gate"
 

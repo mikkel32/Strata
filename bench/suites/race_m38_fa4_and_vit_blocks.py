@@ -153,8 +153,14 @@ def finite_diff_check(
     return max_rel
 
 
+def _hdtype(dev: torch.device) -> torch.dtype:
+    return torch.bfloat16 if torch.cuda.get_device_capability(dev)[0] >= 8 else torch.float16
+
+
 def test_universal_head_dims(dev: torch.device) -> None:
     print("\n=== [1] FA4 Universal Head Dims D = 64, 80, 96, 128 Parity + Live CUDA Gradcheck ===")
+    hd = _hdtype(dev)
+    is_bf16 = hd == torch.bfloat16
     torch.manual_seed(3801)
     cu = torch.tensor([0, 41, 114, 151], dtype=torch.int32, device=dev)  # unaligned crops!
     tot = int(cu[-1].item())
@@ -169,7 +175,7 @@ def test_universal_head_dims(dev: torch.device) -> None:
         heads = 4
         inv_freq = build_2d_rope_inv_freq(hdim, 100.0, device=dev)
         # Packed QKV zero-copy test!
-        qkv = (torch.randn((tot, 3, heads, hdim), device=dev, dtype=torch.float16) * 0.35).requires_grad_(True)
+        qkv = (torch.randn((tot, 3, heads, hdim), device=dev, dtype=hd) * 0.35).requires_grad_(True)
         q_ref = qkv[:, 0].detach().double().requires_grad_(True)
         k_ref = qkv[:, 1].detach().double().requires_grad_(True)
         v_ref = qkv[:, 2].detach().double().requires_grad_(True)
@@ -197,14 +203,14 @@ def test_universal_head_dims(dev: torch.device) -> None:
         fd_varlen = finite_diff_check(
             lambda qq, kk, vv: varlen_vit_attention_rope(qq, kk, vv, cu_s, tm_s, co_s, inv_freq, bwd_tile_map=btm_s),
             [q_sep, k_sep, v_sep],
-            eps=2e-2,
+            eps=5e-2 if is_bf16 else 2e-2,
             n_dirs=3,
         )
 
         # Also test causal GQA flash_attention_tc for all 4 head dims!
-        qf = (torch.randn((2, 4, 69, hdim), device=dev, dtype=torch.float16) * 0.35).requires_grad_(True)
-        kf = (torch.randn((2, 2, 69, hdim), device=dev, dtype=torch.float16) * 0.35).requires_grad_(True)
-        vf = (torch.randn((2, 2, 69, hdim), device=dev, dtype=torch.float16) * 0.35).requires_grad_(True)
+        qf = (torch.randn((2, 4, 69, hdim), device=dev, dtype=hd) * 0.35).requires_grad_(True)
+        kf = (torch.randn((2, 2, 69, hdim), device=dev, dtype=hd) * 0.35).requires_grad_(True)
+        vf = (torch.randn((2, 2, 69, hdim), device=dev, dtype=hd) * 0.35).requires_grad_(True)
         of_s = flash_attention_tc(qf, kf, vf, causal=True)
         qf_r = qf.detach().double().requires_grad_(True)
         kf_r = kf.detach().double().requires_grad_(True)
@@ -224,9 +230,12 @@ def test_universal_head_dims(dev: torch.device) -> None:
             f"  D={hdim:<3} | VarlenPacked fwd={fwd_err:.2e} dQ={dq_err:.2e} dK={dk_err:.2e} dV={dv_err:.2e} fd={fd_varlen:.2e} "
             f"| FA4-GQA fwd={fa_fwd_err:.2e} dQ={fa_dq:.2e} dK={fa_dk:.2e} dV={fa_dv:.2e}"
         )
-        assert fwd_err < 3e-3 and dq_err < 6e-3 and dk_err < 6e-3 and dv_err < 6e-3
-        assert fa_fwd_err < 3e-3 and fa_dq < 6e-3 and fa_dk < 1e-2 and fa_dv < 1e-2
-        assert fd_varlen < 5e-2, f"Varlen FA4 D={hdim} finite-diff rel err too high: {fd_varlen}"
+        f_tol = 1.2e-2 if is_bf16 else 3e-3
+        g_tol = 3.0e-2 if is_bf16 else 6e-3
+        kv_tol = 3.5e-2 if is_bf16 else 1e-2
+        assert fwd_err < f_tol and dq_err < g_tol and dk_err < g_tol and dv_err < g_tol
+        assert fa_fwd_err < f_tol and fa_dq < g_tol and fa_dk < kv_tol and fa_dv < kv_tol
+        assert fd_varlen < (8e-2 if is_bf16 else 5e-2), f"Varlen FA4 D={hdim} finite-diff rel err too high: {fd_varlen}"
 
 
 def test_super_fused_vit_ops(dev: torch.device) -> None:
@@ -285,16 +294,18 @@ def test_super_fused_vit_ops(dev: torch.device) -> None:
             print(f"  vit_ls_dp_res_ln (dp=0.25): central-FD rel_err={fd_dp:.2e} [PASS]")
 
     # 2b. vit_fused_mlp (128x128 TC FC1+Bias+GELU + FC2 + zero-m1-storage recompute!)
-    xm = (torch.randn((n, d), device=dev, dtype=torch.float16) * 0.4).requires_grad_(True)
+    hd = _hdtype(dev)
+    is_bf16 = hd == torch.bfloat16
+    xm = (torch.randn((n, d), device=dev, dtype=hd) * 0.4).requires_grad_(True)
     w1 = (torch.randn((n_mlp, d), device=dev, dtype=torch.float32) * 0.08).requires_grad_(True)
     b1 = (torch.randn((n_mlp,), device=dev, dtype=torch.float32) * 0.1).requires_grad_(True)
     w2 = (torch.randn((d, n_mlp), device=dev, dtype=torch.float32) * 0.08).requires_grad_(True)
 
     ym_s = vit_fused_mlp(xm, w1, b1, w2)
     xr = xm.detach().double().requires_grad_(True)
-    w1r = w1.detach().to(torch.float16).double().requires_grad_(True)
+    w1r = w1.detach().to(hd).double().requires_grad_(True)
     b1r = b1.detach().double().requires_grad_(True)
-    w2r = w2.detach().to(torch.float16).double().requires_grad_(True)
+    w2r = w2.detach().to(hd).double().requires_grad_(True)
     ym_r = F.linear(F.gelu(F.linear(xr, w1r, b1r), approximate="tanh"), w2r)
     gym = torch.randn_like(ym_s) * 0.4
     ym_s.backward(gym)
@@ -307,7 +318,7 @@ def test_super_fused_vit_ops(dev: torch.device) -> None:
         (b1.grad.double() - b1r.grad).abs().max().item(),
         (w2.grad.double() - w2r.grad).abs().max().item(),
     ]
-    assert max(mlp_errs) < 5e-3, f"vit_fused_mlp parity failed: {mlp_errs}"
+    assert max(mlp_errs) < (3e-2 if is_bf16 else 5e-3), f"vit_fused_mlp parity failed: {mlp_errs}"
     # Verify eval/no_grad zero-pre path matches training output identically!
     with torch.no_grad():
         ym_eval = vit_fused_mlp(xm.detach(), w1.detach(), b1.detach(), w2.detach())
@@ -315,15 +326,15 @@ def test_super_fused_vit_ops(dev: torch.device) -> None:
     print(f"  vit_fused_mlp (128x128 TC + m1-recompute): max_err={max(mlp_errs):.2e}, eval_bit_exact=True [PASS]")
 
     # 2c. vit_swiglu & vit_swiglu_ffn
-    xs = (torch.randn((n, d), device=dev, dtype=torch.float16) * 0.35).requires_grad_(True)
+    xs = (torch.randn((n, d), device=dev, dtype=hd) * 0.35).requires_grad_(True)
     wg = (torch.randn((n_mlp, d), device=dev, dtype=torch.float32) * 0.08).requires_grad_(True)
     wu = (torch.randn((n_mlp, d), device=dev, dtype=torch.float32) * 0.08).requires_grad_(True)
     wd = (torch.randn((d, n_mlp), device=dev, dtype=torch.float32) * 0.08).requires_grad_(True)
     ys_s = vit_swiglu_ffn(xs, wg, wu, wd)
     xsr = xs.detach().double().requires_grad_(True)
-    wgr = wg.detach().to(torch.float16).double().requires_grad_(True)
-    wur = wu.detach().to(torch.float16).double().requires_grad_(True)
-    wdr = wd.detach().to(torch.float16).double().requires_grad_(True)
+    wgr = wg.detach().to(hd).double().requires_grad_(True)
+    wur = wu.detach().to(hd).double().requires_grad_(True)
+    wdr = wd.detach().to(hd).double().requires_grad_(True)
     ys_r = F.linear(F.silu(F.linear(xsr, wgr)) * F.linear(xsr, wur), wdr)
     gys = torch.randn_like(ys_s) * 0.4
     ys_s.backward(gys)
@@ -335,7 +346,7 @@ def test_super_fused_vit_ops(dev: torch.device) -> None:
         (wu.grad.double() - wur.grad).abs().max().item(),
         (wd.grad.double() - wdr.grad).abs().max().item(),
     ]
-    assert max(sw_errs) < 4e-3, f"vit_swiglu_ffn parity failed: {sw_errs}"
+    assert max(sw_errs) < (3e-2 if is_bf16 else 4e-3), f"vit_swiglu_ffn parity failed: {sw_errs}"
     g0 = torch.randn((n, d), device=dev, dtype=torch.float32)
     u0 = torch.randn((n, d), device=dev, dtype=torch.float32)
     fd_sw = finite_diff_check(lambda a0, b0: vit_swiglu(a0, b0), [g0, u0], eps=2e-3, n_dirs=4)
@@ -407,9 +418,10 @@ class PyTorchDenseViTB(nn.Module):
         coords_l: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         # Compute live 2D Axial RoPE from coords inside forward (matching Strata's live coord RoPE!)
-        cos_g, sin_g = precompute_batched_rope(coords_g, self.inv_freq, torch.float16)
-        cos_l, sin_l = precompute_batched_rope(coords_l, self.inv_freq, torch.float16)
-        with torch.amp.autocast("cuda", dtype=torch.float16):
+        hd = _hdtype(x_g.device)
+        cos_g, sin_g = precompute_batched_rope(coords_g, self.inv_freq, hd)
+        cos_l, sin_l = precompute_batched_rope(coords_l, self.inv_freq, hd)
+        with torch.amp.autocast("cuda", dtype=hd):
             for i, m in enumerate(self.blocks):
                 dp = self.dpr[i]
                 # Global crops [Bg, Lg, D]
@@ -483,17 +495,18 @@ def race_varlen_attn_and_vit_b16(dev: torch.device) -> None:
     coords = torch.cat(coords_packed, dim=0).contiguous()
     tm = build_varlen_tile_map(cu, 64, lpt_sort=True)
     inv_freq = build_2d_rope_inv_freq(hdim, 100.0, device=dev)
-    cos_g, sin_g = precompute_batched_rope(coords_g, inv_freq, torch.float16)
-    cos_l, sin_l = precompute_batched_rope(coords_l, inv_freq, torch.float16)
+    hd = _hdtype(dev)
+    cos_g, sin_g = precompute_batched_rope(coords_g, inv_freq, hd)
+    cos_l, sin_l = precompute_batched_rope(coords_l, inv_freq, hd)
 
     print(f"\n=== [3] Live Race #1: Varlen 2D-RoPE ViT Attention ({tot} tokens, H={heads}, D={hdim}) ===")
-    qkv_s = (torch.randn((tot, 3, heads, hdim), device=dev, dtype=torch.float16) * 0.25).requires_grad_(True)
-    dout_s = torch.randn((tot, heads, hdim), device=dev, dtype=torch.float16) * 0.25
+    qkv_s = (torch.randn((tot, 3, heads, hdim), device=dev, dtype=hd) * 0.25).requires_grad_(True)
+    dout_s = torch.randn((tot, heads, hdim), device=dev, dtype=hd) * 0.25
 
-    qkv_g = (torch.randn((bg, l_g, 3, heads, hdim), device=dev, dtype=torch.float16) * 0.25).requires_grad_(True)
-    qkv_l = (torch.randn((bl, l_l, 3, heads, hdim), device=dev, dtype=torch.float16) * 0.25).requires_grad_(True)
-    dout_g = torch.randn((bg, heads, l_g, hdim), device=dev, dtype=torch.float16) * 0.25
-    dout_l = torch.randn((bl, heads, l_l, hdim), device=dev, dtype=torch.float16) * 0.25
+    qkv_g = (torch.randn((bg, l_g, 3, heads, hdim), device=dev, dtype=hd) * 0.25).requires_grad_(True)
+    qkv_l = (torch.randn((bl, l_l, 3, heads, hdim), device=dev, dtype=hd) * 0.25).requires_grad_(True)
+    dout_g = torch.randn((bg, heads, l_g, hdim), device=dev, dtype=hd) * 0.25
+    dout_l = torch.randn((bl, heads, l_l, hdim), device=dev, dtype=hd) * 0.25
 
     def strata_attn_fwd():
         with torch.no_grad():
@@ -554,8 +567,8 @@ def race_varlen_attn_and_vit_b16(dev: torch.device) -> None:
     b_par = 4
     bg_p, bl_p = b_par * n_g, b_par * n_l
     tot_p = bg_p * l_g + bl_p * l_l
-    xg_p = torch.randn((bg_p, l_g, embed_dim), device=dev, dtype=torch.float16) * 0.2
-    xl_p = torch.randn((bl_p, l_l, embed_dim), device=dev, dtype=torch.float16) * 0.2
+    xg_p = torch.randn((bg_p, l_g, embed_dim), device=dev, dtype=hd) * 0.2
+    xl_p = torch.randn((bl_p, l_l, embed_dim), device=dev, dtype=hd) * 0.2
     x_pack_list = []
     cu_p = [0]
     co_p_list = []
@@ -583,8 +596,8 @@ def race_varlen_attn_and_vit_b16(dev: torch.device) -> None:
     cu_pt = torch.tensor(cu_p, dtype=torch.int32, device=dev)
     co_pt = torch.cat(co_p_list, dim=0).contiguous()
     tm_pt = build_varlen_tile_map(cu_pt, 64, lpt_sort=True)
-    cg_p, sg_p = precompute_batched_rope(coords_g[:bg_p], inv_freq, torch.float16)
-    cl_p, sl_p = precompute_batched_rope(coords_l[:bl_p], inv_freq, torch.float16)
+    cg_p, sg_p = precompute_batched_rope(coords_g[:bg_p], inv_freq, hd)
+    cl_p, sl_p = precompute_batched_rope(coords_l[:bl_p], inv_freq, hd)
 
     with torch.no_grad():
         ys_p = strata_bb.forward_tokens(x_pack_p, cu_pt, tm_pt, co_pt, use_half_linear=True)
@@ -632,10 +645,10 @@ def race_varlen_attn_and_vit_b16(dev: torch.device) -> None:
         t2c_r = torch.tensor(t2c_list, dtype=torch.int32, device=dev)
         tm_r = build_varlen_tile_map(cu_r, 64, lpt_sort=True)
 
-        x_sr = torch.randn((tot_r, embed_dim), device=dev, dtype=torch.float16) * 0.2
-        dy_sr = torch.randn((tot_r, embed_dim), device=dev, dtype=torch.float16) * 0.05
-        xg_r = torch.randn((bg_r, l_g, embed_dim), device=dev, dtype=torch.float16) * 0.2
-        xl_r = torch.randn((bl_r, l_l, embed_dim), device=dev, dtype=torch.float16) * 0.2
+        x_sr = torch.randn((tot_r, embed_dim), device=dev, dtype=hd) * 0.2
+        dy_sr = torch.randn((tot_r, embed_dim), device=dev, dtype=hd) * 0.05
+        xg_r = torch.randn((bg_r, l_g, embed_dim), device=dev, dtype=hd) * 0.2
+        xl_r = torch.randn((bl_r, l_l, embed_dim), device=dev, dtype=hd) * 0.2
         dyg_r = torch.randn_like(xg_r) * 0.05
         dyl_r = torch.randn_like(xl_r) * 0.05
 

@@ -1,0 +1,73 @@
+{
+  "gpu": "NVIDIA L4",
+  "track_a_real_lm": {
+    "config": {
+      "name": "290m-l4-real-lm",
+      "vocab": 32768,
+      "d_model": 768,
+      "num_layers": 6,
+      "heads_q": 12,
+      "heads_kv": 4,
+      "num_experts": 16,
+      "d_expert": 1536,
+      "batch": 6,
+      "seq": 512
+    },
+    "dataset": {
+      "source": "tinyshakespeare-real",
+      "tokenizer": "tiktoken-gpt2-bpe",
+      "train_tokens": 301966,
+      "val_tokens": 36059
+    },
+    "params_m": 288.73,
+    "steps": 300,
+    "total_tokens": 921600,
+    "elapsed_sec": 50.248,
+    "tok_per_sec": 18341.2,
+    "loss_step1": 10.5608,
+    "loss_final": 4.7282,
+    "grad_norm_mean": 1.476,
+    "grad_norm_max": 10.3579,
+    "val_ppl_init": 37853.46,
+    "val_ppl_final": 137.34,
+    "peak_vram_mib": 6807.58,
+    "vram_drift_mib": 0.8,
+    "ckpt_resume_ce_diff": 4.00543212890625e-05,
+    "ste_init": {
+      "frac_zero": 0.3101,
+      "frac_pos": 0.345,
+      "frac_neg": 0.345,
+      "mean_gamma": 0.024575
+    },
+    "ste_final": {
+      "frac_zero": 0.31,
+      "frac_pos": 0.3449,
+      "frac_neg": 0.3451,
+      "mean_gamma": 0.024618
+    }
+  },
+  "track_b_real_dinov3": {
+    "dataset": "CIFAR-10-real-128px",
+    "params_m": 131.82,
+    "batch_imgs": 16,
+    "crops_per_step": 160,
+    "steps": 120,
+    "elapsed_sec": 47.213,
+    "images_per_sec": 40.67,
+    "crops_per_sec": 406.7,
+    "loss_step1": 23.3363,
+    "loss_final": 22.1513,
+    "peak_vram_mib": 5430.54,
+    "vram_drift_mib": 0.0,
+    "eval_step0": {
+      "knn_acc": 0.2305,
+      "linear_acc": 0.2402,
+      "eff_rank": 2.77
+    },
+    "eval_final": {
+      "knn_acc": 0.2852,
+      "linear_acc": 0.2695,
+      "eff_rank": 5.81
+    }
+  }
+}

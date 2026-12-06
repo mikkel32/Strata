@@ -451,6 +451,20 @@ def build_execution_plan(
             "cmd": [python_exe, "bench/sota_cage_match.py"],
         }
     )
+    plan.append(
+        {
+            "id": "arena_linux_compile_triton_fa2",
+            "desc": "Live Linux SOTA Arena vs torch.compile(max-autotune) + Triton + FlashAttn-2",
+            "cmd": [python_exe, "bench/linux_sota_arena.py"],
+        }
+    )
+    plan.append(
+        {
+            "id": "train_real_scale_cloud",
+            "desc": "Live Real-Data 400M Hybrid MoE LM + Real-Image 131.8M ViT-B/16 DINOv3 Training",
+            "cmd": [python_exe, "examples/train_real_scale_cloud.py"],
+        }
+    )
     return plan
 
 
@@ -549,7 +563,9 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
         "bench/train_dinov3_vs_pytorch.py",
         "bench/time_to_quality_dinov3.py",
         "bench/sota_cage_match.py",
+        "bench/linux_sota_arena.py",
         "examples/train_dinov3_vision.py",
+        "examples/train_real_scale_cloud.py",
         "crates/strata-cli/tests/m21_hopper_blackwell.rs",
         "crates/strata-cli/tests/m27_flash_attn_tc.rs",
         "crates/strata-cli/tests/m28_bitcos_and_recurrence.rs",
