@@ -921,6 +921,22 @@ class StrataLib:
         ]
         c.strata_py_basis_moe_pack_sparse.restype = _C_I32
 
+        # Milestone 48: Fused Block-Scaled 8-Bit AdamW & Muon with Philox-4x32-7 Stochastic Rounding
+        c.strata_py_adamw_8bit_sr_step.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32,
+            _C_F32, _C_F32, _C_F32, _C_F32, _C_F32,
+            _C_U64,
+        ]
+        c.strata_py_adamw_8bit_sr_step.restype = _C_I32
+
+        c.strata_py_muon_8bit_sr_step.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32,
+            _C_U64,
+        ]
+        c.strata_py_muon_8bit_sr_step.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

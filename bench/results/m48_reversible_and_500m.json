@@ -1,0 +1,46 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "reversible": {
+    "gradcheck_passed": true,
+    "bit_exact_24l_drift": 0.0,
+    "rev_act_mib": {
+      "4": 4.0,
+      "8": 4.0,
+      "16": 4.0,
+      "32": 4.0
+    },
+    "std_act_mib": {
+      "4": 48.0,
+      "8": 94.0,
+      "16": 190.0,
+      "32": 382.0
+    },
+    "compression_32l": 95.5
+  },
+  "convergence_200step": {
+    "params_m": 90.24,
+    "steps": 200,
+    "fp32_tok_s": 7460.1,
+    "m48_tok_s": 7068.2,
+    "fp32_peak_mib": 1765.5,
+    "m48_peak_mib": 1470.8,
+    "fp32_opt_mib": 688.5,
+    "m48_opt_mib": 174.8,
+    "opt_vram_compression": 3.94,
+    "fp32_val_ppl": 1120.78,
+    "m48_val_ppl": 1122.11,
+    "muon8_compression": 3.94,
+    "subspace_compression": 10.67
+  },
+  "live_500m_on_8gb": {
+    "total_params": 566490224,
+    "total_params_m": 566.49,
+    "steps": 50,
+    "peak_vram_gib": 5.327,
+    "opt_state_gib": 1.072,
+    "tok_s": 1799.1,
+    "loss_step0": 10.4854,
+    "loss_step24": 5.391,
+    "loss_step49": 6.261
+  }
+}

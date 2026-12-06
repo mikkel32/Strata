@@ -3424,4 +3424,113 @@ impl<'a> GpuKernelLib<'a> {
             &mut params,
         )
     }
+
+    /// M48 Fused Block-Scaled (`B=256`) 8-Bit AdamW with Philox-4x32-7 Stochastic Rounding & Optional Half Mirror.
+    #[allow(clippy::too_many_arguments)]
+    pub fn adamw_8bit_sr_step_async(
+        &self,
+        w_f32: &DeviceBuffer,
+        g_f32: &DeviceBuffer,
+        m_i8: &DeviceBuffer,
+        sv_u8: &DeviceBuffer,
+        scale_m_f32: &DeviceBuffer,
+        scale_sv_f32: &DeviceBuffer,
+        w_half: Option<&DeviceBuffer>,
+        n: u32,
+        step: u32,
+        seed: u32,
+        half_mode: u32,
+        lr: f32,
+        beta1: f32,
+        beta2: f32,
+        eps: f32,
+        wd: f32,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 {
+            return Ok(());
+        }
+        let s = step.max(1) as i32;
+        let bc1 = (1.0_f64 - f64::from(beta1).powi(s)).max(1e-12);
+        let bc2 = (1.0_f64 - f64::from(beta2).powi(s)).max(1e-12);
+        let mut inv_bc1 = (1.0_f64 / bc1) as f32;
+        let mut inv_sqrt_bc2 = (1.0_f64 / bc2.sqrt()) as f32;
+        let mut p0 = w_f32.as_device_ptr();
+        let mut p1 = g_f32.as_device_ptr();
+        let mut p2 = m_i8.as_device_ptr();
+        let mut p3 = sv_u8.as_device_ptr();
+        let mut p4 = scale_m_f32.as_device_ptr();
+        let mut p5 = scale_sv_f32.as_device_ptr();
+        let mut p6 = w_half.map_or(0_u64, DeviceBuffer::as_device_ptr);
+        let (mut pn, mut pstep, mut pseed, mut phm) =
+            (n, step, seed, if p6 == 0 { 0 } else { half_mode });
+        let (mut plr, mut pb1, mut pb2, mut peps, mut pwd) = (lr, beta1, beta2, eps, wd);
+        let mut params: [*mut c_void; 18] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pstep as *mut u32).cast(),
+            (&mut pseed as *mut u32).cast(),
+            (&mut phm as *mut u32).cast(),
+            (&mut plr as *mut f32).cast(),
+            (&mut pb1 as *mut f32).cast(),
+            (&mut pb2 as *mut f32).cast(),
+            (&mut peps as *mut f32).cast(),
+            (&mut pwd as *mut f32).cast(),
+            (&mut inv_bc1 as *mut f32).cast(),
+            (&mut inv_sqrt_bc2 as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_adamw_8bit_sr_step",
+            (n.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M48 Fused Block-Scaled (`B=256`) 8-Bit Muon Nesterov Momentum Buffer Update with Philox-4x32-7 SR.
+    #[allow(clippy::too_many_arguments)]
+    pub fn muon_8bit_sr_step_async(
+        &self,
+        g_f32: &DeviceBuffer,
+        buf_i8: &DeviceBuffer,
+        scale_buf_f32: &DeviceBuffer,
+        out_g_f32: &DeviceBuffer,
+        n: u32,
+        step: u32,
+        seed: u32,
+        nesterov: bool,
+        momentum: f32,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 {
+            return Ok(());
+        }
+        let mut p0 = g_f32.as_device_ptr();
+        let mut p1 = buf_i8.as_device_ptr();
+        let mut p2 = scale_buf_f32.as_device_ptr();
+        let mut p3 = out_g_f32.as_device_ptr();
+        let (mut pn, mut pstep, mut pseed, mut pnest) = (n, step, seed, u32::from(nesterov));
+        let mut pmom = momentum;
+        let mut params: [*mut c_void; 9] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pstep as *mut u32).cast(),
+            (&mut pseed as *mut u32).cast(),
+            (&mut pnest as *mut u32).cast(),
+            (&mut pmom as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_muon_8bit_sr_step",
+            (n.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
 }

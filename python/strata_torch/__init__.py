@@ -99,6 +99,14 @@ if TORCH_OPS_REGISTERED:
         strata_zip_encode,
         strata_zip_gemv,
     )
+    from .reversible import ReversibleCouplingBlock, ReversibleStack
+    from .optim import (
+        Strata8BitAdamW,
+        Strata8BitMuon,
+        StrataFusedAdamW,
+        StrataMuon,
+        StrataSubspaceAdamW,
+    )
     from .ops import (
         chunked_cross_entropy,
         flash_attention,
@@ -223,7 +231,12 @@ if TORCH_OPS_REGISTERED:
         "fp8_delayed_scale_update",
         "fp8_dequant",
         "StrataBasisMoE",
+        "Strata8BitAdamW",
+        "Strata8BitMuon",
+        "StrataSubspaceAdamW",
         "StrataZipTensor",
+        "ReversibleCouplingBlock",
+        "ReversibleStack",
         "basis_moe_factorize",
         "fp8_quant_1x128",
         "fp8_quant_128x128",

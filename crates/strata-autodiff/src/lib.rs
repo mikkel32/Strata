@@ -1,11 +1,15 @@
 pub mod error;
 pub mod remat;
+pub mod reversible;
 pub mod trace;
 pub mod vjp;
 mod vjp_ops;
 
 pub use error::AutodiffError;
 pub use remat::{RematPlan, SavedTensorInfo, simulate_saved_activation_hbm};
+pub use reversible::{
+    ReversibleGradReport, ReversibleStage, detect_reversible_stages, differentiate_reversible,
+};
 pub use vjp::{GradConfig, GradReport, differentiate};
 
 #[cfg(test)]

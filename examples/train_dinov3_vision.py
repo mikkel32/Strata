@@ -287,7 +287,7 @@ def main() -> int:
     sa0, ta0, sm0, si0, ti0 = strata_torch.sample_fixed_aug_and_masks(layout, 128, 128, gen, dev)
     trainer.capture_step_graph(train_gpu[:B], sa0, ta0, sm0, si0, ti0, layout, warmup_steps=2)
 
-    total_steps = 450
+    total_steps = 550
     losses: list[float] = []
     t0 = time.perf_counter()
     for step in range(total_steps):
@@ -312,7 +312,7 @@ def main() -> int:
             trainer.refresh_gram_teacher(mode="fp16")
             trainer.capture_step_graph(xb, sa, ta, sm, si, ti, layout, warmup_steps=1)
 
-        if (step + 1) in (50, 100, 200, 300, 400, 450):
+        if (step + 1) in (50, 100, 200, 300, 400, 550):
             avg_recent = sum(losses[-20:]) / min(len(losses), 20)
             print(
                 f"  [Step {step+1:3d}/{total_steps}] loss_avg20={avg_recent:.4f} "

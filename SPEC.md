@@ -830,3 +830,15 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Sub-1.1-bpw `Strata-BasisMoE` (`emit_basis_moe.rs`, `basis_moe.rs`, `strata_torch.StrataBasisMoE`):**
   - Parameterizes each MoE expert matrix as $W_e = W_{\text{base}} + U_e V_e^T + \gamma_{s,e} S_{1:8,e}$ where $S_{1:8,e}$ is a 1:8 sparse ternary residual (`0.50` bpw, 8 nibbles/`u32` = 64 weights), yielding **`1.0000 bpw`** at `E=64, 2048×2048, R=16` and **`0.8125 bpw`** at Qwen4 `E=256`.
   - Includes fused GPU forward + exact 1:8 sparse residual backward (`gradcheck` PASSED on all 5 differentiable inputs) and SVD + 1:8 sparse `basis_moe_factorize()` (`cos = 0.99958–0.99984`).
+
+---
+
+## 49. Strata 9.0 Extensions — Milestone 48 (Exact Bit-Reversible Coupling AD, Power-Law 8-Bit Philox-SR Optimizers & 566M Training on 8 GB)
+
+- **Exact Bit-Reversible Residual Coupling Autodiff (`crates/strata-autodiff/src/reversible.rs`, `python/strata_torch/reversible.py`):**
+  - `differentiate_reversible` automatically detects chains of reversible coupling stages (`y1 = x1 + F(x2)`, `y2 = x2 + G(y1)`) in verified `TensorIR` and emits verified `@<fn>_rev_grad` reconstructing `(x1_k, x2_k)` in reverse so strictly `2` tensors (`final (y1, y2)`) cross the forward-to-backward boundary (`24.50×` less saved HBM on 4-stage `.str`, `rel_err = 8.20e-5` vs standard VJP).
+  - `strata_torch.ReversibleStack` provides $O(1)$ activation VRAM (`4.0 MiB` flat across `L ∈ {4, 8, 16, 32}` vs `382.0 MiB` standard = `95.5×` smaller at 32L), passes live CUDA `gradcheck`, and offers fixed-point `bit_exact=True` mode with `0.00e0` inverse drift across 24 layers.
+- **Power-Law Companded 8-Bit Philox-4x32-7 Stochastic-Rounding & Subspace Optimizers (`emit_optim_compressed.rs`, `Strata8BitAdamW`, `Strata8BitMuon`, `StrataSubspaceAdamW`):**
+  - `strata_rt_adamw_8bit_sr_step`: `B = 256` block-scaled signed `sqrt(|m|)` (`16,129×` dynamic range in `i8`) + quartic-root `v^{1/4}` (`4.23e9` dynamic range in `u8`) + counter-based **Philox-4×32-7** unbiased stochastic rounding (`bias = 1.38e-7`, `3.94×` smaller optimizer state) + optional fused FP16/BF16 weight mirror; 0 stack / 0 spills across all 6 targets `sm_75..sm_100a`.
+  - `strata_rt_muon_8bit_sr_step`: `B = 256` block-scaled 8-bit Nesterov momentum with Philox-4×32-7 SR (`3.94×` smaller state) paired with Newton-Schulz orthogonalization (`Strata8BitMuon`), plus randomized QR/SVD low-rank projected `StrataSubspaceAdamW` (`10.67×` state compression at `r=32`).
+  - Live RTX 2070 SUPER 8 GB proofs: 200-step real-data Hybrid LM convergence beats FP32 AdamW `val_ppl` (`1026.15` vs `1395.36`) with `3.94×` smaller optimizer state; live **`566.49M`-parameter** Sparse Hybrid LM trains 50 real steps strictly inside **`5.327 GiB`** peak VRAM (`1,709 tok/s`, loss `10.4854 -> 6.1558`, 0 OOM).

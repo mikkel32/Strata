@@ -2423,3 +2423,104 @@ pub unsafe extern "C" fn strata_py_basis_moe_pack_sparse(
     }
     0
 }
+
+/// M48 Fused Block-Scaled (`B=256`) 8-Bit AdamW with Philox-4x32-7 Stochastic Rounding & Optional Half Mirror.
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`. `w_half` may be `0` when `half_mode == 0`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_adamw_8bit_sr_step(
+    w_f32: u64,
+    g_f32: u64,
+    m_i8: u64,
+    sv_u8: u64,
+    scale_m_f32: u64,
+    scale_sv_f32: u64,
+    w_half: u64,
+    n: u32,
+    step: u32,
+    seed: u32,
+    half_mode: u32,
+    lr: f32,
+    beta1: f32,
+    beta2: f32,
+    eps: f32,
+    wd: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bw = unsafe { s.borrow_device_ptr(w_f32, 4) };
+        let bg = unsafe { s.borrow_device_ptr(g_f32, 4) };
+        let bm = unsafe { s.borrow_device_ptr(m_i8, 1) };
+        let bsv = unsafe { s.borrow_device_ptr(sv_u8, 1) };
+        let bsm = unsafe { s.borrow_device_ptr(scale_m_f32, 4) };
+        let bssv = unsafe { s.borrow_device_ptr(scale_sv_f32, 4) };
+        let bh_opt = (w_half != 0).then(|| unsafe { s.borrow_device_ptr(w_half, 2) });
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.adamw_8bit_sr_step_async(
+            &bw,
+            &bg,
+            &bm,
+            &bsv,
+            &bsm,
+            &bssv,
+            bh_opt.as_ref(),
+            n,
+            step,
+            seed,
+            half_mode,
+            lr,
+            beta1,
+            beta2,
+            eps,
+            wd,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M48 Fused Block-Scaled (`B=256`) 8-Bit Muon Nesterov Momentum Buffer Update with Philox-4x32-7 SR.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_muon_8bit_sr_step(
+    g_f32: u64,
+    buf_i8: u64,
+    scale_buf_f32: u64,
+    out_g_f32: u64,
+    n: u32,
+    step: u32,
+    seed: u32,
+    nesterov: u32,
+    momentum: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bg = unsafe { s.borrow_device_ptr(g_f32, 4) };
+        let bb = unsafe { s.borrow_device_ptr(buf_i8, 1) };
+        let bs = unsafe { s.borrow_device_ptr(scale_buf_f32, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out_g_f32, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.muon_8bit_sr_step_async(
+            &bg,
+            &bb,
+            &bs,
+            &bo,
+            n,
+            step,
+            seed,
+            nesterov != 0,
+            momentum,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

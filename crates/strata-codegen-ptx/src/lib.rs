@@ -27,6 +27,7 @@ mod emit_koleo;
 mod emit_megakernel;
 mod emit_mma;
 mod emit_mma_splitk;
+mod emit_optim_compressed;
 mod emit_runtime_moe;
 mod emit_runtime_nd;
 mod emit_runtime_nn;
@@ -76,6 +77,7 @@ pub use emit_megakernel::{
     emit_taskgraph_megakernel_ptx,
 };
 pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
+pub use emit_optim_compressed::emit_optim_compressed_only_ptx;
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use emit_sm90::emit_hopper_sm90a_ptx;
 pub use emit_sm100::emit_blackwell_sm100a_ptx;
@@ -122,6 +124,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_strata_zip::emit_strata_zip_kernels(target, &mut out);
     out.push('\n');
     emit_basis_moe::emit_basis_moe_kernels(target, &mut out);
+    out.push('\n');
+    emit_optim_compressed::emit_optim_compressed_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }
