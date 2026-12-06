@@ -2,8 +2,9 @@ pub mod analyze;
 pub mod hardware;
 
 pub use analyze::{
-    Bottleneck, GemmProblem, RooflineError, RooflineReport, ScheduleEval, analyze_function,
-    analyze_function_with_profile, evaluate_tile_schedule,
+    Bottleneck, CommOverlapReport, GemmProblem, RooflineError, RooflineReport, ScheduleEval,
+    analyze_distributed_overlap, analyze_function, analyze_function_with_profile,
+    evaluate_tile_schedule,
 };
 pub use hardware::{GpuTarget, HardwareProfile};
 

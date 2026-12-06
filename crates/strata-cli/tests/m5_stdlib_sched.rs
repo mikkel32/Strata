@@ -407,6 +407,10 @@ fn sched_ir_step_megakernel_lowering_verification_and_ptx_emission() {
                 tile_n: 64,
                 sram_bytes: 4096,
                 hbm_bytes: 4096,
+                affinity_sm: 0,
+                l2_group_id: 0,
+                layer_idx: 0,
+                deps: Vec::new(),
             }],
             ops: vec![
                 SchedOp::ExecuteStage {

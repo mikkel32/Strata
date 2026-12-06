@@ -62,7 +62,10 @@ pub use emit_gram_anchoring::emit_gram_anchoring_only_ptx;
 pub use emit_hw_probe::emit_hw_probe_only_ptx;
 pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
 pub use emit_koleo::emit_koleo_only_ptx;
-pub use emit_megakernel::{TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_taskgraph_megakernel_ptx};
+pub use emit_megakernel::{
+    TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_l2_pinned_megakernel_v2_ptx,
+    emit_taskgraph_megakernel_ptx,
+};
 pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use emit_sm90::emit_hopper_sm90a_ptx;

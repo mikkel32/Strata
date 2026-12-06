@@ -149,6 +149,11 @@ fn lower_single_step_fn(
                 _ => None,
             };
             if let Some(op_label) = label {
+                let prev_dep = if task_id > 0 {
+                    vec![task_id - 1]
+                } else {
+                    Vec::new()
+                };
                 work_queue.push(WorkQueueTile {
                     stage: StageKind::Forward,
                     task_id,
@@ -157,6 +162,11 @@ fn lower_single_step_fn(
                     tile_n,
                     sram_bytes: tile_sram_bytes.min(profile.sram_per_sm_bytes),
                     hbm_bytes: u64::from(tile_m) * u64::from(tile_n) * 4,
+                    // Pin consecutive dependent layers to the same SM/L2 group so residuals stay hot in L2!
+                    affinity_sm: 0,
+                    l2_group_id: 0,
+                    layer_idx: task_id,
+                    deps: prev_dep,
                 });
                 task_id += 1;
             }
@@ -171,16 +181,26 @@ fn lower_single_step_fn(
             tile_n,
             sram_bytes: tile_sram_bytes.min(profile.sram_per_sm_bytes),
             hbm_bytes: u64::from(tile_m) * u64::from(tile_n) * 4,
+            affinity_sm: 0,
+            l2_group_id: 0,
+            layer_idx: 0,
+            deps: Vec::new(),
         });
         task_id += 1;
     }
 
-    // Append Loss, Backward VJP, and OptimizerUpdate tiles to the persistent device work queue.
+    // Append Loss, Backward VJP, and OptimizerUpdate tiles to the persistent device work queue,
+    // pinning them to the matching SM/L2 affinity group with explicit acyclic scoreboard deps.
     for (stage, label) in [
         (StageKind::Loss, "loss_reduce_tile"),
         (StageKind::Backward, "vjp_backward_tile"),
         (StageKind::OptimizerUpdate, "fused_optim_update_tile"),
     ] {
+        let dep = if task_id > 0 {
+            vec![task_id - 1]
+        } else {
+            Vec::new()
+        };
         work_queue.push(WorkQueueTile {
             stage,
             task_id,
@@ -189,6 +209,10 @@ fn lower_single_step_fn(
             tile_n,
             sram_bytes: tile_sram_bytes.min(profile.sram_per_sm_bytes),
             hbm_bytes: u64::from(tile_m) * u64::from(tile_n) * 4,
+            affinity_sm: 0,
+            l2_group_id: 0,
+            layer_idx: task_id,
+            deps: dep,
         });
         task_id += 1;
     }

@@ -227,7 +227,8 @@ impl OverlappedCommContext {
     pub fn new(session: &CudaSession) -> Result<Self, RuntimeError> {
         Ok(Self {
             compute_stream: CudaStream::new(session)?,
-            comm_stream: CudaStream::new(session)?,
+            // M42: Dedicated high-priority non-blocking comm stream preempts compute CTAs cleanly!
+            comm_stream: CudaStream::new_high_priority(session)?,
             compute_done: CudaEvent::new(session)?,
             comm_done: CudaEvent::new(session)?,
         })
@@ -475,6 +476,201 @@ impl<'a> MultiRankGpuGroup<'a> {
             )));
         }
         Ok(())
+    }
+
+    /// M42 Zero-Sync Asynchronous `reduce_scatter(SUM)` into caller-owned persistent `scratch_buf`
+    /// on the dedicated high-priority `comm_stream` (ZERO host synchronization!).
+    pub fn reduce_scatter_sum_async(
+        &self,
+        inputs: &[&DeviceBuffer],
+        outputs: &[&DeviceBuffer],
+        scratch_buf: &DeviceBuffer,
+        elem_count: usize,
+    ) -> Result<(), RuntimeError> {
+        self.check_rank_slices(inputs.len(), outputs.len(), "reduce_scatter_sum_async")?;
+        if !elem_count.is_multiple_of(self.world_size) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "reduce_scatter_sum_async elem_count ({elem_count}) not divisible by world_size ({})",
+                self.world_size
+            )));
+        }
+        let chunk = elem_count / self.world_size;
+        let total_bytes = elem_count * 4;
+        if scratch_buf.byte_len() < total_bytes {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "reduce_scatter_sum_async scratch_buf ({} B) < required ({total_bytes} B)",
+                scratch_buf.byte_len()
+            )));
+        }
+        let comm_s = self.overlap.comm_stream.raw();
+        let prev = self.kernels.active_stream();
+        self.kernels.set_active_stream(comm_s);
+
+        let res = (|| -> Result<(), RuntimeError> {
+            unsafe {
+                scratch_buf.copy_from_device_async(inputs[0], total_bytes, comm_s)?;
+            }
+            for inp in &inputs[1..] {
+                self.kernels
+                    .add_inplace_f32(scratch_buf, inp, elem_count as u32)?;
+            }
+            let slice_bytes = chunk * 4;
+            for (r, out) in outputs.iter().enumerate() {
+                let src_off = (r * slice_bytes) as u64;
+                unsafe {
+                    self.kernels.session.copy_dtod_async(
+                        out.as_device_ptr(),
+                        scratch_buf.as_device_ptr() + src_off,
+                        slice_bytes,
+                        comm_s,
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+
+        self.kernels.set_active_stream(prev);
+        res
+    }
+
+    /// M42 Zero-Sync Asynchronous FSDP2 `all_gather` across `world_size` rank shards on the
+    /// dedicated high-priority `comm_stream` (ZERO host synchronization!).
+    pub fn all_gather_1d_async(
+        &self,
+        shards: &[&DeviceBuffer],
+        gathered_per_rank: &[&DeviceBuffer],
+        shard_elems: usize,
+    ) -> Result<(), RuntimeError> {
+        self.check_rank_slices(shards.len(), gathered_per_rank.len(), "all_gather_1d_async")?;
+        let comm_s = self.overlap.comm_stream.raw();
+        let shard_bytes = shard_elems * 4;
+        let full_bytes = shard_bytes * self.world_size;
+        for (src_r, shard) in shards.iter().enumerate() {
+            let dst_off = (src_r * shard_bytes) as u64;
+            unsafe {
+                self.kernels.session.copy_dtod_async(
+                    gathered_per_rank[0].as_device_ptr() + dst_off,
+                    shard.as_device_ptr(),
+                    shard_bytes,
+                    comm_s,
+                )?;
+            }
+        }
+        for dst in &gathered_per_rank[1..] {
+            unsafe {
+                dst.copy_from_device_async(gathered_per_rank[0], full_bytes, comm_s)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// M42 Bucketed Asynchronous FSDP2 (`all_gather` prefetch) + ZeRO-2 (`reduce_scatter` drain)
+/// Distributed Overlap Engine.
+///
+/// Pre-allocates double-buffered per-bucket scratch VRAM and hardware `CudaEvent`s so multi-layer
+/// forward/backward steps overlap collective weight prefetches and gradient drains directly with
+/// Tensor Core GEMMs on `compute_stream` with **ZERO mid-step host synchronization**.
+#[derive(Debug)]
+pub struct Fsdp2Zero2Engine<'a> {
+    pub group: MultiRankGpuGroup<'a>,
+    bucket_scratch: Vec<DeviceBuffer>,
+    pub prefetch_ready: Vec<CudaEvent>,
+    pub grad_ready: Vec<CudaEvent>,
+    pub scatter_done: Vec<CudaEvent>,
+}
+
+impl<'a> Fsdp2Zero2Engine<'a> {
+    /// Create a bucketed FSDP2/ZeRO-2 overlap engine supporting `num_buckets` concurrent in-flight
+    /// layer collectives, each up to `max_bucket_elems` FP32 elements.
+    pub fn new(
+        session: &'a CudaSession,
+        world_size: usize,
+        num_buckets: usize,
+        max_bucket_elems: usize,
+    ) -> Result<Self, RuntimeError> {
+        let slots = num_buckets.max(1);
+        let group = MultiRankGpuGroup::new(session, world_size)?;
+        let mut bucket_scratch = Vec::with_capacity(slots);
+        let mut prefetch_ready = Vec::with_capacity(slots);
+        let mut grad_ready = Vec::with_capacity(slots);
+        let mut scatter_done = Vec::with_capacity(slots);
+        for _ in 0..slots {
+            bucket_scratch.push(session.alloc_bytes(max_bucket_elems.max(1) * 4)?);
+            prefetch_ready.push(CudaEvent::new(session)?);
+            grad_ready.push(CudaEvent::new(session)?);
+            scatter_done.push(CudaEvent::new(session)?);
+        }
+        Ok(Self {
+            group,
+            bucket_scratch,
+            prefetch_ready,
+            grad_ready,
+            scatter_done,
+        })
+    }
+
+    /// Enqueue asynchronous FSDP2 `all_gather` prefetch for `layer_idx` onto the high-priority
+    /// `comm_stream`, recording a hardware completion event for `compute_stream` to wait on.
+    pub fn prefetch_layer_all_gather(
+        &self,
+        layer_idx: usize,
+        shards: &[&DeviceBuffer],
+        gathered: &[&DeviceBuffer],
+        shard_elems: usize,
+    ) -> Result<(), RuntimeError> {
+        let slot = layer_idx % self.prefetch_ready.len();
+        self.group
+            .all_gather_1d_async(shards, gathered, shard_elems)?;
+        self.prefetch_ready[slot].record(&self.group.overlap.comm_stream)
+    }
+
+    /// Make `compute_stream` wait on hardware for `layer_idx`'s FSDP2 weight prefetch (0 host sync!).
+    pub fn wait_layer_weights_on_compute(&self, layer_idx: usize) -> Result<(), RuntimeError> {
+        let slot = layer_idx % self.prefetch_ready.len();
+        self.group
+            .overlap
+            .compute_stream
+            .wait_event(&self.prefetch_ready[slot])
+    }
+
+    /// Signal on `compute_stream` that `layer_idx`'s backward `dW` gradients are ready, then
+    /// immediately launch ZeRO-2 `reduce_scatter(SUM)` on the high-priority `comm_stream` overlapped
+    /// with subsequent layer backward compute (0 host sync!).
+    pub fn drain_layer_reduce_scatter(
+        &self,
+        layer_idx: usize,
+        rank_full_grads: &[&DeviceBuffer],
+        rank_sharded_grads: &[&DeviceBuffer],
+        elem_count: usize,
+    ) -> Result<(), RuntimeError> {
+        let slot = layer_idx % self.bucket_scratch.len();
+        self.grad_ready[slot].record(&self.group.overlap.compute_stream)?;
+        self.group
+            .overlap
+            .comm_stream
+            .wait_event(&self.grad_ready[slot])?;
+        self.group.reduce_scatter_sum_async(
+            rank_full_grads,
+            rank_sharded_grads,
+            &self.bucket_scratch[slot],
+            elem_count,
+        )?;
+        self.scatter_done[slot].record(&self.group.overlap.comm_stream)
+    }
+
+    /// Make `compute_stream` wait for `layer_idx`'s ZeRO-2 `reduce_scatter` before sharded AdamW.
+    pub fn wait_layer_scatter_on_compute(&self, layer_idx: usize) -> Result<(), RuntimeError> {
+        let slot = layer_idx % self.scatter_done.len();
+        self.group
+            .overlap
+            .compute_stream
+            .wait_event(&self.scatter_done[slot])
+    }
+
+    /// Synchronize both compute and high-priority comm streams at step end.
+    pub fn synchronize_all(&self) -> Result<(), RuntimeError> {
+        self.group.overlap.synchronize_all()
     }
 }
 

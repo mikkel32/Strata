@@ -44,6 +44,28 @@ impl CudaStream {
         })
     }
 
+    /// Create a non-blocking high-priority CUDA stream (`cuStreamCreateWithPriority`) using the
+    /// device's greatest hardware scheduling priority for zero-bubble collective/compute overlap.
+    pub fn new_high_priority(session: &CudaSession) -> Result<Self, RuntimeError> {
+        if let (Some(get_range), Some(create_prio)) = (
+            session.inner.api.cu_ctx_get_stream_priority_range,
+            session.inner.api.cu_stream_create_with_priority,
+        ) {
+            let mut least: std::ffi::c_int = 0;
+            let mut greatest: std::ffi::c_int = 0;
+            let _ = unsafe { get_range(&mut least, &mut greatest) };
+            let mut stream: CuStream = ptr::null_mut();
+            check_cu("cuStreamCreateWithPriority", unsafe {
+                create_prio(&mut stream, CU_STREAM_NON_BLOCKING, greatest)
+            })?;
+            return Ok(Self {
+                session: Rc::clone(&session.inner),
+                stream,
+            });
+        }
+        Self::new(session)
+    }
+
     /// Raw `CUstream` handle for async launches and CUDA Graph operations.
     #[must_use]
     pub const fn raw(&self) -> CuStream {

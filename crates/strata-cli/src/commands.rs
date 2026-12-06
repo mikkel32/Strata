@@ -5,7 +5,7 @@ use strata_cli::{compile_source, render_all};
 use strata_codegen_ptx::{PtxTarget, emit_module_ptx};
 use strata_ir::{print_module, print_sched_module, print_tile_module};
 use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
-use strata_roofline::{GpuTarget, analyze_function};
+use strata_roofline::{GpuTarget, analyze_distributed_overlap, analyze_function};
 use strata_syntax::format_source;
 
 pub fn parse_dims_arg(raw: &str) -> Result<BTreeMap<String, u64>, String> {
@@ -28,6 +28,8 @@ pub fn cmd_roofline(rest: &[String], color: bool) -> ExitCode {
     let mut fn_name: Option<String> = None;
     let mut target = GpuTarget::A100;
     let mut dims = BTreeMap::new();
+    let mut world_size: u32 = 1;
+    let mut use_nvlink = false;
     let mut idx = 0;
 
     while idx < rest.len() {
@@ -69,6 +71,24 @@ pub fn cmd_roofline(rest: &[String], color: bool) -> ExitCode {
                     }
                 }
                 idx += 2;
+            }
+            "--world-size" => {
+                let Some(raw) = rest.get(idx + 1) else {
+                    eprintln!("error: `--world-size` requires a positive GPU count");
+                    return ExitCode::from(2);
+                };
+                match raw.parse::<u32>() {
+                    Ok(w) if w >= 1 => world_size = w,
+                    _ => {
+                        eprintln!("error: invalid `--world-size` integer `{raw}`");
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            "--nvlink" => {
+                use_nvlink = true;
+                idx += 1;
             }
             arg if arg.starts_with('-') => {
                 eprintln!("error: unknown option `{arg}` for `strata roofline`");
@@ -120,6 +140,15 @@ pub fn cmd_roofline(rest: &[String], color: bool) -> ExitCode {
         match analyze_function(&module, &name, target, &dims) {
             Ok(report) => {
                 println!("{report}");
+                if world_size > 1 || use_nvlink {
+                    let overlap = analyze_distributed_overlap(
+                        &report,
+                        target.profile(),
+                        world_size.max(1),
+                        use_nvlink,
+                    );
+                    println!("{overlap}");
+                }
                 if !report.warnings.is_empty() {
                     eprint!("{}", render_all(&report.warnings, &path, &source, color));
                 }

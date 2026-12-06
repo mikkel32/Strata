@@ -296,6 +296,8 @@ def build_execution_plan(
         ("m33_vision_pipeline", "M33 Zero-HBM Multi-Crop Patchify, Varlen 2D-RoPE Attn & ViT Epilogues"),
         ("m34_dinov3_losses", "M34 Zero-Mat 65k Proto/Sinkhorn, 64x64 TC Gram Anchoring & KoLeo"),
         ("m35_adamw_ema_and_graph", "M35 Single-Pass Multi-Tensor AdamW+GradClip+EMA CUBIN & Parity"),
+        ("m41_convnext_fp8_turbo", "M41 ConvNeXt-V2, Delayed-Scaling FP8 (sm_89..sm_100a) & Fused Repack"),
+        ("m42_megakernel_distributed", "M42 L2-Pinned Persistent Megakernel v2 & FSDP2/ZeRO-2 Overlap"),
     ]:
         plan.append(
             {
@@ -324,8 +326,34 @@ def build_execution_plan(
         ("race_m33_vision_pipeline", "Live M33 Multi-Crop Patchify + Varlen 2D-RoPE Attn + Epilogues", "bench/suites/race_m33_vision_pipeline.py"),
         ("race_m34_dinov3_losses", "Live M34 65k Proto/Sinkhorn + 512px TC Gram + KoLeo race", "bench/suites/race_m34_dinov3_losses.py"),
         ("race_m35_dinov3_graph", "Live M35 Multi-Tensor AdamW+EMA + 50-Step CUDA Graph DINOv3", "bench/suites/race_m35_dinov3_graph.py"),
+        ("race_m41_convnext_fp8", "Live M41 ConvNeXt-V2 NHWC Fused Block Race & Delayed-Scaling FP8", "bench/suites/race_m41_convnext_and_fp8.py"),
     ]:
         plan.append({"id": step_id, "desc": desc, "cmd": [python_exe, script]})
+
+    # M42 Native Multi-GPU NCCL FSDP2/ZeRO-2 Overlap (auto-scales to torchrun when gpu_count >= 2!)
+    if probe.gpu_count >= 2:
+        plan.append(
+            {
+                "id": "race_m42_nccl_multi_gpu",
+                "desc": f"Live M42 {probe.gpu_count}x GPU Native NCCL FSDP2+ZeRO-2 Overlap Race",
+                "cmd": [
+                    python_exe,
+                    "-m",
+                    "torch.distributed.run",
+                    "--standalone",
+                    f"--nproc_per_node={probe.gpu_count}",
+                    "bench/suites/race_m42_nccl_overlap.py",
+                ],
+            }
+        )
+    else:
+        plan.append(
+            {
+                "id": "race_m42_stream_overlap",
+                "desc": "Live M42 High-Priority CUDA Stream Compute/Comm Overlap Benchmark",
+                "cmd": [python_exe, "bench/suites/race_m42_nccl_overlap.py"],
+            }
+        )
 
     plan.append(
         {

@@ -60,7 +60,7 @@ USAGE:
     strata fmt [--check|--write] <file.str...>                        Format Strata source canonically
     strata ir <file.str>                                              Emit verified TensorIR SSA text
     strata grad <file.str> [--fn <name>] [--vram-cap N]               Emit verified VJP TensorIR + remat report
-    strata roofline <file.str> [--fn <name>] --target a100|h100|b200 [--dims M=...,K=...,N=...]
+    strata roofline <file.str> [--fn <name>] --target a100|h100|b200 [--dims M=...,K=...,N=...] [--world-size N] [--nvlink]
     strata opt <file.str> [--tile|--sched] [--target a100|h100|b200] [--dims ...]
     strata emit-ptx <file.str> --target sm_75|sm_80|sm_90|sm_90a|sm_100a [--verify-cubin] [--dims ...]
     strata bench [suite_dir|--arena] [--format markdown|json] [--target ...]

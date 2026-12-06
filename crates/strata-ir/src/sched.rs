@@ -48,7 +48,7 @@ impl fmt::Display for SyncKind {
     }
 }
 
-/// One tile work unit placed in the persistent CTA work queue.
+/// One tile work unit placed in the persistent CTA work queue (with M42 SM-pinned L2 cache affinity).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkQueueTile {
     pub stage: StageKind,
@@ -58,6 +58,14 @@ pub struct WorkQueueTile {
     pub tile_n: u32,
     pub sram_bytes: u64,
     pub hbm_bytes: u64,
+    /// Target SM partition (`0..target_sms`) so consecutive dependent layers keep residuals hot in L2.
+    pub affinity_sm: u32,
+    /// L2 residual residency group shared across dependent layers on the same SM queue.
+    pub l2_group_id: u32,
+    /// Multi-layer DAG depth index.
+    pub layer_idx: u32,
+    /// Acyclic producer `task_id` dependencies enforced via `.gpu` acquire-release scoreboard.
+    pub deps: Vec<u32>,
 }
 
 /// Exhaustively matched `SchedIR` instructions inside a persistent megakernel schedule.
@@ -65,6 +73,16 @@ pub struct WorkQueueTile {
 pub enum SchedOp {
     /// Atomically pop the next work tile from the persistent device work queue.
     ClaimWorkTile { queue_id: u32, stage: StageKind },
+    /// M42 SM-pinned L2-affinity private queue pop (zero global queue atomic contention!).
+    ClaimAffinityQueue {
+        sm_id: u32,
+        l2_group_id: u32,
+        stage: StageKind,
+    },
+    /// Hardware `.gpu` acquire spin-wait on producer task scoreboard slot.
+    ScoreboardWait { dep_task_id: u32 },
+    /// Hardware `.gpu` release store marking task completion on scoreboard slot.
+    ScoreboardSignal { task_id: u32 },
     /// Execute a fused tile stage (forward, loss, backward, or optimizer parameter update).
     ExecuteStage {
         stage: StageKind,
@@ -153,6 +171,30 @@ pub fn verify_sched_module(
         if k.work_queue.is_empty() {
             err("megakernel work_queue cannot be empty".to_owned());
         }
+        // Verify M42 SM-pinned L2-affinity queue bounds and strict acyclic dependency ordering.
+        let mut known_tasks = std::collections::BTreeSet::new();
+        for tile in &k.work_queue {
+            if k.target_sms > 0 && tile.affinity_sm >= k.target_sms {
+                err(format!(
+                    "tile#{} affinity_sm ({}) out of range for target_sms ({})",
+                    tile.task_id, tile.affinity_sm, k.target_sms
+                ));
+            }
+            if !known_tasks.insert(tile.task_id) {
+                err(format!(
+                    "duplicate task_id {} in megakernel work_queue",
+                    tile.task_id
+                ));
+            }
+            for &dep in &tile.deps {
+                if dep >= tile.task_id || !known_tasks.contains(&dep) {
+                    err(format!(
+                        "tile#{} has non-acyclic or forward scoreboard dependency on tile#{dep}",
+                        tile.task_id
+                    ));
+                }
+            }
+        }
         if let Some(cap) = k.vram_cap_bytes
             && k.peak_saved_hbm_bytes > cap
         {
@@ -181,6 +223,28 @@ pub fn verify_sched_module(
         for op in &k.ops {
             match op {
                 SchedOp::ClaimWorkTile { .. } => {}
+                SchedOp::ClaimAffinityQueue { sm_id, .. } => {
+                    if k.target_sms > 0 && *sm_id >= k.target_sms {
+                        err(format!(
+                            "ClaimAffinityQueue sm_id ({sm_id}) exceeds target_sms ({})",
+                            k.target_sms
+                        ));
+                    }
+                }
+                SchedOp::ScoreboardWait { dep_task_id } => {
+                    if !known_tasks.contains(dep_task_id) {
+                        err(format!(
+                            "ScoreboardWait references unknown producer task_id {dep_task_id}"
+                        ));
+                    }
+                }
+                SchedOp::ScoreboardSignal { task_id } => {
+                    if !known_tasks.contains(task_id) {
+                        err(format!(
+                            "ScoreboardSignal references unknown task_id {task_id}"
+                        ));
+                    }
+                }
                 SchedOp::ExecuteStage {
                     stage, sram_bytes, ..
                 } => {
@@ -289,8 +353,18 @@ pub fn print_sched_module(module: &SchedModule) -> String {
         for t in &k.work_queue {
             let _ = writeln!(
                 out,
-                "      tile#{}: stage={} op={} [{}x{}] sram={}B hbm={}B",
-                t.task_id, t.stage, t.op_label, t.tile_m, t.tile_n, t.sram_bytes, t.hbm_bytes
+                "      tile#{}: stage={} op={} [{}x{}] sm={} l2_grp={} layer={} deps={:?} sram={}B hbm={}B",
+                t.task_id,
+                t.stage,
+                t.op_label,
+                t.tile_m,
+                t.tile_n,
+                t.affinity_sm,
+                t.l2_group_id,
+                t.layer_idx,
+                t.deps,
+                t.sram_bytes,
+                t.hbm_bytes
             );
         }
         let _ = writeln!(out, "    schedule:");
@@ -298,6 +372,22 @@ pub fn print_sched_module(module: &SchedModule) -> String {
             match op {
                 SchedOp::ClaimWorkTile { queue_id, stage } => {
                     let _ = writeln!(out, "      claim_tile queue={queue_id} stage={stage}");
+                }
+                SchedOp::ClaimAffinityQueue {
+                    sm_id,
+                    l2_group_id,
+                    stage,
+                } => {
+                    let _ = writeln!(
+                        out,
+                        "      claim_l2_queue sm={sm_id} l2_grp={l2_group_id} stage={stage}"
+                    );
+                }
+                SchedOp::ScoreboardWait { dep_task_id } => {
+                    let _ = writeln!(out, "      scoreboard.acquire_wait task#{dep_task_id}");
+                }
+                SchedOp::ScoreboardSignal { task_id } => {
+                    let _ = writeln!(out, "      scoreboard.release_signal task#{task_id}");
                 }
                 SchedOp::ExecuteStage {
                     stage,

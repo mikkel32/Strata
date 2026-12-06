@@ -30,6 +30,7 @@ pub mod vram_arena;
 pub use cuda_graph::{CudaEvent, CudaGraphExec, CudaStream};
 pub use executor_fused::{CompiledFusedModule, GpuExecMode};
 pub use ffi::{CuDevicePtr, CuFunction, CuStream};
+pub use nccl::{Fsdp2Zero2Engine, MultiRankGpuGroup, OverlappedCommContext};
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -837,6 +838,34 @@ impl CudaSession {
             (self.inner.api.cu_module_get_function)(&mut func, module.module, c_name.as_ptr())
         })?;
         Ok(func)
+    }
+
+    /// Launch a compiled kernel asynchronously on the default CUDA stream (zero host sync!).
+    pub fn launch_kernel_async(
+        &self,
+        module: &LoadedModule,
+        kernel_name: &str,
+        grid: (u32, u32, u32),
+        block: (u32, u32, u32),
+        shared_mem_bytes: u32,
+        kernel_params: &mut [*mut c_void],
+    ) -> Result<(), RuntimeError> {
+        let func = self.get_function(module, kernel_name)?;
+        check_cu("cuLaunchKernel", unsafe {
+            (self.inner.api.cu_launch_kernel)(
+                func,
+                grid.0,
+                grid.1,
+                grid.2,
+                block.0,
+                block.1,
+                block.2,
+                shared_mem_bytes,
+                ptr::null_mut(),
+                kernel_params.as_mut_ptr(),
+                ptr::null_mut(),
+            )
+        })
     }
 
     /// Opt a `CUfunction` into extended dynamic shared memory (> 48 KiB on Turing/Ampere/Hopper).

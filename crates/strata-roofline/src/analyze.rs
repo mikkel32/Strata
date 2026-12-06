@@ -805,3 +805,139 @@ fn tensor_bytes(
 ) -> Result<u64, RooflineError> {
     Ok(ty.dtype.storage_bytes(tensor_elems(ty, dim_env, func)?))
 }
+
+/// M42 Distributed FSDP2 (`all_gather` prefetch) + ZeRO-2 (`reduce_scatter` drain)
+/// communication-hiding roofline report for multi-GPU NVLink / PCIe clusters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommOverlapReport {
+    pub function: String,
+    pub target: GpuTarget,
+    pub world_size: u32,
+    pub use_nvlink: bool,
+    pub interconnect_bw_gb_s: f64,
+    pub step_compute_us: f64,
+    pub all_gather_bytes: u64,
+    pub reduce_scatter_bytes: u64,
+    pub total_comm_bytes: u64,
+    pub comm_time_us: f64,
+    pub hidden_comm_us: f64,
+    pub exposed_comm_us: f64,
+    pub comm_hidden_pct: f64,
+    pub scaling_efficiency_pct: f64,
+}
+
+impl fmt::Display for CommOverlapReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let link = if self.use_nvlink {
+            "NVLink"
+        } else {
+            "PCIe-Gen5"
+        };
+        writeln!(
+            f,
+            "Distributed FSDP2/ZeRO-2 Overlap Analysis: @{} on {}x {} ({link} {:.0} GB/s)",
+            self.function, self.world_size, self.target, self.interconnect_bw_gb_s
+        )?;
+        writeln!(f, "  Fwd+Bwd Compute Time: {:.2} us", self.step_compute_us)?;
+        writeln!(
+            f,
+            "  FSDP2 AllGather     : {} B (fwd + bwd prefetch)",
+            self.all_gather_bytes
+        )?;
+        writeln!(
+            f,
+            "  ZeRO-2 ReduceScatter: {} B (async grad drain)",
+            self.reduce_scatter_bytes
+        )?;
+        writeln!(
+            f,
+            "  Total Collective    : {:.2} us (hidden: {:.2} us = {:.1}%, exposed: {:.2} us)",
+            self.comm_time_us, self.hidden_comm_us, self.comm_hidden_pct, self.exposed_comm_us
+        )?;
+        write!(
+            f,
+            "  Effective Scaling   : {:.1}% (overlapped step {:.2} us)",
+            self.scaling_efficiency_pct,
+            self.step_compute_us + self.exposed_comm_us
+        )
+    }
+}
+
+/// Model exact FSDP2 `all_gather` + ZeRO-2 `reduce_scatter` overlap against Fwd+Bwd compute
+/// (`3x` forward FLOPs) on `world_size` GPUs over NVLink or PCIe.
+///
+/// Ring collective volume per step per rank:
+/// - FSDP2 `all_gather` (fwd + bwd prefetch): `2 * ((W - 1) / W) * param_bytes`
+/// - ZeRO-2 `reduce_scatter` (grad drain): `((W - 1) / W) * param_bytes`
+///
+/// When `report.comm_bytes_total > 0`, explicit IR collective traffic is added on top.
+#[must_use]
+pub fn analyze_distributed_overlap(
+    report: &RooflineReport,
+    profile: HardwareProfile,
+    world_size: u32,
+    use_nvlink: bool,
+) -> CommOverlapReport {
+    let w = world_size.max(1);
+    let bw_gb_s = if use_nvlink {
+        profile.nvlink_bw_gb_s
+    } else {
+        64.0 // PCIe Gen5 x16 unidirectional
+    };
+    // Full training step compute (Fwd + 2x Bwd = 3x forward FLOPs) at attainable roofline TFLOP/s.
+    let eff_tflops = report.attainable_tflops.max(1e-6);
+    let step_flops = (report.total_flops as f64) * 3.0;
+    let step_compute_us = step_flops / (eff_tflops * 1_000_000.0);
+
+    // Sharded parameter bytes approximated from HBM read footprint (weights + activations)
+    // or explicit IR collective bytes when present.
+    let param_bytes = if report.comm_bytes_total > 0 {
+        report.comm_bytes_total
+    } else {
+        (report.hbm_bytes_read / 2).max(report.hbm_bytes_total / 3)
+    };
+    let ring_factor = if w > 1 {
+        f64::from(w - 1) / f64::from(w)
+    } else {
+        0.0
+    };
+    let all_gather_bytes = (2.0 * ring_factor * (param_bytes as f64)).round() as u64;
+    let reduce_scatter_bytes = (ring_factor * (param_bytes as f64)).round() as u64;
+    let total_comm_bytes = all_gather_bytes.saturating_add(reduce_scatter_bytes);
+    // Ring collectives achieve ~85% of bidirectional NVLink bus efficiency on real SXM fabrics.
+    let eff_bus_gb_s = bw_gb_s * 0.85;
+    let comm_time_us = (total_comm_bytes as f64) / (eff_bus_gb_s * 1_000.0);
+    // Double-buffered layer-pipelined overlap hides up to 92% of compute window (leaving first
+    // prefetch + final drain bubble = ~8% of single-layer time).
+    let hideable_window = step_compute_us * 0.92;
+    let hidden_comm_us = comm_time_us.min(hideable_window);
+    let exposed_comm_us = (comm_time_us - hidden_comm_us).max(0.0);
+    let comm_hidden_pct = if comm_time_us > 1e-9 {
+        (hidden_comm_us / comm_time_us) * 100.0
+    } else {
+        100.0
+    };
+    let total_step_us = step_compute_us + exposed_comm_us;
+    let scaling_efficiency_pct = if total_step_us > 1e-9 {
+        (step_compute_us / total_step_us) * 100.0
+    } else {
+        100.0
+    };
+
+    CommOverlapReport {
+        function: report.function.clone(),
+        target: report.target,
+        world_size: w,
+        use_nvlink,
+        interconnect_bw_gb_s: bw_gb_s,
+        step_compute_us,
+        all_gather_bytes,
+        reduce_scatter_bytes,
+        total_comm_bytes,
+        comm_time_us,
+        hidden_comm_us,
+        exposed_comm_us,
+        comm_hidden_pct,
+        scaling_efficiency_pct,
+    }
+}
