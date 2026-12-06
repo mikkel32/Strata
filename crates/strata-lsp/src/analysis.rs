@@ -636,6 +636,8 @@ fn dtype_bitwidth_desc(dtype: DType) -> &'static str {
     match dtype {
         DType::F32 => "32-bit IEEE float (`f32`)",
         DType::Bf16 => "16-bit bfloat16 (`bf16`)",
+        DType::Fp8E4m3 => "8-bit OCP E4M3FN float (`fp8_e4m3`, max 448.0)",
+        DType::Fp8E5m2 => "8-bit IEEE E5M2 float (`fp8_e5m2`, max 57344.0)",
         DType::T1_58 => "1.58-bit packed ternary (`t1.58`, 5 trits/byte)",
         DType::U2 => "2-bit packed unsigned integer (`u2`, 4 vals/byte)",
         DType::Fp4 => "4-bit E2M1 block-scaled float (`fp4`, 2 vals/byte)",

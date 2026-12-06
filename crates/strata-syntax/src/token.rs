@@ -57,6 +57,8 @@ pub enum TokenKind {
     // Active element types
     F32,
     Bf16,
+    Fp8E4m3,
+    Fp8E5m2,
     T1_58,
     U2,
     Fp4,
@@ -122,6 +124,8 @@ impl fmt::Display for TokenKind {
             Self::Fill => f.write_str("`fill`"),
             Self::F32 => f.write_str("`f32`"),
             Self::Bf16 => f.write_str("`bf16`"),
+            Self::Fp8E4m3 => f.write_str("`fp8_e4m3`"),
+            Self::Fp8E5m2 => f.write_str("`fp8_e5m2`"),
             Self::T1_58 => f.write_str("`t1.58`"),
             Self::U2 => f.write_str("`u2`"),
             Self::Fp4 => f.write_str("`fp4`"),

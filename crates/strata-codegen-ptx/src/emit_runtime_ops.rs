@@ -83,7 +83,7 @@ pub fn emit_runtime_ops_ptx(target: PtxTarget) -> Result<String, PtxError> {
     out.push('\n');
     emit_gemm_ext(&mut out);
     out.push('\n');
-    emit_chunked_ce_kernels(&mut out);
+    emit_chunked_ce_kernels(target, &mut out);
     out.push('\n');
 
     // 4. Fused NN & MoE kernels (RMSNorm, causal attention, SwiGLU, Top-2 MoE, Cross-Entropy, reductions).

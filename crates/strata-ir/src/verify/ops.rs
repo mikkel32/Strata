@@ -1028,6 +1028,16 @@ impl<'a> InstVerifier<'a> {
                     self.err("const_tensor bf16 data contains non-finite value");
                 }
             }
+            ConstTensorData::Fp8E4m3(vals) => {
+                if vals.iter().any(|v| !v.to_f32().is_finite()) {
+                    self.err("const_tensor fp8_e4m3 data contains non-finite value");
+                }
+            }
+            ConstTensorData::Fp8E5m2(vals) => {
+                if vals.iter().any(|v| !v.to_f32().is_finite()) {
+                    self.err("const_tensor fp8_e5m2 data contains non-finite value");
+                }
+            }
             ConstTensorData::T1_58(packed) => {
                 if let Err(err) = packed.verify() {
                     self.err(err.to_string());

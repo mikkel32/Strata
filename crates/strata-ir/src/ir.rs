@@ -2,8 +2,8 @@ use std::fmt;
 
 use strata_syntax::Span;
 use strata_types::{
-    Bf16, CollectiveOp, DType, DimExpr, DimParam, MemoryTier, PackedFp4, PackedT158, PackedU2,
-    ReduceKind, Shape, SliceStart, TensorType, TernaryLayout, ValueType,
+    Bf16, CollectiveOp, DType, DimExpr, DimParam, Fp8E4m3, Fp8E5m2, MemoryTier, PackedFp4,
+    PackedT158, PackedU2, ReduceKind, Shape, SliceStart, TensorType, TernaryLayout, ValueType,
 };
 
 use crate::id::{Arena, BlockId, FuncId, InstId, TypeId, ValueId};
@@ -159,6 +159,8 @@ impl fmt::Display for UnaryOp {
 pub enum ConstTensorData {
     F32(Vec<f32>),
     Bf16(Vec<Bf16>),
+    Fp8E4m3(Vec<Fp8E4m3>),
+    Fp8E5m2(Vec<Fp8E5m2>),
     T1_58(PackedT158),
     U2(PackedU2),
     Fp4(PackedFp4),
@@ -171,6 +173,8 @@ impl ConstTensorData {
         match self {
             Self::F32(_) => DType::F32,
             Self::Bf16(_) => DType::Bf16,
+            Self::Fp8E4m3(_) => DType::Fp8E4m3,
+            Self::Fp8E5m2(_) => DType::Fp8E5m2,
             Self::T1_58(_) => DType::T1_58,
             Self::U2(_) => DType::U2,
             Self::Fp4(_) => DType::Fp4,
@@ -183,6 +187,8 @@ impl ConstTensorData {
         match self {
             Self::F32(v) => v.len(),
             Self::Bf16(v) => v.len(),
+            Self::Fp8E4m3(v) => v.len(),
+            Self::Fp8E5m2(v) => v.len(),
             Self::T1_58(p) => p.len(),
             Self::U2(p) => p.len(),
             Self::Fp4(p) => p.len(),

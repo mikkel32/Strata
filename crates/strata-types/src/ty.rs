@@ -4,6 +4,7 @@ use std::fmt;
 use strata_syntax::Span;
 
 use crate::dtype::{Bf16, DType};
+use crate::fp8::{Fp8E4m3, Fp8E5m2};
 use crate::shape::{DimExpr, DimParam, DimVarId, Shape};
 use crate::subbyte::{PackedFp4, PackedT158, PackedU2, TernaryLayout};
 use crate::tier::MemoryTier;
@@ -350,6 +351,8 @@ impl fmt::Display for SliceStart {
 pub enum TypedConstData {
     F32(Vec<f32>),
     Bf16(Vec<Bf16>),
+    Fp8E4m3(Vec<Fp8E4m3>),
+    Fp8E5m2(Vec<Fp8E5m2>),
     T1_58(PackedT158),
     U2(PackedU2),
     Fp4(PackedFp4),

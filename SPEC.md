@@ -763,3 +763,21 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `plan_offload_strategy` extends M32 `ModelMemorySpec` to automatically switch from in-VRAM selective checkpointing to `OffloadStrategy::AsyncPcieOffload` when a model exceeds VRAM budget (e.g., 304M ViT-L/16 on 8 GiB GPU).
   - Double-buffered 2-slot GPU staging (`2 × layer_bytes`) + `L` pinned host slots + non-blocking DMA stream + 3-buffer forward ring + hardware `CudaEvent` handoffs (`compute_ready_for_d2h`, `d2h_done`, `h2d_ready`, `slot_consumed`).
   - Live RTX 2070 SUPER 24-layer Fwd+Bwd proof: **`out_diff=0.000e0`, `max_dW_diff=0.000e0`, `dx0_diff=0.000e0`** (100% bitwise lossless!) while cutting activation VRAM from `48.0 MiB` -> `4.0 MiB` (**`12.0×` activation VRAM reduction**).
+
+---
+
+## 44. Strata 8.0 Extensions — Milestone 41 (ConvNeXt-V2 NHWC Vision Kernels, Delayed-Scaling FP8 & 104M Hybrid LM Turbo)
+
+- **Fused ConvNeXt-V2 Vision Kernels (`crates/strata-codegen-ptx/src/emit_convnext.rs`, `strata_torch.StrataConvNeXtV2Block`, `StrataConvNeXtV2Backbone`):**
+  - Channels-last NHWC end-to-end (zero NCHW transposes):
+    - `strata_rt_convnext_dwconv7_ln_fwd` / `bwd_prep`: `4×8` halo-tiled SRAM `7×7` DWConv + register-resident exact 2-pass LayerNorm (`23.6 KiB` SRAM = `2` CTAs/SM on default `48 KiB` carveout, division-free coalesced `smem_w[49, 32]`, `4×` weight register reuse, load-balanced 140-pixel halo, zero saved DWConv activation buffer!).
+    - `strata_rt_convnext_dwconv7_bwd_dx` (`23.6 KiB` SRAM, flipped `smem_w`, 0 atomics) & sliding-register `strata_rt_convnext_dwconv7_bwd_dw` (`8 KiB` SRAM, `49×` less `d_dw` HBM traffic).
+    - `strata_rt_convnext_gelu_grn_*` & `convnext_fused_mlp`: fused `Bias + Tanh-GELU + Global Response Normalization (GRN)` with `256`-pixel CTA coarsening (`32×` fewer `dbias` atomics) and on-the-fly `y_grn` recomputation eliminating `[N, H, W, 4C]` activation storage across blocks.
+  - **Live RTX 2070 SUPER (`0` stack / `0` spills across `sm_75`/`sm_80`/`sm_90`):** live CUDA `gradcheck` PASSED, FP32 block parity `<= 6.44e-6`, Stage-1 (`N=16, 56×56, C=128, 3 blocks`) **`20.97 ms` (`387.7 MiB`)** vs PyTorch 2.6 AMP `62.52 ms` (`1,639.7 MiB`) = **`2.98×` faster (`3.27×` vs FP32) & `4.23×` lower activation VRAM**!
+- **First-Class Delayed-Scaling FP8 (`fp8_e4m3` / `fp8_e5m2`) Engine (`strata-syntax`, `strata-types/src/fp8.rs`, `emit_fp8.rs`, `PtxTarget::Sm89`):**
+  - Exact OCP `Fp8E4m3` (`1-4-3`, max `448.0`) and IEEE `Fp8E5m2` (`1-5-2`, max `57344.0`) codecs + `DelayedScalingHistory` across all 11 compiler crates with exhaustive matching.
+  - Real `sm_89`/`sm_90`/`sm_90a`/`sm_100a` `64×64×32` `mma.sync.aligned.m16n8k32.row.col.f32.{e4m3.e4m3, e5m2.e4m3}.f32` + fused `amax` PTX verified into **0-spill ELF64 CUBINs** via NVIDIA `cuLink*`, plus live `sm_75` **100% bit-exact** FP8 quantize+`amax`, dequant, and zero-sync delayed-scaling history update.
+- **104M Hybrid Sparse Ternary MoE + Gated Recurrence LM Turbo Backport (`emit_adamw_ema.rs`, `emit_chunked_ce.rs`, `ops.py`, `nn.py`, `optim.py`):**
+  - Single-pass multi-tensor `StrataFusedAdamW` (`flags=5` in-kernel `TwoBitFast` 2-bit repack + absmean `gamma` + `strata_rt_finalize_ternary_gammas`; `flags=3` student FP16 weight mirror; fused Global L2 GradClip + ZeroGrad = `4` launches total, `0` host syncs, `0` separate repack passes).
+  - Zero-sync 3D-grid `strata_py_jagged_t158_moe_bwd_dx` (eliminates `.cpu().tolist()` and `128 MiB` persistent `w_ste_half`), zero-sync TC `chunked_cross_entropy_tc` (`C=4096`), and native PTX `StrataRMSNorm`.
+  - **Live 100-Step 104.12M Hybrid LM Race (`bench/train_pytorch_vs_strata.py`):** **`21,530 tok/s`** (`4.76 s`, `1,989.2 MiB`, loss `10.4392 -> 1.9567`, bit-exact `state_dict()` `diff=0.00e+00`) vs PyTorch 2.6 `1,246 tok/s` (`82.18 s`, `2,115.3 MiB`, loss `2.4642`) = **`17.28×` FASTER**!

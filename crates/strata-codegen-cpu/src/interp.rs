@@ -209,6 +209,8 @@ impl<'a> ExecFrame<'a> {
                     let tensor_data = match data {
                         ConstTensorData::F32(v) => TensorData::F32(v.clone()),
                         ConstTensorData::Bf16(v) => TensorData::Bf16(v.clone()),
+                        ConstTensorData::Fp8E4m3(v) => TensorData::Fp8E4m3(v.clone()),
+                        ConstTensorData::Fp8E5m2(v) => TensorData::Fp8E5m2(v.clone()),
                         ConstTensorData::T1_58(p) => TensorData::T1_58(p.clone()),
                         ConstTensorData::U2(p) => TensorData::U2(p.clone()),
                         ConstTensorData::Fp4(p) => TensorData::Fp4(p.clone()),

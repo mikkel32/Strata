@@ -2498,4 +2498,126 @@ impl<'a> GpuKernelLib<'a> {
             &mut params,
         )
     }
+
+    /// M41 Zero-Sync Chunked CE Online-LSE Update on active stream (1 warp/token).
+    #[allow(clippy::too_many_arguments)]
+    pub fn chunked_ce_lse_update_async(
+        &self,
+        z_chunk_f32: &DeviceBuffer,
+        targets_u32: &DeviceBuffer,
+        row_max: &DeviceBuffer,
+        row_sum: &DeviceBuffer,
+        tgt_logit: &DeviceBuffer,
+        n_tok: u32,
+        chunk_v: u32,
+        v0: u32,
+    ) -> Result<(), RuntimeError> {
+        if n_tok == 0 || chunk_v == 0 {
+            return Ok(());
+        }
+        let (mut pz, mut ptgt, mut pmax, mut psum, mut ptlog) = (
+            z_chunk_f32.as_device_ptr(),
+            targets_u32.as_device_ptr(),
+            row_max.as_device_ptr(),
+            row_sum.as_device_ptr(),
+            tgt_logit.as_device_ptr(),
+        );
+        let (mut pn, mut pc, mut pv0) = (n_tok, chunk_v, v0);
+        let mut params: [*mut c_void; 8] = [
+            (&mut pz as *mut u64).cast(),
+            (&mut ptgt as *mut u64).cast(),
+            (&mut pmax as *mut u64).cast(),
+            (&mut psum as *mut u64).cast(),
+            (&mut ptlog as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pc as *mut u32).cast(),
+            (&mut pv0 as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_chunked_ce_lse_update",
+            (n_tok, 1, 1),
+            (32, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M41 Zero-Sync Chunked CE Finalize LSE + Mean Loss into GPU scalar `loss_out[0]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn chunked_ce_finalize_mean_async(
+        &self,
+        row_max: &DeviceBuffer,
+        row_sum: &DeviceBuffer,
+        tgt_logit: &DeviceBuffer,
+        lse_out: &DeviceBuffer,
+        loss_out: &DeviceBuffer,
+        n_tok: u32,
+    ) -> Result<(), RuntimeError> {
+        if n_tok == 0 {
+            return Ok(());
+        }
+        let (mut pmax, mut psum, mut ptlog, mut plse, mut ploss) = (
+            row_max.as_device_ptr(),
+            row_sum.as_device_ptr(),
+            tgt_logit.as_device_ptr(),
+            lse_out.as_device_ptr(),
+            loss_out.as_device_ptr(),
+        );
+        let mut pn = n_tok;
+        let mut params: [*mut c_void; 6] = [
+            (&mut pmax as *mut u64).cast(),
+            (&mut psum as *mut u64).cast(),
+            (&mut ptlog as *mut u64).cast(),
+            (&mut plse as *mut u64).cast(),
+            (&mut ploss as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_chunked_ce_finalize_mean",
+            (1, 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M41 Zero-Div Zero-Sync 2D-Grid Chunked CE Backward -> FP16/BF16 `dZ_half` for Tensor Core `dH`/`dW`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn chunked_ce_grad_half_2d_async(
+        &self,
+        z_chunk_f32: &DeviceBuffer,
+        lse: &DeviceBuffer,
+        targets_u32: &DeviceBuffer,
+        grad_loss_ptr: &DeviceBuffer,
+        dz_half_out: &DeviceBuffer,
+        n_tok: u32,
+        chunk_v: u32,
+        v0: u32,
+    ) -> Result<(), RuntimeError> {
+        if n_tok == 0 || chunk_v == 0 {
+            return Ok(());
+        }
+        let (mut pz, mut plse, mut ptgt, mut pgl, mut pdz) = (
+            z_chunk_f32.as_device_ptr(),
+            lse.as_device_ptr(),
+            targets_u32.as_device_ptr(),
+            grad_loss_ptr.as_device_ptr(),
+            dz_half_out.as_device_ptr(),
+        );
+        let (mut pn, mut pc, mut pv0) = (n_tok, chunk_v, v0);
+        let mut params: [*mut c_void; 8] = [
+            (&mut pz as *mut u64).cast(),
+            (&mut plse as *mut u64).cast(),
+            (&mut ptgt as *mut u64).cast(),
+            (&mut pgl as *mut u64).cast(),
+            (&mut pdz as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pc as *mut u32).cast(),
+            (&mut pv0 as *mut u32).cast(),
+        ];
+        self.launch(
+            "strata_rt_chunked_ce_grad_half_2d",
+            (chunk_v.div_ceil(32), n_tok.div_ceil(8), 1),
+            (32, 8, 1),
+            &mut params,
+        )
+    }
 }

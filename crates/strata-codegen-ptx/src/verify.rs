@@ -595,6 +595,21 @@ fn verify_mma_instruction(
             }
             (4, 4, 2, 4)
         }
+        "mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32"
+        | "mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e4m3.f32"
+        | "mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e5m2.f32"
+        | "mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e5m2.f32" => {
+            if !target.supports_fp8_mma() {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!(
+                        "FP8 Tensor Core `{opcode}` requires sm_89+ (illegal on `{}`)",
+                        target.sm_str()
+                    ),
+                });
+            }
+            (4, 4, 2, 4)
+        }
         other => {
             errors.push(PtxVerifyError {
                 line: lineno,

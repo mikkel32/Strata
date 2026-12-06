@@ -263,7 +263,9 @@ class StrataHybridLM:
                         )
                     )
                 self.norm_f = strata_torch.StrataRMSNorm(d_model)
-                self.lm_head = strata_torch.StrataChunkedCrossEntropy(d_model, vocab_size, chunk_size=1024)
+                self.lm_head = strata_torch.StrataChunkedCrossEntropy(
+                    d_model, vocab_size, chunk_size=4096, use_tc=True
+                )
 
             def forward(self, tokens, targets):
                 h = self.embed(tokens)
@@ -438,27 +440,29 @@ def main(argv: list[str] | None = None) -> int:
         (blk["moe"].w_up.numel() + blk["moe"].w_down.numel()) * 2 for blk in model_s.blocks
     ) / (1024.0 * 1024.0)
 
-    opt_s = strata_torch.StrataFusedAdamW(model_s.parameters(), lr=1.2e-3, weight_decay=0.01, modules=model_s)
+    opt_s = strata_torch.StrataFusedAdamW(
+        model_s.parameters(), lr=1.2e-3, weight_decay=0.01, max_grad_norm=1.0, modules=model_s
+    )
+    opt_s.prepare_static_grads()
+    losses_gpu = torch.empty((STEPS,), dtype=torch.float32, device=dev)
 
     torch.cuda.synchronize()
     t0_s = time.perf_counter()
-    losses_s: list[float] = []
     for step in range(STEPS):
         lr_cur = 1.2e-3 * (0.15 + 0.85 * 0.5 * (1.0 + math.cos(math.pi * step / STEPS)))
         opt_s.param_groups[0]["lr"] = lr_cur
         inp, tgt = batches[step]
-        opt_s.zero_grad(set_to_none=True)
         loss, ce_val = model_s(inp, tgt)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model_s.parameters(), 1.0)
-        opt_s.step()
-        v = float(ce_val.item())
-        assert math.isfinite(v), f"Strata NaN/Inf at step {step}: {v}"
-        losses_s.append(v)
-        if step in (0, 24, 49, 74, 99):
-            print(f"  [Strata]  step {step+1:3d}/{STEPS} | ce_loss = {v:.4f}")
+        opt_s.step(zero_grad=True)
+        losses_gpu[step].copy_(ce_val)
     torch.cuda.synchronize()
     dt_s = time.perf_counter() - t0_s
+    losses_s = [float(x) for x in losses_gpu.cpu().tolist()]
+    for step, v in enumerate(losses_s):
+        assert math.isfinite(v), f"Strata NaN/Inf at step {step}: {v}"
+        if step in (0, 24, 49, 74, 99):
+            print(f"  [Strata]  step {step+1:3d}/{STEPS} | ce_loss = {v:.4f}")
     peak_vram_s_mib = torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)
     tps_s = (STEPS * TOKENS_PER_STEP) / dt_s
     print(
@@ -553,15 +557,23 @@ def main(argv: list[str] | None = None) -> int:
         f"  Peak VRAM  : Strata {peak_vram_s_mib:.1f} MiB vs PyTorch {peak_vram_p_mib:.1f} MiB -> "
         f"{vram_saved_mib:.1f} MiB saved ({vram_ratio:.2f}x lower)"
     )
+    avg6_s = sum(losses_s[-6:]) / min(len(losses_s), 6)
+    avg6_p = sum(losses_p[-6:]) / min(len(losses_p), 6)
     print(
-        f"  Loss Curve : Strata {losses_s[0]:.4f} -> {losses_s[-1]:.4f} | "
-        f"PyTorch {losses_p[0]:.4f} -> {losses_p[-1]:.4f}"
+        f"  Loss Curve : Strata {losses_s[0]:.4f} -> {losses_s[-1]:.4f} (last6 avg {avg6_s:.4f}) | "
+        f"PyTorch {losses_p[0]:.4f} -> {losses_p[-1]:.4f} (last6 avg {avg6_p:.4f})"
     )
 
     assert losses_s[-1] < losses_s[0] - 2.0, f"Strata failed to converge strongly: {losses_s[0]} -> {losses_s[-1]}"
     assert losses_p[-1] < losses_p[0] - 2.0, f"PyTorch failed to converge strongly: {losses_p[0]} -> {losses_p[-1]}"
     assert speedup >= 2.0, f"Strata training speedup {speedup:.2f}x below 2.0x target"
     assert peak_vram_s_mib < peak_vram_p_mib, "Strata peak VRAM must beat Pure PyTorch"
+    if STEPS >= 100 and VOCAB == 32768 and D_MODEL == 512 and NUM_LAYERS == 4:
+        assert tps_s > 15500.0, f"M41 Gate failed: Strata {tps_s:.0f} tok/s <= 15,500 tok/s"
+        assert speedup >= 12.5, f"M41 Gate failed: speedup {speedup:.2f}x < 12.5x"
+        assert avg6_s <= avg6_p + 0.15, (
+            f"M41 Gate failed: Strata last-6-step avg {avg6_s:.4f} > PyTorch+0.15 ({avg6_p + 0.15:.4f})"
+        )
 
     mid_idx = len(losses_s) // 2
     results = {

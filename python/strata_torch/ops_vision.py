@@ -2257,3 +2257,506 @@ class _KoLeoLossFn(torch.autograd.Function):
 def koleo_loss(x: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
     """Fused Warp-Shuffle KoLeo uniformity regularizer (`O(N*D)` HBM, zero `[N, N]` matrix)."""
     return _KoLeoLossFn.apply(x, float(eps))
+
+
+# =============================================================================
+# Milestone 41 — Fused ConvNeXt-V2 NHWC Kernels & Delayed-Scaling FP8 Ops
+# =============================================================================
+class _ConvNeXtDwConv7LnFn(torch.autograd.Function):
+    """M41 Halo-Tiled SRAM `7x7` Depthwise Conv2d + LayerNorm (NHWC, zero saved DWConv buffer)."""
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        x: torch.Tensor,
+        w: torch.Tensor,
+        b: torch.Tensor | None,
+        gamma: torch.Tensor,
+        beta: torch.Tensor,
+        eps: float,
+    ) -> torch.Tensor:
+        if not x.is_cuda:
+            raise StrataRuntimeError("convnext_dwconv7_ln requires CUDA tensors")
+        xc, is_half = _prepare_epilogue_tensor(x)
+        n, h, w_dim, c = int(xc.shape[0]), int(xc.shape[1]), int(xc.shape[2]), int(xc.shape[3])
+        wc = w.contiguous().float()
+        bc = b.contiguous().float() if b is not None else None
+        gc = gamma.contiguous().float()
+        btc = beta.contiguous().float()
+
+        y = torch.empty_like(xc)
+        mean = torch.empty((n, h, w_dim), dtype=torch.float32, device=xc.device)
+        rstd = torch.empty((n, h, w_dim), dtype=torch.float32, device=xc.device)
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_convnext_dwconv7_ln_fwd(
+                xc.data_ptr(),
+                wc.data_ptr(),
+                bc.data_ptr() if bc is not None else 0,
+                gc.data_ptr(),
+                btc.data_ptr(),
+                y.data_ptr(),
+                mean.data_ptr(),
+                rstd.data_ptr(),
+                n,
+                h,
+                w_dim,
+                c,
+                float(eps),
+                is_half,
+                _cur_stream(xc),
+            ),
+            "strata_py_convnext_dwconv7_ln_fwd",
+        )
+        saved = [xc, wc, gc, mean, rstd]
+        if bc is not None:
+            saved.append(bc)
+        ctx.save_for_backward(*saved)
+        ctx.has_bias = bc is not None
+        ctx.is_half = is_half
+        ctx.x_dtype = x.dtype
+        ctx.w_shape = w.shape
+        ctx.w_dtype = w.dtype
+        ctx.b_dtype = b.dtype if b is not None else torch.float32
+        ctx.g_dtype = gamma.dtype
+        ctx.bt_dtype = beta.dtype
+        return y if y.dtype == x.dtype else y.to(x.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        saved = ctx.saved_tensors
+        xc, wc, gc, mean, rstd = saved[:5]
+        bc = saved[5] if ctx.has_bias else None
+        n, h, w_dim, c = int(xc.shape[0]), int(xc.shape[1]), int(xc.shape[2]), int(xc.shape[3])
+        dy = (
+            grad_out
+            if (grad_out.dtype == xc.dtype and grad_out.is_contiguous())
+            else grad_out.contiguous().to(xc.dtype)
+        )
+        d_dw_scratch = torch.empty((n, h, w_dim, c), dtype=torch.float32, device=xc.device)
+        dx = torch.empty_like(xc)
+        dw = torch.empty((c, 49), dtype=torch.float32, device=xc.device)
+        db = torch.empty((c,), dtype=torch.float32, device=xc.device) if bc is not None else None
+        dg = torch.empty((c,), dtype=torch.float32, device=xc.device)
+        dbt = torch.empty((c,), dtype=torch.float32, device=xc.device)
+
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_convnext_dwconv7_ln_bwd(
+                xc.data_ptr(),
+                wc.data_ptr(),
+                bc.data_ptr() if bc is not None else 0,
+                dy.data_ptr(),
+                gc.data_ptr(),
+                mean.data_ptr(),
+                rstd.data_ptr(),
+                d_dw_scratch.data_ptr(),
+                dx.data_ptr(),
+                dw.data_ptr(),
+                db.data_ptr() if db is not None else 0,
+                dg.data_ptr(),
+                dbt.data_ptr(),
+                n,
+                h,
+                w_dim,
+                c,
+                ctx.is_half,
+                _cur_stream(xc),
+            ),
+            "strata_py_convnext_dwconv7_ln_bwd",
+        )
+        del d_dw_scratch
+        return (
+            dx if dx.dtype == ctx.x_dtype else dx.to(ctx.x_dtype),
+            dw.view(ctx.w_shape).to(ctx.w_dtype),
+            db.to(ctx.b_dtype) if db is not None else None,
+            dg.to(ctx.g_dtype),
+            dbt.to(ctx.bt_dtype),
+            None,
+        )
+
+
+def convnext_dwconv7_ln(
+    x: torch.Tensor,
+    w: torch.Tensor,
+    gamma: torch.Tensor,
+    beta: torch.Tensor,
+    bias: torch.Tensor | None = None,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    """Fused NHWC halo-tiled SRAM `7x7` Depthwise Conv2d + LayerNorm (zero saved DWConv buffer)."""
+    return _ConvNeXtDwConv7LnFn.apply(x, w, bias, gamma, beta, float(eps))
+
+
+class _ConvNeXtGeluGrnFn(torch.autograd.Function):
+    """M41 Fused Bias + Tanh-GELU + Global Response Normalization (GRN) for ConvNeXt-V2."""
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        x_pre: torch.Tensor,
+        bias: torch.Tensor | None,
+        gamma: torch.Tensor,
+        beta: torch.Tensor,
+        eps: float,
+    ) -> torch.Tensor:
+        if not x_pre.is_cuda:
+            raise StrataRuntimeError("convnext_gelu_grn requires CUDA tensors")
+        xc, is_half = _prepare_epilogue_tensor(x_pre)
+        n, h, w_dim, c4 = int(xc.shape[0]), int(xc.shape[1]), int(xc.shape[2]), int(xc.shape[3])
+        hw = h * w_dim
+        bc = bias.contiguous().float() if bias is not None else None
+        gc = gamma.contiguous().float()
+        btc = beta.contiguous().float()
+
+        gx = torch.empty((n, c4), dtype=torch.float32, device=xc.device)
+        inv_mean = torch.empty((n,), dtype=torch.float32, device=xc.device)
+        y = torch.empty_like(xc)
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_convnext_gelu_grn_fwd(
+                xc.data_ptr(),
+                bc.data_ptr() if bc is not None else 0,
+                gc.data_ptr(),
+                btc.data_ptr(),
+                gx.data_ptr(),
+                inv_mean.data_ptr(),
+                y.data_ptr(),
+                n,
+                hw,
+                c4,
+                float(eps),
+                is_half,
+                _cur_stream(xc),
+            ),
+            "strata_py_convnext_gelu_grn_fwd",
+        )
+        saved = [xc, gx, inv_mean, gc, btc]
+        if bc is not None:
+            saved.append(bc)
+        ctx.save_for_backward(*saved)
+        ctx.has_bias = bc is not None
+        ctx.is_half = is_half
+        ctx.x_dtype = x_pre.dtype
+        ctx.b_dtype = bias.dtype if bias is not None else torch.float32
+        ctx.g_dtype = gamma.dtype
+        ctx.bt_dtype = beta.dtype
+        return y if y.dtype == x_pre.dtype else y.to(x_pre.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        saved = ctx.saved_tensors
+        xc, gx, inv_mean, gc, btc = saved[:5]
+        bc = saved[5] if ctx.has_bias else None
+        n, h, w_dim, c4 = int(xc.shape[0]), int(xc.shape[1]), int(xc.shape[2]), int(xc.shape[3])
+        hw = h * w_dim
+        dy = (
+            grad_out
+            if (grad_out.dtype == xc.dtype and grad_out.is_contiguous())
+            else grad_out.contiguous().to(xc.dtype)
+        )
+        adot = torch.empty((n, c4), dtype=torch.float32, device=xc.device)
+        dx_coeff = torch.empty((n, c4), dtype=torch.float32, device=xc.device)
+        dx = torch.empty_like(xc)
+        db = torch.empty((c4,), dtype=torch.float32, device=xc.device) if bc is not None else None
+        dg = torch.empty((c4,), dtype=torch.float32, device=xc.device)
+        dbt = torch.empty((c4,), dtype=torch.float32, device=xc.device)
+
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_convnext_gelu_grn_bwd(
+                dy.data_ptr(),
+                xc.data_ptr(),
+                bc.data_ptr() if bc is not None else 0,
+                gx.data_ptr(),
+                inv_mean.data_ptr(),
+                gc.data_ptr(),
+                btc.data_ptr(),
+                adot.data_ptr(),
+                dx_coeff.data_ptr(),
+                dx.data_ptr(),
+                db.data_ptr() if db is not None else 0,
+                dg.data_ptr(),
+                dbt.data_ptr(),
+                0,
+                n,
+                hw,
+                c4,
+                ctx.is_half,
+                _cur_stream(xc),
+            ),
+            "strata_py_convnext_gelu_grn_bwd",
+        )
+        return (
+            dx if dx.dtype == ctx.x_dtype else dx.to(ctx.x_dtype),
+            db.to(ctx.b_dtype) if db is not None else None,
+            dg.to(ctx.g_dtype),
+            dbt.to(ctx.bt_dtype),
+            None,
+        )
+
+
+def convnext_gelu_grn(
+    x_pre: torch.Tensor,
+    gamma: torch.Tensor,
+    beta: torch.Tensor,
+    bias: torch.Tensor | None = None,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    """Fused NHWC `Bias + Tanh-GELU + Global Response Normalization (GRN)`."""
+    return _ConvNeXtGeluGrnFn.apply(x_pre, bias, gamma, beta, float(eps))
+
+
+class _ConvNeXtFusedMlpFn(torch.autograd.Function):
+    """M41 Zero-Stored-GRN Pointwise Inverted Bottleneck (`1x1 FC1 -> GELU+GRN -> 1x1 FC2`).
+
+    Drops the `[N, H, W, 4C]` GRN output activation immediately after `FC2` and recomputes it
+    on-the-fly inside `strata_py_convnext_gelu_grn_bwd`, cutting block activation VRAM by `>= 2x`!
+    """
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        x: torch.Tensor,
+        w1: torch.Tensor,
+        b1: torch.Tensor | None,
+        grn_gamma: torch.Tensor,
+        grn_beta: torch.Tensor,
+        w2: torch.Tensor,
+        eps: float,
+        use_half_tc: bool,
+    ) -> torch.Tensor:
+        if not x.is_cuda:
+            raise StrataRuntimeError("convnext_fused_mlp requires CUDA tensors")
+        dev = x.device
+        n, h, w_dim, c = int(x.shape[0]), int(x.shape[1]), int(x.shape[2]), int(x.shape[3])
+        hw = h * w_dim
+        c4 = int(w1.shape[0])
+        work_dt = _tc_half_dtype(dev) if use_half_tc else torch.float32
+        is_half = 1 if work_dt != torch.float32 else 0
+
+        xm = x if (x.dtype == work_dt and x.is_contiguous()) else x.contiguous().to(work_dt)
+        w1m = w1 if (w1.dtype == work_dt and w1.is_contiguous()) else w1.contiguous().to(work_dt)
+        w2m = w2 if (w2.dtype == work_dt and w2.is_contiguous()) else w2.contiguous().to(work_dt)
+        b1f = b1.contiguous().float() if b1 is not None else None
+        gf = grn_gamma.contiguous().float()
+        btf = grn_beta.contiguous().float()
+
+        x_pre = torch.mm(xm.view(n * hw, c), w1m.t()).view(n, h, w_dim, c4)
+        gx = torch.empty((n, c4), dtype=torch.float32, device=dev)
+        inv_mean = torch.empty((n,), dtype=torch.float32, device=dev)
+        y_grn = torch.empty((n, h, w_dim, c4), dtype=work_dt, device=dev)
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_convnext_gelu_grn_fwd(
+                x_pre.data_ptr(),
+                b1f.data_ptr() if b1f is not None else 0,
+                gf.data_ptr(),
+                btf.data_ptr(),
+                gx.data_ptr(),
+                inv_mean.data_ptr(),
+                y_grn.data_ptr(),
+                n,
+                hw,
+                c4,
+                float(eps),
+                is_half,
+                _cur_stream(xm),
+            ),
+            "strata_py_convnext_gelu_grn_fwd",
+        )
+        out = torch.mm(y_grn.view(n * hw, c4), w2m.t()).view(n, h, w_dim, c)
+        del y_grn  # ZERO `[N, H, W, 4C]` GRN output saved!
+
+        need_grad = any(ctx.needs_input_grad[:6])
+        if need_grad:
+            saved = [xm, w1, w2, x_pre, gx, inv_mean, gf, btf]
+            if b1f is not None:
+                saved.append(b1f)
+            ctx.save_for_backward(*saved)
+        ctx.has_b1 = b1 is not None
+        ctx.work_dt = work_dt
+        ctx.is_half = is_half
+        ctx.x_dtype = x.dtype
+        ctx.w1_dtype = w1.dtype
+        ctx.b1_dtype = b1.dtype if b1 is not None else torch.float32
+        ctx.g_dtype = grn_gamma.dtype
+        ctx.bt_dtype = grn_beta.dtype
+        ctx.w2_dtype = w2.dtype
+        return out if out.dtype == x.dtype else out.to(x.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        saved = ctx.saved_tensors
+        xm, w1, w2, x_pre, gx, inv_mean, gf, btf = saved[:8]
+        b1f = saved[8] if ctx.has_b1 else None
+        work_dt = ctx.work_dt
+        dev = xm.device
+        n, h, w_dim, c = int(xm.shape[0]), int(xm.shape[1]), int(xm.shape[2]), int(xm.shape[3])
+        hw = h * w_dim
+        c4 = int(x_pre.shape[3])
+
+        dy = (
+            grad_out
+            if (grad_out.dtype == work_dt and grad_out.is_contiguous())
+            else grad_out.contiguous().to(work_dt)
+        )
+        w1m = w1 if (w1.dtype == work_dt and w1.is_contiguous()) else w1.contiguous().to(work_dt)
+        w2m = w2 if (w2.dtype == work_dt and w2.is_contiguous()) else w2.contiguous().to(work_dt)
+
+        dy_2d = dy.view(n * hw, c)
+        d_ygrn = torch.mm(dy_2d, w2m).view(n, h, w_dim, c4)
+        adot = torch.empty((n, c4), dtype=torch.float32, device=dev)
+        dx_coeff = torch.empty((n, c4), dtype=torch.float32, device=dev)
+        d_xpre = torch.empty((n, h, w_dim, c4), dtype=work_dt, device=dev)
+        y_recomp = (
+            torch.empty((n, h, w_dim, c4), dtype=work_dt, device=dev)
+            if ctx.needs_input_grad[5]
+            else None
+        )
+        db1 = (
+            torch.empty((c4,), dtype=torch.float32, device=dev)
+            if (ctx.has_b1 and ctx.needs_input_grad[2])
+            else None
+        )
+        dg = torch.empty((c4,), dtype=torch.float32, device=dev)
+        dbt = torch.empty((c4,), dtype=torch.float32, device=dev)
+
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_convnext_gelu_grn_bwd(
+                d_ygrn.data_ptr(),
+                x_pre.data_ptr(),
+                b1f.data_ptr() if b1f is not None else 0,
+                gx.data_ptr(),
+                inv_mean.data_ptr(),
+                gf.data_ptr(),
+                btf.data_ptr(),
+                adot.data_ptr(),
+                dx_coeff.data_ptr(),
+                d_xpre.data_ptr(),
+                db1.data_ptr() if db1 is not None else 0,
+                dg.data_ptr(),
+                dbt.data_ptr(),
+                y_recomp.data_ptr() if y_recomp is not None else 0,
+                n,
+                hw,
+                c4,
+                ctx.is_half,
+                _cur_stream(xm),
+            ),
+            "strata_py_convnext_gelu_grn_bwd",
+        )
+        del d_ygrn, adot, dx_coeff
+        dw2 = torch.mm(dy_2d.t(), y_recomp.view(n * hw, c4)) if y_recomp is not None else None
+        del y_recomp
+        d_xpre_2d = d_xpre.view(n * hw, c4)
+        dx = torch.mm(d_xpre_2d, w1m).view(n, h, w_dim, c) if ctx.needs_input_grad[0] else None
+        dw1 = torch.mm(d_xpre_2d.t(), xm.view(n * hw, c)) if ctx.needs_input_grad[1] else None
+        del d_xpre
+        return (
+            dx.to(ctx.x_dtype) if dx is not None else None,
+            dw1.to(ctx.w1_dtype) if dw1 is not None else None,
+            db1.to(ctx.b1_dtype) if db1 is not None else None,
+            dg.to(ctx.g_dtype) if ctx.needs_input_grad[3] else None,
+            dbt.to(ctx.bt_dtype) if ctx.needs_input_grad[4] else None,
+            dw2.to(ctx.w2_dtype) if dw2 is not None else None,
+            None,
+            None,
+        )
+
+
+def convnext_fused_mlp(
+    x: torch.Tensor,
+    w1: torch.Tensor,
+    b1: torch.Tensor | None,
+    grn_gamma: torch.Tensor,
+    grn_beta: torch.Tensor,
+    w2: torch.Tensor,
+    eps: float = 1e-6,
+    use_half_tc: bool = True,
+) -> torch.Tensor:
+    """Super-fused ConvNeXt-V2 inverted bottleneck (`1x1 FC1 -> GELU+GRN -> 1x1 FC2`, 0 saved `y_grn`)."""
+    return _ConvNeXtFusedMlpFn.apply(
+        x, w1, b1, grn_gamma, grn_beta, w2, float(eps), bool(use_half_tc)
+    )
+
+
+def fp8_quantize_amax(
+    x: torch.Tensor,
+    scale: torch.Tensor,
+    amax_out: torch.Tensor | None = None,
+    fmt: str = "e4m3",
+) -> torch.Tensor:
+    """M41 Bit-exact GPU FP8 (`e4m3` OCP-FN or `e5m2` IEEE) quantize + fused per-tensor `amax`."""
+    if not x.is_cuda:
+        raise StrataRuntimeError("fp8_quantize_amax requires CUDA tensors")
+    xf = x.contiguous().float()
+    sc = scale.contiguous().float()
+    out = torch.empty(x.shape, dtype=torch.uint8, device=x.device)
+    is_e5m2 = 1 if fmt.lower() in ("e5m2", "fp8_e5m2") else 0
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_fp8_quantize_amax(
+            xf.data_ptr(),
+            sc.data_ptr(),
+            out.data_ptr(),
+            amax_out.data_ptr() if amax_out is not None else 0,
+            int(xf.numel()),
+            is_e5m2,
+            _cur_stream(xf),
+        ),
+        "strata_py_fp8_quantize_amax",
+    )
+    return out
+
+
+def fp8_dequant(x_u8: torch.Tensor, inv_scale: torch.Tensor, fmt: str = "e4m3") -> torch.Tensor:
+    """M41 Bit-exact GPU FP8 (`e4m3` or `e5m2`) -> FP32 dequantize."""
+    if not x_u8.is_cuda:
+        raise StrataRuntimeError("fp8_dequant requires CUDA tensors")
+    xu = x_u8.contiguous()
+    isc = inv_scale.contiguous().float()
+    out = torch.empty(xu.shape, dtype=torch.float32, device=xu.device)
+    is_e5m2 = 1 if fmt.lower() in ("e5m2", "fp8_e5m2") else 0
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_fp8_dequant(
+            xu.data_ptr(),
+            isc.data_ptr(),
+            out.data_ptr(),
+            int(xu.numel()),
+            is_e5m2,
+            _cur_stream(xu),
+        ),
+        "strata_py_fp8_dequant",
+    )
+    return out
+
+
+def fp8_delayed_scale_update(
+    amax_in: torch.Tensor,
+    history: torch.Tensor,
+    head: torch.Tensor,
+    scale_out: torch.Tensor,
+    inv_scale_out: torch.Tensor,
+    fmt: str = "e4m3",
+    margin: int = 0,
+) -> None:
+    """M41 Zero-host-sync GPU delayed-scaling factor history update."""
+    fp8_max = 57344.0 if fmt.lower() in ("e5m2", "fp8_e5m2") else 448.0
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_fp8_delayed_scale_update(
+            amax_in.data_ptr(),
+            history.data_ptr(),
+            head.data_ptr(),
+            scale_out.data_ptr(),
+            inv_scale_out.data_ptr(),
+            int(history.numel()),
+            float(fp8_max),
+            int(margin),
+            _cur_stream(amax_in),
+        ),
+        "strata_py_fp8_delayed_scale_update",
+    )

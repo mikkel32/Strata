@@ -134,6 +134,14 @@ fn copy_tv_into_pinned(tv: &TensorValue, buf: &DeviceBuffer) -> Result<(), Runti
             let f: Vec<f32> = v.iter().map(|b| b.to_f32()).collect();
             buf.copy_from_host_f32(&f)
         }
+        TensorData::Fp8E4m3(v) => {
+            let f: Vec<f32> = v.iter().map(|b| b.to_f32()).collect();
+            buf.copy_from_host_f32(&f)
+        }
+        TensorData::Fp8E5m2(v) => {
+            let f: Vec<f32> = v.iter().map(|b| b.to_f32()).collect();
+            buf.copy_from_host_f32(&f)
+        }
         TensorData::I32(v) => {
             let u: Vec<u32> = v.iter().map(|&x| x as u32).collect();
             buf.copy_from_host_u32(&u)

@@ -9,6 +9,8 @@ use crate::subbyte::FP4_BLOCK_SIZE;
 pub enum DType {
     F32,
     Bf16,
+    Fp8E4m3,
+    Fp8E5m2,
     T1_58,
     U2,
     Fp4,
@@ -21,6 +23,8 @@ impl DType {
         match syn {
             DTypeSyntax::F32 => Self::F32,
             DTypeSyntax::Bf16 => Self::Bf16,
+            DTypeSyntax::Fp8E4m3 => Self::Fp8E4m3,
+            DTypeSyntax::Fp8E5m2 => Self::Fp8E5m2,
             DTypeSyntax::T1_58 => Self::T1_58,
             DTypeSyntax::U2 => Self::U2,
             DTypeSyntax::Fp4 => Self::Fp4,
@@ -33,6 +37,8 @@ impl DType {
         match self {
             Self::F32 => "f32",
             Self::Bf16 => "bf16",
+            Self::Fp8E4m3 => "fp8_e4m3",
+            Self::Fp8E5m2 => "fp8_e5m2",
             Self::T1_58 => "t1.58",
             Self::U2 => "u2",
             Self::Fp4 => "fp4",
@@ -44,7 +50,7 @@ impl DType {
     #[must_use]
     pub const fn is_compute_capable(self) -> bool {
         match self {
-            Self::F32 | Self::Bf16 => true,
+            Self::F32 | Self::Bf16 | Self::Fp8E4m3 | Self::Fp8E5m2 => true,
             Self::T1_58 | Self::U2 | Self::Fp4 | Self::I32 => false,
         }
     }
@@ -54,7 +60,7 @@ impl DType {
     pub const fn is_sub_byte(self) -> bool {
         match self {
             Self::T1_58 | Self::U2 | Self::Fp4 => true,
-            Self::F32 | Self::Bf16 | Self::I32 => false,
+            Self::F32 | Self::Bf16 | Self::Fp8E4m3 | Self::Fp8E5m2 | Self::I32 => false,
         }
     }
 
@@ -62,7 +68,13 @@ impl DType {
     #[must_use]
     pub const fn is_differentiable(self) -> bool {
         match self {
-            Self::F32 | Self::Bf16 | Self::T1_58 | Self::U2 | Self::Fp4 => true,
+            Self::F32
+            | Self::Bf16
+            | Self::Fp8E4m3
+            | Self::Fp8E5m2
+            | Self::T1_58
+            | Self::U2
+            | Self::Fp4 => true,
             Self::I32 => false,
         }
     }
@@ -73,6 +85,7 @@ impl DType {
         match self {
             Self::F32 | Self::I32 => num_elements.saturating_mul(4),
             Self::Bf16 => num_elements.saturating_mul(2),
+            Self::Fp8E4m3 | Self::Fp8E5m2 => num_elements,
             Self::T1_58 => num_elements.div_ceil(5),
             Self::U2 => num_elements.div_ceil(4),
             Self::Fp4 => num_elements.div_ceil(2).saturating_add(

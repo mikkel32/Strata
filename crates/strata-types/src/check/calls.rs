@@ -120,7 +120,7 @@ impl<'a> FnChecker<'a> {
                 input: Box::new(input),
                 target,
             },
-            DType::F32 | DType::Bf16 | DType::I32 => return None,
+            DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2 | DType::I32 => return None,
         };
         Some(TypedExpr {
             kind,

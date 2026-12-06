@@ -2081,4 +2081,530 @@ impl<'a> GpuKernelLib<'a> {
             &mut params,
         )
     }
+
+    /// M41 Fused Halo-Tiled SRAM `7x7` Depthwise Conv2d + LayerNorm Forward (NHWC, 0 HBM intermediate).
+    #[allow(clippy::too_many_arguments)]
+    pub fn convnext_dwconv7_ln_fwd_async(
+        &self,
+        x: &DeviceBuffer,
+        w: &DeviceBuffer,
+        b_ptr: u64,
+        gamma: &DeviceBuffer,
+        beta: &DeviceBuffer,
+        y_out: &DeviceBuffer,
+        mean_out: &DeviceBuffer,
+        rstd_out: &DeviceBuffer,
+        n: u32,
+        h: u32,
+        w_dim: u32,
+        c: u32,
+        eps: f32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 || h == 0 || w_dim == 0 || c == 0 {
+            return Ok(());
+        }
+        let mut p0 = x.as_device_ptr();
+        let mut p1 = w.as_device_ptr();
+        let mut p2 = b_ptr;
+        let mut p3 = gamma.as_device_ptr();
+        let mut p4 = beta.as_device_ptr();
+        let mut p5 = y_out.as_device_ptr();
+        let mut p6 = mean_out.as_device_ptr();
+        let mut p7 = rstd_out.as_device_ptr();
+        let (mut pn, mut ph, mut pw, mut pc, mut peps, mut pih) =
+            (n, h, w_dim, c, eps, u32::from(is_half));
+        let mut params: [*mut c_void; 14] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut ph as *mut u32).cast(),
+            (&mut pw as *mut u32).cast(),
+            (&mut pc as *mut u32).cast(),
+            (&mut peps as *mut f32).cast(),
+            (&mut pih as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_convnext_dwconv7_ln_fwd",
+            (w_dim.div_ceil(8), h.div_ceil(4), n),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M41 Exact Fused `7x7` DWConv + LayerNorm Backward (recomputes DWConv in SRAM -> `dX`, `dW`, `db`, `dgamma`, `dbeta`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn convnext_dwconv7_ln_bwd_async(
+        &self,
+        x: &DeviceBuffer,
+        w: &DeviceBuffer,
+        b_ptr: u64,
+        dy: &DeviceBuffer,
+        gamma: &DeviceBuffer,
+        mean: &DeviceBuffer,
+        rstd: &DeviceBuffer,
+        d_dw_scratch: &DeviceBuffer,
+        dx_out: &DeviceBuffer,
+        dw_out: &DeviceBuffer,
+        db_out_ptr: u64,
+        dgamma_out: &DeviceBuffer,
+        dbeta_out: &DeviceBuffer,
+        n: u32,
+        h: u32,
+        w_dim: u32,
+        c: u32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 || h == 0 || w_dim == 0 || c == 0 {
+            return Ok(());
+        }
+        // Zero reduction buffers on active stream (0 host sync!)
+        self.fill_f32(dgamma_out, 0.0, c)?;
+        self.fill_f32(dbeta_out, 0.0, c)?;
+        self.fill_f32(dw_out, 0.0, c * 49)?;
+        if db_out_ptr != 0 {
+            let db_buf = unsafe { self.session.borrow_device_ptr(db_out_ptr, (c as usize) * 4) };
+            self.fill_f32(&db_buf, 0.0, c)?;
+        }
+        // 1. Recompute 7x7 DWConv in SRAM + LN backward -> d_dw_scratch, dgamma, dbeta
+        {
+            let mut p0 = x.as_device_ptr();
+            let mut p1 = w.as_device_ptr();
+            let mut p2 = b_ptr;
+            let mut p3 = dy.as_device_ptr();
+            let mut p4 = gamma.as_device_ptr();
+            let mut p5 = mean.as_device_ptr();
+            let mut p6 = rstd.as_device_ptr();
+            let mut p7 = d_dw_scratch.as_device_ptr();
+            let mut p8 = dgamma_out.as_device_ptr();
+            let mut p9 = dbeta_out.as_device_ptr();
+            let (mut pn, mut ph, mut pw, mut pc, mut pih) = (n, h, w_dim, c, u32::from(is_half));
+            let mut params: [*mut c_void; 15] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut p6 as *mut u64).cast(),
+                (&mut p7 as *mut u64).cast(),
+                (&mut p8 as *mut u64).cast(),
+                (&mut p9 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut ph as *mut u32).cast(),
+                (&mut pw as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut pih as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_dwconv7_ln_bwd_prep",
+                (w_dim.div_ceil(8), h.div_ceil(4), n),
+                (256, 1, 1),
+                &mut params,
+            )?;
+        }
+        // 2. Halo-tiled 4x8 SRAM transposed 7x7 DWConv -> coalesced dX (0 atomics!)
+        {
+            let c_tiles = c.div_ceil(32);
+            let mut p0 = d_dw_scratch.as_device_ptr();
+            let mut p1 = w.as_device_ptr();
+            let mut p2 = dx_out.as_device_ptr();
+            let (mut pn, mut ph, mut pw, mut pc, mut pct, mut pih) =
+                (n, h, w_dim, c, c_tiles, u32::from(is_half));
+            let mut params: [*mut c_void; 9] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut ph as *mut u32).cast(),
+                (&mut pw as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut pct as *mut u32).cast(),
+                (&mut pih as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_dwconv7_bwd_dx",
+                (w_dim.div_ceil(8), h.div_ceil(4), n * c_tiles),
+                (256, 1, 1),
+                &mut params,
+            )?;
+        }
+        // 3. Exact dW[C, 49] + dbias[C]
+        {
+            let mut p0 = x.as_device_ptr();
+            let mut p1 = d_dw_scratch.as_device_ptr();
+            let mut p2 = dw_out.as_device_ptr();
+            let mut p3 = db_out_ptr;
+            let (mut pn, mut ph, mut pw, mut pc, mut pih) = (n, h, w_dim, c, u32::from(is_half));
+            let mut params: [*mut c_void; 9] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut ph as *mut u32).cast(),
+                (&mut pw as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut pih as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_dwconv7_bwd_dw",
+                (c.div_ceil(32), h, n),
+                (256, 1, 1),
+                &mut params,
+            )
+        }
+    }
+
+    /// M41 Fused Bias + Tanh-GELU + Global Response Normalization (GRN) Forward.
+    #[allow(clippy::too_many_arguments)]
+    pub fn convnext_gelu_grn_fwd_async(
+        &self,
+        x_pre: &DeviceBuffer,
+        bias_ptr: u64,
+        gamma: &DeviceBuffer,
+        beta: &DeviceBuffer,
+        gx_out: &DeviceBuffer,
+        inv_mean_out: &DeviceBuffer,
+        y_out: &DeviceBuffer,
+        n: u32,
+        hw: u32,
+        c4: u32,
+        eps: f32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 || hw == 0 || c4 == 0 {
+            return Ok(());
+        }
+        // Pass 1: Gx[n, c] = sqrt(sum_hw GELU(x_pre + bias)^2 + eps)
+        {
+            let mut p0 = x_pre.as_device_ptr();
+            let mut p1 = bias_ptr;
+            let mut p2 = gx_out.as_device_ptr();
+            let (mut pn, mut phw, mut pc, mut peps, mut pih) = (n, hw, c4, eps, u32::from(is_half));
+            let mut params: [*mut c_void; 8] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut phw as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut peps as *mut f32).cast(),
+                (&mut pih as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_gelu_grn_stats",
+                (c4.div_ceil(32), n, 1),
+                (32, 8, 1),
+                &mut params,
+            )?;
+        }
+        // Pass 2: inv_mean_gx[n] = 1 / (mean_c(Gx[n, :]) + eps)
+        {
+            let mut p0 = gx_out.as_device_ptr();
+            let mut p1 = inv_mean_out.as_device_ptr();
+            let (mut pn, mut pc, mut peps) = (n, c4, eps);
+            let mut params: [*mut c_void; 5] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut peps as *mut f32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_grn_inv_mean",
+                (n, 1, 1),
+                (256, 1, 1),
+                &mut params,
+            )?;
+        }
+        // Pass 3: Apply GRN -> y_out = GELU(x_pre+bias) * (1 + gamma * Gx * inv_mean) + beta
+        {
+            let mut p0 = x_pre.as_device_ptr();
+            let mut p1 = bias_ptr;
+            let mut p2 = gx_out.as_device_ptr();
+            let mut p3 = inv_mean_out.as_device_ptr();
+            let mut p4 = gamma.as_device_ptr();
+            let mut p5 = beta.as_device_ptr();
+            let mut p6 = y_out.as_device_ptr();
+            let (mut pn, mut phw, mut pc, mut pih) = (n, hw, c4, u32::from(is_half));
+            let mut params: [*mut c_void; 11] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut p6 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut phw as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut pih as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_gelu_grn_apply",
+                (c4.div_ceil(32), hw.div_ceil(256), n),
+                (32, 8, 1),
+                &mut params,
+            )
+        }
+    }
+
+    /// M41 Exact Fused GRN + Tanh-GELU Backward + Optional `y_grn` Recompute & `dbias1`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn convnext_gelu_grn_bwd_async(
+        &self,
+        dy: &DeviceBuffer,
+        x_pre: &DeviceBuffer,
+        bias_ptr: u64,
+        gx: &DeviceBuffer,
+        inv_mean: &DeviceBuffer,
+        gamma: &DeviceBuffer,
+        beta: &DeviceBuffer,
+        adot_scratch: &DeviceBuffer,
+        dx_coeff_scratch: &DeviceBuffer,
+        dx_out: &DeviceBuffer,
+        dbias_out_ptr: u64,
+        dgamma_out: &DeviceBuffer,
+        dbeta_out: &DeviceBuffer,
+        y_recomp_out_ptr: u64,
+        n: u32,
+        hw: u32,
+        c4: u32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 || hw == 0 || c4 == 0 {
+            return Ok(());
+        }
+        self.fill_f32(dgamma_out, 0.0, c4)?;
+        self.fill_f32(dbeta_out, 0.0, c4)?;
+        if dbias_out_ptr != 0 {
+            let db_buf = unsafe {
+                self.session
+                    .borrow_device_ptr(dbias_out_ptr, (c4 as usize) * 4)
+            };
+            self.fill_f32(&db_buf, 0.0, c4)?;
+        }
+        // Pass 1: a_dot[n, c], dgamma, dbeta
+        {
+            let mut p0 = dy.as_device_ptr();
+            let mut p1 = x_pre.as_device_ptr();
+            let mut p2 = bias_ptr;
+            let mut p3 = gx.as_device_ptr();
+            let mut p4 = inv_mean.as_device_ptr();
+            let mut p5 = adot_scratch.as_device_ptr();
+            let mut p6 = dgamma_out.as_device_ptr();
+            let mut p7 = dbeta_out.as_device_ptr();
+            let (mut pn, mut phw, mut pc, mut pih) = (n, hw, c4, u32::from(is_half));
+            let mut params: [*mut c_void; 12] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut p6 as *mut u64).cast(),
+                (&mut p7 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut phw as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut pih as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_gelu_grn_bwd_stats",
+                (c4.div_ceil(32), n, 1),
+                (32, 8, 1),
+                &mut params,
+            )?;
+        }
+        // Pass 2: dx_coeff[n, c]
+        {
+            let mut p0 = adot_scratch.as_device_ptr();
+            let mut p1 = gx.as_device_ptr();
+            let mut p2 = inv_mean.as_device_ptr();
+            let mut p3 = gamma.as_device_ptr();
+            let mut p4 = dx_coeff_scratch.as_device_ptr();
+            let (mut pn, mut pc) = (n, c4);
+            let mut params: [*mut c_void; 7] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_grn_bwd_coeff",
+                (n, 1, 1),
+                (256, 1, 1),
+                &mut params,
+            )?;
+        }
+        // Pass 3: dx_pre + optional dbias1 + optional y_grn recompute
+        {
+            let mut p0 = dy.as_device_ptr();
+            let mut p1 = x_pre.as_device_ptr();
+            let mut p2 = bias_ptr;
+            let mut p3 = gx.as_device_ptr();
+            let mut p4 = inv_mean.as_device_ptr();
+            let mut p5 = gamma.as_device_ptr();
+            let mut p6 = beta.as_device_ptr();
+            let mut p7 = dx_coeff_scratch.as_device_ptr();
+            let mut p8 = dx_out.as_device_ptr();
+            let mut p9 = dbias_out_ptr;
+            let mut p10 = y_recomp_out_ptr;
+            let (mut pn, mut phw, mut pc, mut pih) = (n, hw, c4, u32::from(is_half));
+            let mut params: [*mut c_void; 15] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut p6 as *mut u64).cast(),
+                (&mut p7 as *mut u64).cast(),
+                (&mut p8 as *mut u64).cast(),
+                (&mut p9 as *mut u64).cast(),
+                (&mut p10 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut phw as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut pih as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_gelu_grn_bwd_dx",
+                (c4.div_ceil(32), hw.div_ceil(256), n),
+                (32, 8, 1),
+                &mut params,
+            )
+        }
+    }
+
+    /// M41 Bit-Exact FP8 (`e4m3fn` or `e5m2`) Quantize + Fused Per-Tensor `amax` Reduction.
+    pub fn fp8_quantize_amax_async(
+        &self,
+        in_f32: &DeviceBuffer,
+        scale_ptr: &DeviceBuffer,
+        out_u8: &DeviceBuffer,
+        amax_out_ptr: u64,
+        n: u32,
+        is_e5m2: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 {
+            return Ok(());
+        }
+        let mut p0 = in_f32.as_device_ptr();
+        let mut p1 = scale_ptr.as_device_ptr();
+        let mut p2 = out_u8.as_device_ptr();
+        let mut p3 = amax_out_ptr;
+        let mut pn = n;
+        let mut params: [*mut c_void; 5] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+        let name = if is_e5m2 {
+            "strata_rt_fp8_quantize_e5m2_amax"
+        } else {
+            "strata_rt_fp8_quantize_e4m3_amax"
+        };
+        self.launch_vision(name, (n.div_ceil(256), 1, 1), (256, 1, 1), &mut params)
+    }
+
+    /// M41 Bit-Exact FP8 (`e4m3fn` or `e5m2`) -> FP32 Dequantize with `inv_scale`.
+    pub fn fp8_dequant_async(
+        &self,
+        in_u8: &DeviceBuffer,
+        inv_scale_ptr: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        n: u32,
+        is_e5m2: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 {
+            return Ok(());
+        }
+        let mut p0 = in_u8.as_device_ptr();
+        let mut p1 = inv_scale_ptr.as_device_ptr();
+        let mut p2 = out_f32.as_device_ptr();
+        let mut pn = n;
+        let mut params: [*mut c_void; 4] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+        ];
+        let name = if is_e5m2 {
+            "strata_rt_fp8_dequant_e5m2"
+        } else {
+            "strata_rt_fp8_dequant_e4m3"
+        };
+        self.launch_vision(name, (n.div_ceil(256), 1, 1), (256, 1, 1), &mut params)
+    }
+
+    /// M41 Zero-Host-Sync GPU Delayed Scaling-Factor History Update (`history[head] = amax`, update `scale`/`inv_scale`, reset `amax = 0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fp8_delayed_scale_update_async(
+        &self,
+        amax_in: &DeviceBuffer,
+        history: &DeviceBuffer,
+        head: &DeviceBuffer,
+        scale_out: &DeviceBuffer,
+        inv_scale_out: &DeviceBuffer,
+        hist_len: u32,
+        fp8_max: f32,
+        margin: u32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = amax_in.as_device_ptr();
+        let mut p1 = history.as_device_ptr();
+        let mut p2 = head.as_device_ptr();
+        let mut p3 = scale_out.as_device_ptr();
+        let mut p4 = inv_scale_out.as_device_ptr();
+        let (mut phl, mut pmax, mut pmar) = (hist_len.max(1), fp8_max, margin);
+        let mut params: [*mut c_void; 8] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut phl as *mut u32).cast(),
+            (&mut pmax as *mut f32).cast(),
+            (&mut pmar as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_fp8_delayed_scale_update",
+            (1, 1, 1),
+            (1, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M41 Zero-Sync Finalizer updating per-tensor ternary absmean `gamma` after fused AdamW+Repack.
+    pub fn finalize_ternary_gammas_async(
+        &self,
+        param_desc: &DeviceBuffer,
+        n_tensors: u32,
+    ) -> Result<(), RuntimeError> {
+        if n_tensors == 0 {
+            return Ok(());
+        }
+        let mut pd = param_desc.as_device_ptr();
+        let mut pn = n_tensors;
+        let mut params: [*mut c_void; 2] =
+            [(&mut pd as *mut u64).cast(), (&mut pn as *mut u32).cast()];
+        self.launch_vision(
+            "strata_rt_finalize_ternary_gammas",
+            (n_tensors.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
 }

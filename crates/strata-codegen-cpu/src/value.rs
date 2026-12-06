@@ -1,12 +1,16 @@
 use std::fmt;
 
-use strata_types::{Bf16, DType, MemoryTier, PackT158Error, PackedFp4, PackedT158, PackedU2};
+use strata_types::{
+    Bf16, DType, Fp8E4m3, Fp8E5m2, MemoryTier, PackT158Error, PackedFp4, PackedT158, PackedU2,
+};
 
 /// Typed concrete tensor buffer backing `strata-codegen-cpu` execution.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TensorData {
     F32(Vec<f32>),
     Bf16(Vec<Bf16>),
+    Fp8E4m3(Vec<Fp8E4m3>),
+    Fp8E5m2(Vec<Fp8E5m2>),
     T1_58(PackedT158),
     U2(PackedU2),
     Fp4(PackedFp4),
@@ -19,6 +23,8 @@ impl TensorData {
         match self {
             Self::F32(_) => DType::F32,
             Self::Bf16(_) => DType::Bf16,
+            Self::Fp8E4m3(_) => DType::Fp8E4m3,
+            Self::Fp8E5m2(_) => DType::Fp8E5m2,
             Self::T1_58(_) => DType::T1_58,
             Self::U2(_) => DType::U2,
             Self::Fp4(_) => DType::Fp4,
@@ -31,6 +37,8 @@ impl TensorData {
         match self {
             Self::F32(v) => v.len(),
             Self::Bf16(v) => v.len(),
+            Self::Fp8E4m3(v) => v.len(),
+            Self::Fp8E5m2(v) => v.len(),
             Self::T1_58(p) => p.len(),
             Self::U2(p) => p.len(),
             Self::Fp4(p) => p.len(),
@@ -49,6 +57,8 @@ impl TensorData {
         match self {
             Self::F32(v) => (v.len() as u64) * 4,
             Self::Bf16(v) => (v.len() as u64) * 2,
+            Self::Fp8E4m3(v) => v.len() as u64,
+            Self::Fp8E5m2(v) => v.len() as u64,
             Self::T1_58(p) => p.byte_len() as u64,
             Self::U2(p) => p.byte_len() as u64,
             Self::Fp4(p) => p.byte_len() as u64,
@@ -61,6 +71,8 @@ impl TensorData {
         match self {
             Self::F32(v) => Ok(v.clone()),
             Self::Bf16(v) => Ok(v.iter().map(|b| b.to_f32()).collect()),
+            Self::Fp8E4m3(v) => Ok(v.iter().map(|b| b.to_f32()).collect()),
+            Self::Fp8E5m2(v) => Ok(v.iter().map(|b| b.to_f32()).collect()),
             Self::T1_58(p) => Ok(p.unpack()?.into_iter().map(f32::from).collect()),
             Self::U2(p) => Ok(p.unpack().into_iter().map(f32::from).collect()),
             Self::Fp4(p) => Ok(p.unpack_f32()),

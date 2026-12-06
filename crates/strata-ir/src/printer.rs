@@ -151,6 +151,22 @@ fn fmt_op(module: &Module, func: &Function, op: &Op) -> String {
                     .join(", ");
                 format!("const_tensor [{elems}]")
             }
+            ConstTensorData::Fp8E4m3(vals) => {
+                let elems = vals
+                    .iter()
+                    .map(|v| format!("{}", v.to_f32()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("const_tensor_fp8_e4m3 [{elems}]")
+            }
+            ConstTensorData::Fp8E5m2(vals) => {
+                let elems = vals
+                    .iter()
+                    .map(|v| format!("{}", v.to_f32()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("const_tensor_fp8_e5m2 [{elems}]")
+            }
             ConstTensorData::T1_58(packed) => match packed.unpack() {
                 Ok(trits) => {
                     let elems = trits

@@ -149,7 +149,12 @@ pub fn differentiate(
             .type_of(p.ty)
             .ok_or_else(|| AutodiffError::Internal("missing flat param type".to_owned()))?;
         let grad_dtype = match pty.dtype {
-            DType::F32 | DType::T1_58 | DType::U2 | DType::Fp4 => DType::F32,
+            DType::F32
+            | DType::Fp8E4m3
+            | DType::Fp8E5m2
+            | DType::T1_58
+            | DType::U2
+            | DType::Fp4 => DType::F32,
             DType::Bf16 => DType::Bf16,
             DType::I32 => {
                 return Err(AutodiffError::NonDifferentiableParam {

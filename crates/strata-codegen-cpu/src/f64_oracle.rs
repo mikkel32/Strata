@@ -90,6 +90,12 @@ pub fn run_function_f64(
             TensorData::Bf16(v) => {
                 F64Data::Float(v.iter().map(|&x| f64::from(x.to_f32())).collect())
             }
+            TensorData::Fp8E4m3(v) => {
+                F64Data::Float(v.iter().map(|&x| f64::from(x.to_f32())).collect())
+            }
+            TensorData::Fp8E5m2(v) => {
+                F64Data::Float(v.iter().map(|&x| f64::from(x.to_f32())).collect())
+            }
             TensorData::T1_58(p) => {
                 F64Data::Float(p.unpack()?.into_iter().map(f64::from).collect())
             }
@@ -232,6 +238,12 @@ fn eval_list_f64(
                     ConstTensorData::Bf16(v) => {
                         F64Data::Float(v.iter().map(|&x| f64::from(x.to_f32())).collect())
                     }
+                    ConstTensorData::Fp8E4m3(v) => {
+                        F64Data::Float(v.iter().map(|&x| f64::from(x.to_f32())).collect())
+                    }
+                    ConstTensorData::Fp8E5m2(v) => {
+                        F64Data::Float(v.iter().map(|&x| f64::from(x.to_f32())).collect())
+                    }
                     ConstTensorData::T1_58(p) => {
                         F64Data::Float(p.unpack()?.into_iter().map(f64::from).collect())
                     }
@@ -255,6 +267,8 @@ fn eval_list_f64(
                     strata_types::DType::I32 => F64Data::I32(vec![*scalar as i32; n]),
                     strata_types::DType::F32
                     | strata_types::DType::Bf16
+                    | strata_types::DType::Fp8E4m3
+                    | strata_types::DType::Fp8E5m2
                     | strata_types::DType::T1_58
                     | strata_types::DType::U2
                     | strata_types::DType::Fp4 => F64Data::Float(vec![*scalar; n]),
@@ -304,6 +318,8 @@ fn eval_list_f64(
                     strata_types::DType::T1_58
                     | strata_types::DType::F32
                     | strata_types::DType::Bf16
+                    | strata_types::DType::Fp8E4m3
+                    | strata_types::DType::Fp8E5m2
                     | strata_types::DType::I32 => t.as_floats()?.to_vec(),
                 };
                 F64Val::Tensor(F64Tensor {

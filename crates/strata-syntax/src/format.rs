@@ -419,6 +419,8 @@ fn fmt_dtype(d: DTypeSyntax) -> &'static str {
         DTypeSyntax::T1_58 => "t1.58",
         DTypeSyntax::U2 => "u2",
         DTypeSyntax::Fp4 => "fp4",
+        DTypeSyntax::Fp8E4m3 => "fp8_e4m3",
+        DTypeSyntax::Fp8E5m2 => "fp8_e5m2",
         DTypeSyntax::I32 => "i32",
     }
 }
@@ -527,6 +529,10 @@ fn fmt_tensor_number(v: f64, dtype: DTypeSyntax) -> String {
                 fmt_float(v)
             }
         }
-        DTypeSyntax::F32 | DTypeSyntax::Bf16 | DTypeSyntax::Fp4 => fmt_float(v),
+        DTypeSyntax::F32
+        | DTypeSyntax::Bf16
+        | DTypeSyntax::Fp8E4m3
+        | DTypeSyntax::Fp8E5m2
+        | DTypeSyntax::Fp4 => fmt_float(v),
     }
 }

@@ -345,7 +345,10 @@ impl<'a> FnChecker<'a> {
                 crate::dtype::DType::I32 => {
                     "`i32` tensors are index tensors for `gather`/`scatter_add`; pass `f32` or `bf16`"
                 }
-                crate::dtype::DType::F32 | crate::dtype::DType::Bf16 => "",
+                crate::dtype::DType::F32
+                | crate::dtype::DType::Bf16
+                | crate::dtype::DType::Fp8E4m3
+                | crate::dtype::DType::Fp8E5m2 => "",
             };
             self.diagnostics.push(
                 Diagnostic::error(

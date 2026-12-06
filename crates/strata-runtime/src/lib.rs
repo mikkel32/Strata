@@ -46,8 +46,9 @@ use crate::ffi::{
     CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_INFO_LOG_BUFFER, CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
     CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_MAX_REGISTERS, CU_JIT_TARGET,
     CU_SHAREDMEM_CARVEOUT_MAX_SHARED, CU_TARGET_COMPUTE_75, CU_TARGET_COMPUTE_80,
-    CU_TARGET_COMPUTE_90, CU_TARGET_COMPUTE_90A, CU_TARGET_COMPUTE_100A, CUDA_SUCCESS, CuContext,
-    CuDevice, CuEvent, CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
+    CU_TARGET_COMPUTE_89, CU_TARGET_COMPUTE_90, CU_TARGET_COMPUTE_90A, CU_TARGET_COMPUTE_100A,
+    CUDA_SUCCESS, CuContext, CuDevice, CuEvent, CuLinkState, CuModule, CuResult, CudaApi,
+    to_c_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -639,6 +640,7 @@ impl CudaSession {
         let cu_target = match target {
             PtxTarget::Sm75 => CU_TARGET_COMPUTE_75,
             PtxTarget::Sm80 => CU_TARGET_COMPUTE_80,
+            PtxTarget::Sm89 => CU_TARGET_COMPUTE_89,
             PtxTarget::Sm90 => CU_TARGET_COMPUTE_90,
             PtxTarget::Sm90a => CU_TARGET_COMPUTE_90A,
             PtxTarget::Sm100a => CU_TARGET_COMPUTE_100A,

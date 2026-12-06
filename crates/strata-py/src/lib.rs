@@ -1683,3 +1683,218 @@ pub extern "C" fn strata_py_free_autograd_module(handle: u64) -> i32 {
         Ok(())
     })
 }
+
+/// M41 Zero-Sync 3D-Grid Jagged CSR Dense TC MoE Backward `dX` (unpacks 2-bit `w_u8` into `w_t_half`
+/// scratch if `w_u8 != 0`, then launches 1 single 3D-grid `jagged_dense_tc_async` — ZERO `.cpu()` sync!).
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid for their declared shapes on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_jagged_t158_moe_bwd_dx(
+    dy_half: u64,
+    offsets_u32: u64,
+    w_twobit_u8: u64,
+    w_t_half_scratch: u64,
+    dx_f32: u64,
+    d_in: u32,
+    d_out: u32,
+    max_expert_tokens: u32,
+    num_experts: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdy = unsafe { s.borrow_device_ptr(dy_half, 1) };
+        let boff = unsafe { s.borrow_device_ptr(offsets_u32, 4) };
+        let bwt = unsafe { s.borrow_device_ptr(w_t_half_scratch, 2) };
+        let bdx = unsafe { s.borrow_device_ptr(dx_f32, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = (|| -> Result<(), strata_runtime::RuntimeError> {
+            if w_twobit_u8 != 0 {
+                let bwu8 = unsafe { s.borrow_device_ptr(w_twobit_u8, 1) };
+                st.kernels
+                    .unpack_t158_twobit_to_half_t3d(&bwu8, &bwt, num_experts, d_in, d_out)?;
+            }
+            st.kernels.jagged_dense_tc_async(
+                &bdy,
+                &boff,
+                &bwt,
+                &bdx,
+                d_out,
+                d_in,
+                max_expert_tokens,
+                num_experts,
+            )
+        })();
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Zero-Sync Chunked CE Online-LSE Update on `stream`.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_chunked_ce_lse_update(
+    z_f32: u64,
+    targets_u32: u64,
+    row_max: u64,
+    row_sum: u64,
+    tgt_logit: u64,
+    n_tok: u32,
+    chunk_v: u32,
+    v0: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bz = unsafe { s.borrow_device_ptr(z_f32, 4) };
+        let bt = unsafe { s.borrow_device_ptr(targets_u32, 4) };
+        let bmax = unsafe { s.borrow_device_ptr(row_max, 4) };
+        let bsum = unsafe { s.borrow_device_ptr(row_sum, 4) };
+        let btl = unsafe { s.borrow_device_ptr(tgt_logit, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .chunked_ce_lse_update_async(&bz, &bt, &bmax, &bsum, &btl, n_tok, chunk_v, v0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Zero-Sync Chunked CE Finalize LSE + Mean Loss into GPU scalar `loss_out[0]`.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_chunked_ce_finalize_mean(
+    row_max: u64,
+    row_sum: u64,
+    tgt_logit: u64,
+    lse_out: u64,
+    loss_out: u64,
+    n_tok: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bmax = unsafe { s.borrow_device_ptr(row_max, 4) };
+        let bsum = unsafe { s.borrow_device_ptr(row_sum, 4) };
+        let btl = unsafe { s.borrow_device_ptr(tgt_logit, 4) };
+        let blse = unsafe { s.borrow_device_ptr(lse_out, 4) };
+        let bloss = unsafe { s.borrow_device_ptr(loss_out, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .chunked_ce_finalize_mean_async(&bmax, &bsum, &btl, &blse, &bloss, n_tok);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Zero-Div Zero-Sync 2D-Grid Chunked CE Backward -> FP16/BF16 `dZ_half`.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_chunked_ce_grad_half_2d(
+    z_f32: u64,
+    lse: u64,
+    targets_u32: u64,
+    grad_loss_ptr: u64,
+    dz_half_out: u64,
+    n_tok: u32,
+    chunk_v: u32,
+    v0: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bz = unsafe { s.borrow_device_ptr(z_f32, 4) };
+        let blse = unsafe { s.borrow_device_ptr(lse, 4) };
+        let bt = unsafe { s.borrow_device_ptr(targets_u32, 4) };
+        let bgl = unsafe { s.borrow_device_ptr(grad_loss_ptr, 4) };
+        let bdz = unsafe { s.borrow_device_ptr(dz_half_out, 2) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .chunked_ce_grad_half_2d_async(&bz, &blse, &bt, &bgl, &bdz, n_tok, chunk_v, v0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Native PTX RMSNorm Forward (`x`, `gamma`, `y`, `rrms` FP32).
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_rmsnorm_fwd(
+    x: u64,
+    gamma: u64,
+    y: u64,
+    rrms: u64,
+    rows: u32,
+    dim: u32,
+    eps: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 4) };
+        let bg = unsafe { s.borrow_device_ptr(gamma, 4) };
+        let by = unsafe { s.borrow_device_ptr(y, 4) };
+        let br = unsafe { s.borrow_device_ptr(rrms, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.rmsnorm_fwd(&bx, &bg, &by, &br, rows, dim, eps);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Native PTX RMSNorm Backward (`x`, `gamma`, `dy`, `rrms` -> `dx`, `dgamma` FP32).
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_rmsnorm_bwd(
+    x: u64,
+    gamma: u64,
+    dy: u64,
+    rrms: u64,
+    dx: u64,
+    dgamma: u64,
+    rows: u32,
+    dim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 4) };
+        let bg = unsafe { s.borrow_device_ptr(gamma, 4) };
+        let bdy = unsafe { s.borrow_device_ptr(dy, 4) };
+        let br = unsafe { s.borrow_device_ptr(rrms, 4) };
+        let bdx = unsafe { s.borrow_device_ptr(dx, 4) };
+        let bdg = unsafe { s.borrow_device_ptr(dgamma, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = (|| -> Result<(), strata_runtime::RuntimeError> {
+            st.kernels.fill_f32(&bdg, 0.0, dim)?;
+            st.kernels
+                .rmsnorm_bwd(&bx, &bg, &bdy, &br, &bdx, &bdg, rows, dim)
+        })();
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

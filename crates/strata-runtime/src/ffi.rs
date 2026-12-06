@@ -50,6 +50,7 @@ pub const CU_JIT_LOG_VERBOSE: c_int = 12;
 pub const CU_JIT_INPUT_PTX: c_int = 1;
 pub const CU_TARGET_COMPUTE_75: usize = 75;
 pub const CU_TARGET_COMPUTE_80: usize = 80;
+pub const CU_TARGET_COMPUTE_89: usize = 89;
 pub const CU_TARGET_COMPUTE_90: usize = 90;
 pub const CU_COMPUTE_ACCELERATED_TARGET_BASE: usize = 0x10000;
 pub const CU_TARGET_COMPUTE_90A: usize = CU_COMPUTE_ACCELERATED_TARGET_BASE + 90;

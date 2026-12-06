@@ -1,5 +1,6 @@
 pub mod check;
 pub mod dtype;
+pub mod fp8;
 pub mod shape;
 pub mod subbyte;
 pub mod tier;
@@ -7,6 +8,7 @@ pub mod ty;
 
 pub use check::check_program;
 pub use dtype::{Bf16, DType, PackT158Error};
+pub use fp8::{DelayedScalingHistory, Fp8E4m3, Fp8E5m2, Fp8Format};
 pub use shape::{DimExpr, DimParam, DimVarId, Shape};
 pub use subbyte::{FP4_BLOCK_SIZE, PackedFp4, PackedT158, PackedU2, TernaryLayout, TernaryStorage};
 pub use tier::MemoryTier;

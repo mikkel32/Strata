@@ -745,6 +745,82 @@ class StrataLib:
         c.strata_py_offloader_free.argtypes = [_C_U64]
         c.strata_py_offloader_free.restype = _C_I32
 
+        # Milestone 41 — ConvNeXt-V2 Vision Kernels, Delayed-Scaling FP8 & 104M Hybrid LM Turbo
+        c.strata_py_convnext_dwconv7_ln_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_convnext_dwconv7_ln_fwd.restype = _C_I32
+
+        c.strata_py_convnext_dwconv7_ln_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_convnext_dwconv7_ln_bwd.restype = _C_I32
+
+        c.strata_py_convnext_gelu_grn_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_convnext_gelu_grn_fwd.restype = _C_I32
+
+        c.strata_py_convnext_gelu_grn_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_convnext_gelu_grn_bwd.restype = _C_I32
+
+        c.strata_py_fp8_quantize_amax.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_fp8_quantize_amax.restype = _C_I32
+
+        c.strata_py_fp8_dequant.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_fp8_dequant.restype = _C_I32
+
+        c.strata_py_fp8_delayed_scale_update.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_fp8_delayed_scale_update.restype = _C_I32
+
+        c.strata_py_finalize_ternary_gammas.argtypes = [_C_U64, _C_U32, _C_U64]
+        c.strata_py_finalize_ternary_gammas.restype = _C_I32
+
+        c.strata_py_jagged_t158_moe_bwd_dx.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_jagged_t158_moe_bwd_dx.restype = _C_I32
+
+        c.strata_py_chunked_ce_lse_update.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_chunked_ce_lse_update.restype = _C_I32
+
+        c.strata_py_chunked_ce_finalize_mean.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U64,
+        ]
+        c.strata_py_chunked_ce_finalize_mean.restype = _C_I32
+
+        c.strata_py_chunked_ce_grad_half_2d.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_chunked_ce_grad_half_2d.restype = _C_I32
+
+        c.strata_py_rmsnorm_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_rmsnorm_fwd.restype = _C_I32
+
+        c.strata_py_rmsnorm_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_rmsnorm_bwd.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

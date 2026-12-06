@@ -50,7 +50,7 @@ def _rms_norm(x: torch.Tensor, weight: torch.Tensor | None = None, eps: float = 
 
 
 class StrataRMSNorm(nn.Module):
-    """Lightweight RMSNorm for hybrid Strata transformer/recurrent blocks."""
+    """Lightweight PTX-fused RMSNorm for hybrid Strata transformer/recurrent blocks."""
 
     def __init__(self, dim: int, eps: float = 1e-6) -> None:
         super().__init__()
@@ -58,6 +58,8 @@ class StrataRMSNorm(nn.Module):
         self.eps = float(eps)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.is_cuda and ops.TORCH_OPS_REGISTERED:
+            return ops.rmsnorm(x, self.weight, self.eps)
         return _rms_norm(x, self.weight.to(x.dtype), self.eps)
 
 
@@ -213,6 +215,7 @@ class StrataJaggedTernaryMoE(nn.Module):
 
         self.last_aux_loss: torch.Tensor | None = None
         self._strata_dirty: bool = True
+        self._fused_repack_active: bool = False
         self._ver_up: int = -1
         self._ver_dn: int = -1
         self._pack_count: int = 0
@@ -226,22 +229,45 @@ class StrataJaggedTernaryMoE(nn.Module):
     def mark_dirty(self) -> None:
         self._strata_dirty = True
 
+    def train(self, mode: bool = True) -> "StrataJaggedTernaryMoE":
+        if not mode and self._fused_repack_active:
+            # Refresh packed ternary buffer with exact final absmean gamma on entering eval()
+            # so eval() and freshly loaded state_dict() checkpoints match bit-for-bit (`0.00e0`).
+            self._fused_repack_active = False
+            self.mark_dirty()
+        return super().train(mode)
+
     def _load_from_state_dict(self, *args: Any, **kwargs: Any) -> None:
         super()._load_from_state_dict(*args, **kwargs)
+        self._fused_repack_active = False
         self.mark_dirty()
 
-    def _pack_tensor_twobit(self, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def _pack_tensor_twobit(
+        self, w: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         w_f32 = w.detach().contiguous().float()
         gamma = w_f32.abs().mean().clamp(min=1e-5)
-        w_norm = (w_f32 / (gamma * 1.4285714)).contiguous()
+        # Exact BitNet b1.58 absmean rounding: round(clip(w / gamma, -1, 1)) via threshold +-0.5!
+        w_norm = (w_f32 / gamma).contiguous()
         n_elems = w_norm.numel()
         dev = w_norm.device
         w_u8 = torch.empty(((n_elems + 3) // 4,), dtype=torch.uint8, device=dev)
-        w_ste = torch.empty_like(w_f32)
+        w_ste_tmp = torch.empty_like(w_f32)
         ops.pack_t158_ptrs(
-            w_norm.data_ptr(), w_u8.data_ptr(), w_ste.data_ptr(), n_elems, _cur_stream(w_norm)
+            w_norm.data_ptr(), w_u8.data_ptr(), w_ste_tmp.data_ptr(), n_elems, _cur_stream(w_norm)
         )
-        return w_u8, w_ste.to(_tc_half_dtype(dev)), gamma
+        # M41: Zero persistent `w_ste_half` VRAM for TC-aligned experts (unpacked on-the-fly in bwd!)
+        aligned = (int(w.shape[1]) % 32 == 0) and (int(w.shape[2]) % 32 == 0)
+        w_ste_keep = (
+            torch.empty((0,), dtype=_tc_half_dtype(dev), device=dev)
+            if aligned
+            else w_ste_tmp.to(_tc_half_dtype(dev))
+        )
+        del w_ste_tmp
+        g_meta = torch.zeros((3,), dtype=torch.float32, device=dev)
+        g_meta[0].copy_(gamma)
+        g_meta[2] = 1.0 / float(max(n_elems, 1))
+        return w_u8, w_ste_keep, g_meta
 
     def _pack_tensor_bitcos(
         self, w: torch.Tensor
@@ -262,6 +288,8 @@ class StrataJaggedTernaryMoE(nn.Module):
         )
 
     def _ensure_packed(self) -> None:
+        if self._fused_repack_active and not self._strata_dirty and self._cache:
+            return
         v_up, v_dn = int(self.w_up._version), int(self.w_down._version)
         if not self._strata_dirty and self._ver_up == v_up and self._ver_dn == v_dn and self._cache:
             return
@@ -289,15 +317,17 @@ class StrataJaggedTernaryMoE(nn.Module):
                     ),
                 }
             else:
-                up_u8, up_ste, g_up = self._pack_tensor_twobit(self.w_up)
-                dn_u8, dn_ste, g_dn = self._pack_tensor_twobit(self.w_down)
+                up_u8, up_ste, g_up_meta = self._pack_tensor_twobit(self.w_up)
+                dn_u8, dn_ste, g_dn_meta = self._pack_tensor_twobit(self.w_down)
                 self._cache = {
                     "up_u8": up_u8,
                     "up_ste": up_ste,
-                    "g_up": g_up,
+                    "g_up_meta": g_up_meta,
+                    "g_up": g_up_meta[0],
                     "dn_u8": dn_u8,
                     "dn_ste": dn_ste,
-                    "g_dn": g_dn,
+                    "g_dn_meta": g_dn_meta,
+                    "g_dn": g_dn_meta[0],
                     "bpw": 2.0,
                     "bytes": up_u8.nbytes + dn_u8.nbytes,
                 }
@@ -336,13 +366,17 @@ class StrataJaggedTernaryMoE(nn.Module):
         aux_loss = self.aux_loss_coef * float(self.num_experts) * (f_frac * p_mean).sum()
         self.last_aux_loss = aux_loss
 
-        # Zero-padding CSR expert sort on GPU
+        # Zero-padding CSR expert sort on GPU (ZERO host sync for TwoBitFast!)
         order = torch.argsort(flat_exp, stable=True)
         tok_ids = torch.arange(n_tok, device=x.device).repeat_interleave(self.top_k)[order]
         sorted_gates = gates.reshape(-1)[order].unsqueeze(-1)
         offsets = torch.zeros((self.num_experts + 1,), dtype=torch.int32, device=x.device)
         torch.cumsum(counts.to(torch.int32), dim=0, out=offsets[1:])
-        max_exp = int(counts.max().item())
+        max_exp = (
+            n_tok * self.top_k
+            if (self.codec == "twobit" and x.is_cuda)
+            else int(counts.max().item())
+        )
 
         x_routed = x_2d.index_select(0, tok_ids)
         c = self._cache
@@ -492,15 +526,31 @@ class StrataGatedRecurrence(nn.Module):
 class StrataChunkedCrossEntropy(nn.Module):
     """Drop-in LM Head + Online-LSE Chunked Cross-Entropy NEVER materializing `[B*T, V]` logits."""
 
-    def __init__(self, d_model: int, vocab_size: int, chunk_size: int = 1024) -> None:
+    def __init__(
+        self, d_model: int, vocab_size: int, chunk_size: int = 4096, use_tc: bool = True
+    ) -> None:
         super().__init__()
         self.d_model = int(d_model)
         self.vocab_size = int(vocab_size)
         self.chunk_size = int(chunk_size)
+        self.use_tc = bool(use_tc)
         self.weight = nn.Parameter(torch.empty((vocab_size, d_model), dtype=torch.float32))
         nn.init.normal_(self.weight, mean=0.0, std=0.02)
+        self._weight_half: torch.Tensor | None = None
+
+    def _load_from_state_dict(self, *args: Any, **kwargs: Any) -> None:
+        super()._load_from_state_dict(*args, **kwargs)
+        self._weight_half = None
 
     def forward(self, hidden: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        if self.use_tc and hidden.is_cuda and ops.TORCH_OPS_REGISTERED and self.vocab_size >= 1024:
+            return ops.chunked_cross_entropy_tc(
+                hidden,
+                self.weight,
+                targets,
+                chunk_size=self.chunk_size,
+                w_half=self._weight_half,
+            )
         return ops.chunked_cross_entropy(hidden, self.weight, targets, chunk_size=self.chunk_size)
 
 

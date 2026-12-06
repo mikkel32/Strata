@@ -1,11 +1,13 @@
 mod emit_adamw_ema;
 mod emit_chunked_ce;
 mod emit_compiled_tc;
+mod emit_convnext;
 mod emit_dinov3_proto_loss;
 mod emit_dinov3_proto_tc;
 mod emit_flash_attn;
 mod emit_flash_attn_tc;
 mod emit_flash_attn_tc_bwd;
+mod emit_fp8;
 mod emit_fused;
 mod emit_fused_vit_block;
 mod emit_gated_recurrence;
@@ -49,8 +51,10 @@ use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_types::{MemoryTier, ReduceKind, ValueType};
 
 pub use emit_adamw_ema::emit_adamw_ema_only_ptx;
+pub use emit_convnext::emit_convnext_only_ptx;
 pub use emit_dinov3_proto_loss::emit_dinov3_proto_loss_only_ptx;
 pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
+pub use emit_fp8::emit_fp8_only_ptx;
 pub use emit_fused::emit_fused_plans_ptx;
 pub use emit_fused_vit_block::emit_fused_vit_block_only_ptx;
 pub use emit_gated_recurrence::emit_gated_recurrence_only_ptx;
@@ -93,6 +97,10 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_koleo::emit_koleo_kernels(&mut out);
     out.push('\n');
     emit_adamw_ema::emit_adamw_ema_kernels(target, &mut out);
+    out.push('\n');
+    emit_convnext::emit_convnext_kernels(target, &mut out);
+    out.push('\n');
+    emit_fp8::emit_fp8_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }
@@ -198,7 +206,7 @@ pub fn emit_module_ptx(
             out.push('\n');
             emitted_any = true;
         }
-        PtxTarget::Sm75 | PtxTarget::Sm80 | PtxTarget::Sm90 => {}
+        PtxTarget::Sm75 | PtxTarget::Sm80 | PtxTarget::Sm89 | PtxTarget::Sm90 => {}
     }
 
     // 1. Lower all dense / packed-t1.58 matmul + fused epilogue kernels through TileIR.

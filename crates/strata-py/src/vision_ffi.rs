@@ -1995,3 +1995,352 @@ pub unsafe extern "C" fn strata_py_vit_swiglu_bwd(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// M41 Fused Halo-Tiled SRAM `7x7` Depthwise Conv2d + LayerNorm Forward (NHWC).
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_convnext_dwconv7_ln_fwd(
+    x: u64,
+    w: u64,
+    b: u64,
+    gamma: u64,
+    beta: u64,
+    y_out: u64,
+    mean_out: u64,
+    rstd_out: u64,
+    n: u32,
+    h: u32,
+    w_dim: u32,
+    c: u32,
+    eps: f32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bw = unsafe { s.borrow_device_ptr(w, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gamma, 1) };
+        let bbt = unsafe { s.borrow_device_ptr(beta, 1) };
+        let by = unsafe { s.borrow_device_ptr(y_out, 1) };
+        let bm = unsafe { s.borrow_device_ptr(mean_out, 1) };
+        let br = unsafe { s.borrow_device_ptr(rstd_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.convnext_dwconv7_ln_fwd_async(
+            &bx,
+            &bw,
+            b,
+            &bg,
+            &bbt,
+            &by,
+            &bm,
+            &br,
+            n,
+            h,
+            w_dim,
+            c,
+            eps,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Exact Fused `7x7` DWConv + LayerNorm Backward (SRAM recompute -> `dX`, `dW`, `db`, `dgamma`, `dbeta`).
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_convnext_dwconv7_ln_bwd(
+    x: u64,
+    w: u64,
+    b: u64,
+    dy: u64,
+    gamma: u64,
+    mean: u64,
+    rstd: u64,
+    d_dw_scratch: u64,
+    dx_out: u64,
+    dw_out: u64,
+    db_out: u64,
+    dgamma_out: u64,
+    dbeta_out: u64,
+    n: u32,
+    h: u32,
+    w_dim: u32,
+    c: u32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bw = unsafe { s.borrow_device_ptr(w, 1) };
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gamma, 1) };
+        let bm = unsafe { s.borrow_device_ptr(mean, 1) };
+        let br = unsafe { s.borrow_device_ptr(rstd, 1) };
+        let bddw = unsafe { s.borrow_device_ptr(d_dw_scratch, 1) };
+        let bdx = unsafe { s.borrow_device_ptr(dx_out, 1) };
+        let bdw = unsafe { s.borrow_device_ptr(dw_out, 1) };
+        let bdg = unsafe { s.borrow_device_ptr(dgamma_out, 1) };
+        let bdb = unsafe { s.borrow_device_ptr(dbeta_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.convnext_dwconv7_ln_bwd_async(
+            &bx,
+            &bw,
+            b,
+            &bdy,
+            &bg,
+            &bm,
+            &br,
+            &bddw,
+            &bdx,
+            &bdw,
+            db_out,
+            &bdg,
+            &bdb,
+            n,
+            h,
+            w_dim,
+            c,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Fused Bias + Tanh-GELU + Global Response Normalization (GRN) Forward.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_convnext_gelu_grn_fwd(
+    x_pre: u64,
+    bias: u64,
+    gamma: u64,
+    beta: u64,
+    gx_out: u64,
+    inv_mean_out: u64,
+    y_out: u64,
+    n: u32,
+    hw: u32,
+    c4: u32,
+    eps: f32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x_pre, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gamma, 1) };
+        let bb = unsafe { s.borrow_device_ptr(beta, 1) };
+        let bgx = unsafe { s.borrow_device_ptr(gx_out, 1) };
+        let bim = unsafe { s.borrow_device_ptr(inv_mean_out, 1) };
+        let by = unsafe { s.borrow_device_ptr(y_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.convnext_gelu_grn_fwd_async(
+            &bx,
+            bias,
+            &bg,
+            &bb,
+            &bgx,
+            &bim,
+            &by,
+            n,
+            hw,
+            c4,
+            eps,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Exact Fused GRN + Tanh-GELU Backward + Optional `y_grn` Recompute & `dbias1`.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_convnext_gelu_grn_bwd(
+    dy: u64,
+    x_pre: u64,
+    bias: u64,
+    gx: u64,
+    inv_mean: u64,
+    gamma: u64,
+    beta: u64,
+    adot_scratch: u64,
+    dx_coeff_scratch: u64,
+    dx_out: u64,
+    dbias_out: u64,
+    dgamma_out: u64,
+    dbeta_out: u64,
+    y_recomp_out: u64,
+    n: u32,
+    hw: u32,
+    c4: u32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bx = unsafe { s.borrow_device_ptr(x_pre, 1) };
+        let bgx = unsafe { s.borrow_device_ptr(gx, 1) };
+        let bim = unsafe { s.borrow_device_ptr(inv_mean, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gamma, 1) };
+        let bb = unsafe { s.borrow_device_ptr(beta, 1) };
+        let badot = unsafe { s.borrow_device_ptr(adot_scratch, 1) };
+        let bdc = unsafe { s.borrow_device_ptr(dx_coeff_scratch, 1) };
+        let bdx = unsafe { s.borrow_device_ptr(dx_out, 1) };
+        let bdg = unsafe { s.borrow_device_ptr(dgamma_out, 1) };
+        let bdb = unsafe { s.borrow_device_ptr(dbeta_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.convnext_gelu_grn_bwd_async(
+            &bdy,
+            &bx,
+            bias,
+            &bgx,
+            &bim,
+            &bg,
+            &bb,
+            &badot,
+            &bdc,
+            &bdx,
+            dbias_out,
+            &bdg,
+            &bdb,
+            y_recomp_out,
+            n,
+            hw,
+            c4,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Bit-Exact FP8 (`e4m3fn` or `e5m2`) Quantize + Fused Per-Tensor `amax` Reduction.
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_fp8_quantize_amax(
+    in_f32: u64,
+    scale_ptr: u64,
+    out_u8: u64,
+    amax_out: u64,
+    n: u32,
+    is_e5m2: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bi = unsafe { s.borrow_device_ptr(in_f32, 1) };
+        let bs = unsafe { s.borrow_device_ptr(scale_ptr, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out_u8, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .fp8_quantize_amax_async(&bi, &bs, &bo, amax_out, n, is_e5m2 != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Bit-Exact FP8 (`e4m3fn` or `e5m2`) -> FP32 Dequantize.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_fp8_dequant(
+    in_u8: u64,
+    inv_scale_ptr: u64,
+    out_f32: u64,
+    n: u32,
+    is_e5m2: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bi = unsafe { s.borrow_device_ptr(in_u8, 1) };
+        let bs = unsafe { s.borrow_device_ptr(inv_scale_ptr, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out_f32, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.fp8_dequant_async(&bi, &bs, &bo, n, is_e5m2 != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Zero-Sync GPU Delayed Scaling-Factor History Update.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_fp8_delayed_scale_update(
+    amax_in: u64,
+    history: u64,
+    head: u64,
+    scale_out: u64,
+    inv_scale_out: u64,
+    hist_len: u32,
+    fp8_max: f32,
+    margin: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let ba = unsafe { s.borrow_device_ptr(amax_in, 4) };
+        let bh = unsafe { s.borrow_device_ptr(history, 4) };
+        let bhd = unsafe { s.borrow_device_ptr(head, 4) };
+        let bsc = unsafe { s.borrow_device_ptr(scale_out, 4) };
+        let bisc = unsafe { s.borrow_device_ptr(inv_scale_out, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .fp8_delayed_scale_update_async(&ba, &bh, &bhd, &bsc, &bisc, hist_len, fp8_max, margin);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M41 Zero-Sync Finalizer updating per-tensor ternary absmean `gamma` after fused AdamW+Repack.
+///
+/// # Safety
+/// `param_desc` must be valid on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_finalize_ternary_gammas(
+    param_desc: u64,
+    n_tensors: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bd = unsafe { s.borrow_device_ptr(param_desc, 64) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.finalize_ternary_gammas_async(&bd, n_tensors);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

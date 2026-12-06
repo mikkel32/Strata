@@ -845,7 +845,12 @@ fn emit_tc_epilogue_op(
                     let _ = writeln!(out, "    cvt.rzi.u32.f32 %r14, {t0};");
                     let _ = writeln!(out, "    cvt.rn.f32.u32 {dst}, %r14;");
                 }
-                DType::F32 | DType::Bf16 | DType::Fp4 | DType::I32 => {
+                DType::F32
+                | DType::Bf16
+                | DType::Fp8E4m3
+                | DType::Fp8E5m2
+                | DType::Fp4
+                | DType::I32 => {
                     let _ = writeln!(out, "    mov.f32 {dst}, {src};");
                 }
             }

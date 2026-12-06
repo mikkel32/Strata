@@ -164,6 +164,16 @@ impl GpuVal {
                 let data = match logical_dtype {
                     DType::F32 => TensorData::F32(vals),
                     DType::Bf16 => TensorData::Bf16(vals.into_iter().map(Bf16::from_f32).collect()),
+                    DType::Fp8E4m3 => TensorData::Fp8E4m3(
+                        vals.into_iter()
+                            .map(strata_types::Fp8E4m3::from_f32)
+                            .collect(),
+                    ),
+                    DType::Fp8E5m2 => TensorData::Fp8E5m2(
+                        vals.into_iter()
+                            .map(strata_types::Fp8E5m2::from_f32)
+                            .collect(),
+                    ),
                     DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => TensorData::F32(vals),
                 };
                 Ok(RuntimeValue::Tensor(TensorValue {
@@ -220,7 +230,7 @@ impl GpuVal {
                                 .map_err(|e| RuntimeError::InvalidArgument(e.to_string()))?,
                         )
                     }
-                    DType::F32 | DType::Bf16 | DType::I32 => {
+                    DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2 | DType::I32 => {
                         let len: usize = shape.iter().product();
                         TensorData::F32(f32_buf.copy_to_host_f32(len)?)
                     }
@@ -244,6 +254,16 @@ impl GpuVal {
                             DType::Bf16 => {
                                 TensorData::Bf16(vals.into_iter().map(Bf16::from_f32).collect())
                             }
+                            DType::Fp8E4m3 => TensorData::Fp8E4m3(
+                                vals.into_iter()
+                                    .map(strata_types::Fp8E4m3::from_f32)
+                                    .collect(),
+                            ),
+                            DType::Fp8E5m2 => TensorData::Fp8E5m2(
+                                vals.into_iter()
+                                    .map(strata_types::Fp8E5m2::from_f32)
+                                    .collect(),
+                            ),
                             DType::F32 | DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
                                 TensorData::F32(vals)
                             }
@@ -299,6 +319,24 @@ pub(crate) fn upload_tensor(
                 shape: tv.shape.clone(),
                 tier: tv.tier,
                 logical_dtype: DType::Bf16,
+                buf: Rc::new(session.alloc_and_upload_f32(&f32s)?),
+            })
+        }
+        TensorData::Fp8E4m3(v) => {
+            let f32s: Vec<f32> = v.iter().map(|b| b.to_f32()).collect();
+            Ok(GpuVal::F32 {
+                shape: tv.shape.clone(),
+                tier: tv.tier,
+                logical_dtype: DType::Fp8E4m3,
+                buf: Rc::new(session.alloc_and_upload_f32(&f32s)?),
+            })
+        }
+        TensorData::Fp8E5m2(v) => {
+            let f32s: Vec<f32> = v.iter().map(|b| b.to_f32()).collect();
+            Ok(GpuVal::F32 {
+                shape: tv.shape.clone(),
+                tier: tv.tier,
+                logical_dtype: DType::Fp8E5m2,
                 buf: Rc::new(session.alloc_and_upload_f32(&f32s)?),
             })
         }
@@ -374,6 +412,8 @@ pub(crate) fn upload_const(
         data: match data {
             ConstTensorData::F32(v) => TensorData::F32(v.clone()),
             ConstTensorData::Bf16(v) => TensorData::Bf16(v.clone()),
+            ConstTensorData::Fp8E4m3(v) => TensorData::Fp8E4m3(v.clone()),
+            ConstTensorData::Fp8E5m2(v) => TensorData::Fp8E5m2(v.clone()),
             ConstTensorData::T1_58(p) => TensorData::T1_58(p.clone()),
             ConstTensorData::U2(p) => TensorData::U2(p.clone()),
             ConstTensorData::Fp4(p) => TensorData::Fp4(p.clone()),

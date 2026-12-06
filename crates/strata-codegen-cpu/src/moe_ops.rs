@@ -393,6 +393,16 @@ fn encode_float_data(dtype: DType, vals: Vec<f32>) -> Result<TensorData, CpuExec
         DType::Bf16 => Ok(TensorData::Bf16(
             vals.into_iter().map(Bf16::from_f32).collect(),
         )),
+        DType::Fp8E4m3 => Ok(TensorData::Fp8E4m3(
+            vals.into_iter()
+                .map(strata_types::Fp8E4m3::from_f32)
+                .collect(),
+        )),
+        DType::Fp8E5m2 => Ok(TensorData::Fp8E5m2(
+            vals.into_iter()
+                .map(strata_types::Fp8E5m2::from_f32)
+                .collect(),
+        )),
         DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => Err(CpuExecError::Internal(format!(
             "expected float dtype for MoE compute, found `{dtype}`"
         ))),

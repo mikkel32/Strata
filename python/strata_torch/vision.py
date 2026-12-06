@@ -31,6 +31,9 @@ from .ops_vision import (
     build_ibot_pairs,
     build_patch_tile_map,
     build_varlen_tile_map,
+    convnext_dwconv7_ln,
+    convnext_fused_mlp,
+    convnext_gelu_grn,
     dinov3_proto_loss,
     gram_anchoring_loss,
     koleo_loss,
@@ -640,7 +643,8 @@ class StrataFusedAdamWEMA:
         self._clip_scale = torch.ones((1,), dtype=torch.float32, device=dev)
         self._grad_norm = torch.zeros((1,), dtype=torch.float32, device=dev)
         self._sched_gpu = torch.zeros((8,), dtype=torch.float32, device=dev)
-        self._sched_cpu = torch.zeros((8,), dtype=torch.float32, pin_memory=True)
+        self._sched_ring = torch.zeros((16, 8), dtype=torch.float32, pin_memory=True)
+        self._sched_events: list[torch.cuda.Event | None] = [None] * 16
         self._rebuild_descriptors()
 
     def _rebuild_descriptors(self) -> None:
@@ -700,15 +704,24 @@ class StrataFusedAdamWEMA:
         t = int(step_index) if step_index is not None else (self.step_count + 1)
         inv_bc1 = 1.0 / (1.0 - self.beta1**t)
         inv_bc2 = 1.0 / (1.0 - self.beta2**t)
-        self._sched_cpu[0] = self.lr
-        self._sched_cpu[1] = self.weight_decay
-        self._sched_cpu[2] = self.ema_momentum
-        self._sched_cpu[3] = self.beta1
-        self._sched_cpu[4] = self.beta2
-        self._sched_cpu[5] = inv_bc1
-        self._sched_cpu[6] = inv_bc2
-        self._sched_cpu[7] = self.eps
-        self._sched_gpu.copy_(self._sched_cpu, non_blocking=True)
+        slot = (t - 1) & 15
+        prev_ev = self._sched_events[slot]
+        if prev_ev is not None:
+            prev_ev.synchronize()
+        row = self._sched_ring[slot]
+        row[0] = self.lr
+        row[1] = self.weight_decay
+        row[2] = self.ema_momentum
+        row[3] = self.beta1
+        row[4] = self.beta2
+        row[5] = inv_bc1
+        row[6] = inv_bc2
+        row[7] = self.eps
+        cur_stream = torch.cuda.current_stream(self._sched_gpu.device)
+        self._sched_gpu.copy_(row, non_blocking=True)
+        ev = prev_ev if prev_ev is not None else torch.cuda.Event(enable_timing=False)
+        ev.record(cur_stream)
+        self._sched_events[slot] = ev
 
     def step_captured(self, zero_grad: bool = True) -> None:
         """Launch the 3-kernel zero-sync `GradNorm -> ClipScale -> AdamW+EMA+ZeroGrad` pipeline.
@@ -1353,3 +1366,211 @@ class StrataDINOv3Trainer:
         self._static_inputs["t_ibot_idx"].copy_(t_ibot_idx, non_blocking=True)
         self._graph.replay()
         return self._static_losses
+
+
+# ---------------------------------------------------------------------------
+# 4. Milestone 41 — Fused ConvNeXt-V2 Block & Backbone (Channels-Last NHWC)
+# ---------------------------------------------------------------------------
+class StrataConvNeXtV2Block(nn.Module):
+    """Super-fused channels-last NHWC ConvNeXt-V2 block powered by M41 PTX kernels.
+
+    Fuses:
+    1. Halo-tiled SRAM `7x7` Depthwise Conv2d + LayerNorm (`convnext_dwconv7_ln`, 0 saved DW buffer).
+    2. Inverted bottleneck `1x1` TC GEMM + Bias + Tanh-GELU + Global Response Normalization (GRN)
+       + `1x1` TC GEMM (`convnext_fused_mlp`, 0 saved `[N, H, W, 4C]` GRN output).
+    3. Bias2 + LayerScale + Philox DropPath + Residual (`vit_layerscale_droppath_res`).
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        mlp_ratio: int = 4,
+        drop_path: float = 0.0,
+        init_layerscale: float = 1.0,
+        layer_idx: int = 0,
+        eps: float = 1e-6,
+    ) -> None:
+        super().__init__()
+        self.dim = int(dim)
+        self.hidden_dim = int(dim * mlp_ratio)
+        self.drop_path = float(drop_path)
+        self.layer_idx = int(layer_idx)
+        self.eps = float(eps)
+
+        self.dwconv_w = nn.Parameter(torch.empty((self.dim, 7, 7), dtype=torch.float32))
+        self.dwconv_b = nn.Parameter(torch.zeros((self.dim,), dtype=torch.float32))
+        self.norm_w = nn.Parameter(torch.ones((self.dim,), dtype=torch.float32))
+        self.norm_b = nn.Parameter(torch.zeros((self.dim,), dtype=torch.float32))
+
+        self.pwconv1 = nn.Linear(self.dim, self.hidden_dim, bias=False)
+        self.pwconv1_b = nn.Parameter(torch.zeros((self.hidden_dim,), dtype=torch.float32))
+        self.grn_gamma = nn.Parameter(torch.zeros((self.hidden_dim,), dtype=torch.float32))
+        self.grn_beta = nn.Parameter(torch.zeros((self.hidden_dim,), dtype=torch.float32))
+
+        self.pwconv2 = nn.Linear(self.hidden_dim, self.dim, bias=False)
+        self.pwconv2_b = nn.Parameter(torch.zeros((self.dim,), dtype=torch.float32))
+        self.ls = nn.Parameter(torch.full((self.dim,), float(init_layerscale), dtype=torch.float32))
+
+        nn.init.trunc_normal_(self.dwconv_w, std=0.02)
+        nn.init.trunc_normal_(self.pwconv1.weight, std=0.02)
+        nn.init.trunc_normal_(self.pwconv2.weight, std=0.02)
+
+    def forward(
+        self,
+        x_nhwc: torch.Tensor,
+        use_half_tc: bool = True,
+        seed_lo: int = 12345,
+    ) -> torch.Tensor:
+        n, h, w_dim, c = (
+            int(x_nhwc.shape[0]),
+            int(x_nhwc.shape[1]),
+            int(x_nhwc.shape[2]),
+            int(x_nhwc.shape[3]),
+        )
+        dp = self.drop_path if self.training else 0.0
+        h_ln = convnext_dwconv7_ln(
+            x_nhwc, self.dwconv_w, self.norm_w, self.norm_b, self.dwconv_b, self.eps
+        )
+        m = convnext_fused_mlp(
+            h_ln,
+            self.pwconv1.weight,
+            self.pwconv1_b,
+            self.grn_gamma,
+            self.grn_beta,
+            self.pwconv2.weight,
+            self.eps,
+            use_half_tc=use_half_tc,
+        )
+        tok_to_sample = (
+            torch.arange(n, device=x_nhwc.device, dtype=torch.int32).repeat_interleave(h * w_dim)
+            if dp > 0.0
+            else None
+        )
+        out_2d = vit_layerscale_droppath_res(
+            m.reshape(n * h * w_dim, c),
+            x_nhwc.reshape(n * h * w_dim, c),
+            self.ls,
+            bias=self.pwconv2_b,
+            tok_to_sample=tok_to_sample,
+            drop_prob=dp,
+            seed_lo=seed_lo,
+            seed_hi=self.layer_idx + 1,
+        )
+        return out_2d.view(n, h, w_dim, c)
+
+
+class StrataConvNeXtV2Backbone(nn.Module):
+    """Full NHWC ConvNeXt-V2 backbone (Tiny / Base / Large) for DINOv3 vision SSL."""
+
+    def __init__(
+        self,
+        in_chans: int = 3,
+        depths: tuple[int, int, int, int] = (3, 3, 27, 3),
+        dims: tuple[int, int, int, int] = (128, 256, 512, 1024),
+        drop_path_rate: float = 0.0,
+        init_layerscale: float = 1.0,
+        use_checkpoint: bool = False,
+    ) -> None:
+        super().__init__()
+        self.depths = tuple(int(d) for d in depths)
+        self.dims = tuple(int(d) for d in dims)
+        self.embed_dim = self.dims[-1]
+        self.use_checkpoint = bool(use_checkpoint)
+
+        # Stem: patchify 4x4 stride 4 via NHWC reshape + 1x1 TC linear (zero NCHW permute!)
+        self.stem_proj = nn.Linear(in_chans * 16, self.dims[0], bias=True)
+        self.stem_norm_w = nn.Parameter(torch.ones((self.dims[0],), dtype=torch.float32))
+        self.stem_norm_b = nn.Parameter(torch.zeros((self.dims[0],), dtype=torch.float32))
+        nn.init.trunc_normal_(self.stem_proj.weight, std=0.02)
+        nn.init.zeros_(self.stem_proj.bias)
+
+        self.down_norm_w = nn.ParameterList()
+        self.down_norm_b = nn.ParameterList()
+        self.down_proj = nn.ModuleList()
+        for i in range(3):
+            self.down_norm_w.append(nn.Parameter(torch.ones((self.dims[i],), dtype=torch.float32)))
+            self.down_norm_b.append(nn.Parameter(torch.zeros((self.dims[i],), dtype=torch.float32)))
+            lin = nn.Linear(self.dims[i] * 4, self.dims[i + 1], bias=True)
+            nn.init.trunc_normal_(lin.weight, std=0.02)
+            nn.init.zeros_(lin.bias)
+            self.down_proj.append(lin)
+
+        total_blocks = sum(self.depths)
+        dpr = [drop_path_rate * i / max(total_blocks - 1, 1) for i in range(total_blocks)]
+        self.stages = nn.ModuleList()
+        cur = 0
+        for st_idx in range(4):
+            blks = nn.ModuleList(
+                [
+                    StrataConvNeXtV2Block(
+                        self.dims[st_idx],
+                        drop_path=dpr[cur + j],
+                        init_layerscale=init_layerscale,
+                        layer_idx=cur + j,
+                    )
+                    for j in range(self.depths[st_idx])
+                ]
+            )
+            cur += self.depths[st_idx]
+            self.stages.append(blks)
+
+        self.norm_w = nn.Parameter(torch.ones((self.embed_dim,), dtype=torch.float32))
+        self.norm_b = nn.Parameter(torch.zeros((self.embed_dim,), dtype=torch.float32))
+
+    def forward_features(
+        self, x_nhwc: torch.Tensor, use_half_tc: bool = True, seed_lo: int = 12345
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Accepts `[N, H, W, 3]` NHWC image batch; returns `(global_pool [N, D], spatial_tokens [N, H/32*W/32, D])`."""
+        n, h, w_dim, c_in = (
+            int(x_nhwc.shape[0]),
+            int(x_nhwc.shape[1]),
+            int(x_nhwc.shape[2]),
+            int(x_nhwc.shape[3]),
+        )
+        hd = _tc_half_dtype(x_nhwc.device) if (use_half_tc and x_nhwc.is_cuda) else torch.float32
+        # 4x4 stride-4 NHWC stem without NCHW transpose
+        x_p = (
+            x_nhwc.to(hd)
+            .view(n, h // 4, 4, w_dim // 4, 4, c_in)
+            .permute(0, 1, 3, 2, 4, 5)
+            .reshape(n * (h // 4) * (w_dim // 4), 16 * c_in)
+        )
+        with torch.amp.autocast("cuda", dtype=hd, enabled=(hd != torch.float32)):
+            x = self.stem_proj(x_p)
+        x = vit_layernorm(x, self.stem_norm_w, self.stem_norm_b, 1e-6).view(
+            n, h // 4, w_dim // 4, self.dims[0]
+        )
+
+        for st_idx in range(4):
+            if st_idx > 0:
+                sn, sh, sw, sc = (
+                    int(x.shape[0]),
+                    int(x.shape[1]),
+                    int(x.shape[2]),
+                    int(x.shape[3]),
+                )
+                xn = vit_layernorm(
+                    x.reshape(sn * sh * sw, sc),
+                    self.down_norm_w[st_idx - 1],
+                    self.down_norm_b[st_idx - 1],
+                    1e-6,
+                ).view(sn, sh // 2, 2, sw // 2, 2, sc)
+                xn = xn.permute(0, 1, 3, 2, 4, 5).reshape(sn * (sh // 2) * (sw // 2), 4 * sc)
+                with torch.amp.autocast("cuda", dtype=hd, enabled=(hd != torch.float32)):
+                    x = self.down_proj[st_idx - 1](xn).view(sn, sh // 2, sw // 2, self.dims[st_idx])
+            for blk in self.stages[st_idx]:
+                if self.use_checkpoint and self.training:
+                    x = _grad_checkpoint(
+                        lambda t, b=blk: b(t, use_half_tc=use_half_tc, seed_lo=seed_lo),
+                        x,
+                        use_reentrant=False,
+                    )
+                else:
+                    x = blk(x, use_half_tc=use_half_tc, seed_lo=seed_lo)
+
+        fn, fh, fw, fc = int(x.shape[0]), int(x.shape[1]), int(x.shape[2]), int(x.shape[3])
+        toks = vit_layernorm(x.reshape(fn * fh * fw, fc), self.norm_w, self.norm_b, 1e-6).view(
+            fn, fh * fw, fc
+        )
+        cls_pool = toks.float().mean(dim=1)
+        return cls_pool, toks

@@ -506,12 +506,14 @@ pub(crate) fn launch_elem_cluster(
                 f32_buf: Rc::clone(buf),
                 radix_buf: None,
             },
-            DType::F32 | DType::Bf16 | DType::I32 => GpuVal::F32 {
-                shape: out_shape.to_vec(),
-                tier,
-                logical_dtype: fo.dtype,
-                buf: Rc::clone(buf),
-            },
+            DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2 | DType::I32 => {
+                GpuVal::F32 {
+                    shape: out_shape.to_vec(),
+                    tier,
+                    logical_dtype: fo.dtype,
+                    buf: Rc::clone(buf),
+                }
+            }
         };
         results.push(val);
     }

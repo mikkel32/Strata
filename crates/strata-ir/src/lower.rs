@@ -99,6 +99,8 @@ fn lower_expr(
             let ir_data = match data {
                 TypedConstData::F32(v) => ConstTensorData::F32(v.clone()),
                 TypedConstData::Bf16(v) => ConstTensorData::Bf16(v.clone()),
+                TypedConstData::Fp8E4m3(v) => ConstTensorData::Fp8E4m3(v.clone()),
+                TypedConstData::Fp8E5m2(v) => ConstTensorData::Fp8E5m2(v.clone()),
                 TypedConstData::T1_58(p) => ConstTensorData::T1_58(p.clone()),
                 TypedConstData::U2(p) => ConstTensorData::U2(p.clone()),
                 TypedConstData::Fp4(p) => ConstTensorData::Fp4(p.clone()),

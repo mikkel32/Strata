@@ -47,6 +47,8 @@ pub struct ParamDecl {
 pub enum DTypeSyntax {
     F32,
     Bf16,
+    Fp8E4m3,
+    Fp8E5m2,
     T1_58,
     U2,
     Fp4,

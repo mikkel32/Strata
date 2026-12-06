@@ -431,7 +431,12 @@ fn emit_fused_op_node_shifted(
                     let _ = writeln!(out, "    cvt.rzi.u32.f32 %r8, {tf};");
                     let _ = writeln!(out, "    cvt.rn.f32.u32 {dst}, %r8;");
                 }
-                DType::F32 | DType::Bf16 | DType::Fp4 | DType::I32 => {
+                DType::F32
+                | DType::Bf16
+                | DType::Fp8E4m3
+                | DType::Fp8E5m2
+                | DType::Fp4
+                | DType::I32 => {
                     let _ = writeln!(out, "    mov.f32 {dst}, {xf};");
                 }
             }

@@ -191,6 +191,18 @@ pub fn run_tile_kernel(
     let data = match kernel.out_dtype {
         DType::F32 => TensorData::F32(out_f32),
         DType::Bf16 => TensorData::Bf16(out_f32.into_iter().map(Bf16::from_f32).collect()),
+        DType::Fp8E4m3 => TensorData::Fp8E4m3(
+            out_f32
+                .into_iter()
+                .map(strata_types::Fp8E4m3::from_f32)
+                .collect(),
+        ),
+        DType::Fp8E5m2 => TensorData::Fp8E5m2(
+            out_f32
+                .into_iter()
+                .map(strata_types::Fp8E5m2::from_f32)
+                .collect(),
+        ),
         DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
             return Err(CpuExecError::Internal(format!(
                 "unsupported TileIR output dtype `{}`",
@@ -209,6 +221,8 @@ pub fn run_tile_kernel(
 fn round_for_dtype(v: f32, dtype: DType) -> f32 {
     match dtype {
         DType::Bf16 => Bf16::from_f32(v).to_f32(),
+        DType::Fp8E4m3 => strata_types::Fp8E4m3::from_f32(v).to_f32(),
+        DType::Fp8E5m2 => strata_types::Fp8E5m2::from_f32(v).to_f32(),
         DType::F32 | DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => v,
     }
 }

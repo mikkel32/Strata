@@ -511,6 +511,14 @@ impl Parser {
                 self.bump();
                 Some(Spanned::new(DTypeSyntax::Bf16, tok.span))
             }
+            TokenKind::Fp8E4m3 => {
+                self.bump();
+                Some(Spanned::new(DTypeSyntax::Fp8E4m3, tok.span))
+            }
+            TokenKind::Fp8E5m2 => {
+                self.bump();
+                Some(Spanned::new(DTypeSyntax::Fp8E5m2, tok.span))
+            }
             TokenKind::T1_58 => {
                 self.bump();
                 Some(Spanned::new(DTypeSyntax::T1_58, tok.span))

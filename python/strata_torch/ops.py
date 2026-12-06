@@ -662,6 +662,130 @@ def gated_recurrence_bwd_ptrs(
     )
 
 
+def jagged_t158_moe_bwd_dx_ptrs(
+    dy_half: int,
+    offsets_u32: int,
+    w_twobit_u8: int,
+    w_t_half_scratch: int,
+    dx_f32: int,
+    d_in: int,
+    d_out: int,
+    max_expert_tokens: int,
+    num_experts: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_jagged_t158_moe_bwd_dx(
+            dy_half,
+            offsets_u32,
+            w_twobit_u8,
+            w_t_half_scratch,
+            dx_f32,
+            d_in,
+            d_out,
+            max_expert_tokens,
+            num_experts,
+            stream,
+        ),
+        "strata_py_jagged_t158_moe_bwd_dx",
+    )
+
+
+def chunked_ce_lse_update_ptrs(
+    z_f32: int,
+    targets_u32: int,
+    row_max: int,
+    row_sum: int,
+    tgt_logit: int,
+    n_tok: int,
+    chunk_v: int,
+    v0: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_chunked_ce_lse_update(
+            z_f32, targets_u32, row_max, row_sum, tgt_logit, n_tok, chunk_v, v0, stream
+        ),
+        "strata_py_chunked_ce_lse_update",
+    )
+
+
+def chunked_ce_finalize_mean_ptrs(
+    row_max: int,
+    row_sum: int,
+    tgt_logit: int,
+    lse_out: int,
+    loss_out: int,
+    n_tok: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_chunked_ce_finalize_mean(
+            row_max, row_sum, tgt_logit, lse_out, loss_out, n_tok, stream
+        ),
+        "strata_py_chunked_ce_finalize_mean",
+    )
+
+
+def chunked_ce_grad_half_2d_ptrs(
+    z_f32: int,
+    lse: int,
+    targets_u32: int,
+    grad_loss_ptr: int,
+    dz_half_out: int,
+    n_tok: int,
+    chunk_v: int,
+    v0: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_chunked_ce_grad_half_2d(
+            z_f32, lse, targets_u32, grad_loss_ptr, dz_half_out, n_tok, chunk_v, v0, stream
+        ),
+        "strata_py_chunked_ce_grad_half_2d",
+    )
+
+
+def rmsnorm_fwd_ptrs(
+    x: int, gamma: int, y: int, rrms: int, rows: int, dim: int, eps: float, stream: int = 0
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_rmsnorm_fwd(x, gamma, y, rrms, rows, dim, float(eps), stream),
+        "strata_py_rmsnorm_fwd",
+    )
+
+
+def rmsnorm_bwd_ptrs(
+    x: int,
+    gamma: int,
+    dy: int,
+    rrms: int,
+    dx: int,
+    dgamma: int,
+    rows: int,
+    dim: int,
+    stream: int = 0,
+) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_rmsnorm_bwd(x, gamma, dy, rrms, dx, dgamma, rows, dim, stream),
+        "strata_py_rmsnorm_bwd",
+    )
+
+
+def finalize_ternary_gammas_ptrs(param_desc: int, n_tensors: int, stream: int = 0) -> None:
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_finalize_ternary_gammas(param_desc, n_tensors, stream),
+        "strata_py_finalize_ternary_gammas",
+    )
+
+
 def gemm_tc_splitk_ptrs(
     a_half: int,
     b_half: int,
@@ -1835,10 +1959,12 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
     ) -> torch.Tensor:
         return x_routed.new_empty((x_routed.shape[0], w_master.shape[2]), dtype=torch.float32)
 
+    _MOE_WT_SCRATCH: dict[tuple[int, int, int, int], "torch.Tensor"] = {}
+
     def _jt158_ste_setup_ctx(ctx: object, inputs: tuple, output: torch.Tensor) -> None:
         _ = output
-        x_routed, off, _w_u8, w_master, w_ste_half, max_tok = inputs
-        ctx.save_for_backward(x_routed, off, w_ste_half)  # type: ignore[attr-defined]
+        x_routed, off, w_u8, w_master, w_ste_half, max_tok = inputs
+        ctx.save_for_backward(x_routed, off, w_u8, w_ste_half)  # type: ignore[attr-defined]
         ctx.max_tok = max_tok  # type: ignore[attr-defined]
         ctx.need_dw = bool(w_master.requires_grad)  # type: ignore[attr-defined]
         ctx.w_dtype = w_master.dtype  # type: ignore[attr-defined]
@@ -1846,15 +1972,24 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
     def _jt158_ste_backward(
         ctx: object, grad_out: torch.Tensor
     ) -> tuple[torch.Tensor, None, None, torch.Tensor | None, None, None]:
-        x_routed, off, w_ste_half = ctx.saved_tensors  # type: ignore[attr-defined]
+        x_routed, off, w_u8, w_ste_half = ctx.saved_tensors  # type: ignore[attr-defined]
         hdtype = _tc_half_dtype(grad_out.device)
-        dy_h = _ensure_tc_half(grad_out, hdtype)
+        # Exact power-of-2 loss-scale shift on FP16 (`sm_75`) keeps small `grad_out * gamma`
+        # (often `~1e-6`) safely inside full-precision FP16 normal range with ZERO host sync!
+        g_boost = 16.0 if hdtype == torch.float16 else 1.0
+        inv_boost = 1.0 / g_boost
+        dy_h = (
+            (grad_out.contiguous().float() * g_boost).to(hdtype)
+            if g_boost != 1.0
+            else _ensure_tc_half(grad_out, hdtype)
+        )
         x_h = _ensure_tc_half(x_routed, hdtype)
         off_c = off.contiguous()
         total_routed, d_in = int(x_h.shape[0]), int(x_h.shape[1])
         d_out = int(dy_h.shape[1])
         num_experts = int(off_c.shape[0]) - 1
-        # dW via Strata's 0-spill Tensor Core grouped_mm_grad_w_tc kernel (single launch!)
+        stream = _cur_stream(dy_h)
+        # dW via Strata's 0-spill Tensor Core grouped_mm_grad_w_tc kernel (single launch, 0 sync!)
         dw_ret = None
         if ctx.need_dw:  # type: ignore[attr-defined]
             dw = torch.empty((num_experts, d_in, d_out), dtype=torch.float32, device=dy_h.device)
@@ -1867,17 +2002,45 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
                 d_in,
                 d_out,
                 num_experts,
-                _cur_stream(dy_h),
+                stream,
             )
+            if g_boost != 1.0:
+                dw.mul_(inv_boost)
             dw_ret = dw.to(ctx.w_dtype)  # type: ignore[attr-defined]
-        # dX per expert bucket via batched/sliced Tensor Core matmul with quantized W_ste^T
+        # M41 Zero-Sync 3D-Grid Tensor Core dX: unpacks 2-bit w_u8 into shared scratch + 1 launch!
+        if (d_in % 32 == 0) and (d_out % 32 == 0) and w_u8.numel() > 0:
+            key = (dy_h.device.index or 0, num_experts, d_out, d_in)
+            wt_scratch = _MOE_WT_SCRATCH.get(key)
+            if wt_scratch is None or wt_scratch.dtype != hdtype:
+                wt_scratch = torch.empty(
+                    (num_experts, d_out, d_in), dtype=hdtype, device=dy_h.device
+                )
+                _MOE_WT_SCRATCH[key] = wt_scratch
+            dx_f32 = torch.empty((total_routed, d_in), dtype=torch.float32, device=dy_h.device)
+            jagged_t158_moe_bwd_dx_ptrs(
+                dy_h.data_ptr(),
+                off_c.data_ptr(),
+                w_u8.contiguous().data_ptr(),
+                wt_scratch.data_ptr(),
+                dx_f32.data_ptr(),
+                d_in,
+                d_out,
+                int(ctx.max_tok),  # type: ignore[attr-defined]
+                num_experts,
+                stream,
+            )
+            if g_boost != 1.0:
+                dx_f32.mul_(inv_boost)
+            return dx_f32.to(x_routed.dtype), None, None, dw_ret, None, None
+        # Fallback for unaligned small shapes
         dx = torch.empty((total_routed, d_in), dtype=hdtype, device=dy_h.device)
         off_cpu = off_c.cpu().tolist()
         for e in range(num_experts):
             s, end = int(off_cpu[e]), int(off_cpu[e + 1])
             if end > s:
                 torch.matmul(dy_h[s:end], w_ste_half[e].t(), out=dx[s:end])
-        return dx.to(x_routed.dtype), None, None, dw_ret, None, None
+        dx_out = dx.float().mul_(inv_boost) if g_boost != 1.0 else dx
+        return dx_out.to(x_routed.dtype), None, None, dw_ret, None, None
 
     _torch_jagged_t158_moe_ste.register_autograd(
         _jt158_ste_backward, setup_context=_jt158_ste_setup_ctx
@@ -2007,5 +2170,178 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
     ) -> torch.Tensor:
         loss, _ = torch.ops.strata.chunked_cross_entropy_fwd(hidden, weight, targets, chunk_size)
         return loss
+
+    # ---- M41: Zero-Sync Tensor Core Chunked Linear Cross-Entropy & Native PTX RMSNorm ----
+    class _ChunkedCeTcFn(torch.autograd.Function):
+        @staticmethod
+        def forward(  # type: ignore[override]
+            ctx,
+            hidden: torch.Tensor,
+            weight: torch.Tensor,
+            targets: torch.Tensor,
+            w_half: torch.Tensor | None,
+            chunk_size: int,
+        ) -> torch.Tensor:
+            dev = hidden.device
+            hdtype = _tc_half_dtype(dev)
+            orig_shape = hidden.shape
+            h_2d = hidden.reshape(-1, hidden.shape[-1])
+            h_h = _ensure_tc_half(h_2d, hdtype)
+            w_h = (
+                w_half
+                if (w_half is not None and w_half.dtype == hdtype and w_half.is_contiguous())
+                else _ensure_tc_half(weight, hdtype)
+            )
+            t_u32 = targets.reshape(-1).to(torch.int32).contiguous()
+            n_tok, _d_model = int(h_h.shape[0]), int(h_h.shape[1])
+            vocab = int(w_h.shape[0])
+            c = max(256, min(int(chunk_size), vocab))
+            stream = _cur_stream(h_h)
+
+            row_max = torch.full((n_tok,), -1e30, dtype=torch.float32, device=dev)
+            row_sum = torch.zeros((n_tok,), dtype=torch.float32, device=dev)
+            tgt_logit = torch.zeros((n_tok,), dtype=torch.float32, device=dev)
+            lse = torch.empty((n_tok,), dtype=torch.float32, device=dev)
+            loss_out = torch.empty((1,), dtype=torch.float32, device=dev)
+            z_h = torch.empty((n_tok, c), dtype=hdtype, device=dev)
+            z_f32 = torch.empty((n_tok, c), dtype=torch.float32, device=dev)
+
+            for v0 in range(0, vocab, c):
+                clen = min(c, vocab - v0)
+                zh_v = z_h[:, :clen] if clen == c else z_h.view(-1)[: n_tok * clen].view(n_tok, clen)
+                zf_v = z_f32[:, :clen] if clen == c else z_f32.view(-1)[: n_tok * clen].view(n_tok, clen)
+                torch.mm(h_h, w_h[v0 : v0 + clen].t(), out=zh_v)
+                zf_v.copy_(zh_v)
+                chunked_ce_lse_update_ptrs(
+                    zf_v.data_ptr(),
+                    t_u32.data_ptr(),
+                    row_max.data_ptr(),
+                    row_sum.data_ptr(),
+                    tgt_logit.data_ptr(),
+                    n_tok,
+                    clen,
+                    v0,
+                    stream,
+                )
+            chunked_ce_finalize_mean_ptrs(
+                row_max.data_ptr(),
+                row_sum.data_ptr(),
+                tgt_logit.data_ptr(),
+                lse.data_ptr(),
+                loss_out.data_ptr(),
+                n_tok,
+                stream,
+            )
+            ctx.save_for_backward(h_h, w_h, t_u32, lse)
+            ctx.orig_shape = orig_shape
+            ctx.h_dtype = hidden.dtype
+            ctx.w_dtype = weight.dtype
+            ctx.chunk_size = c
+            ctx.hdtype = hdtype
+            return loss_out.squeeze(0)
+
+        @staticmethod
+        def backward(ctx, grad_loss: torch.Tensor):  # type: ignore[override]
+            h_h, w_h, t_u32, lse = ctx.saved_tensors
+            dev = h_h.device
+            hdtype = ctx.hdtype
+            n_tok, d_model = int(h_h.shape[0]), int(h_h.shape[1])
+            vocab = int(w_h.shape[0])
+            c = int(ctx.chunk_size)
+            stream = _cur_stream(h_h)
+
+            # Loss-scale boost keeps `dZ` in FP16 normal range while preventing `dW` saturation on frequent tokens!
+            boost = min(float(max(n_tok, 1)) * 2.0, 4096.0) if hdtype == torch.float16 else 1.0
+            inv_boost = 1.0 / boost
+            gl_boosted = grad_loss.contiguous().float() * boost
+
+            dh_f32 = torch.zeros((n_tok, d_model), dtype=torch.float32, device=dev)
+            dw_out = torch.empty((vocab, d_model), dtype=ctx.w_dtype, device=dev)
+            z_h = torch.empty((n_tok, c), dtype=hdtype, device=dev)
+            z_f32 = torch.empty((n_tok, c), dtype=torch.float32, device=dev)
+            tmp_dh = torch.empty((n_tok, d_model), dtype=hdtype, device=dev)
+            tmp_dw = torch.empty((c, d_model), dtype=hdtype, device=dev)
+
+            for v0 in range(0, vocab, c):
+                clen = min(c, vocab - v0)
+                zh_v = z_h[:, :clen] if clen == c else z_h.view(-1)[: n_tok * clen].view(n_tok, clen)
+                zf_v = z_f32[:, :clen] if clen == c else z_f32.view(-1)[: n_tok * clen].view(n_tok, clen)
+                w_c = w_h[v0 : v0 + clen]
+                torch.mm(h_h, w_c.t(), out=zh_v)
+                zf_v.copy_(zh_v)
+                # Writes FP16/BF16 dZ_boosted directly into zh_v in-place (zero host sync!)
+                chunked_ce_grad_half_2d_ptrs(
+                    zf_v.data_ptr(),
+                    lse.data_ptr(),
+                    t_u32.data_ptr(),
+                    gl_boosted.data_ptr(),
+                    zh_v.data_ptr(),
+                    n_tok,
+                    clen,
+                    v0,
+                    stream,
+                )
+                torch.mm(zh_v, w_c, out=tmp_dh)
+                dh_f32.add_(tmp_dh, alpha=inv_boost)
+                dw_v = tmp_dw[:clen]
+                torch.mm(zh_v.t(), h_h, out=dw_v)
+                dw_out[v0 : v0 + clen].copy_(dw_v).mul_(inv_boost)
+
+            return dh_f32.to(ctx.h_dtype).reshape(ctx.orig_shape), dw_out, None, None, None
+
+    def chunked_cross_entropy_tc(
+        hidden: torch.Tensor,
+        weight: torch.Tensor,
+        targets: torch.Tensor,
+        chunk_size: int = 4096,
+        w_half: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return _ChunkedCeTcFn.apply(hidden, weight, targets, w_half, int(chunk_size))
+
+    class _RmsNormFn(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:  # type: ignore[override]
+            orig_shape = x.shape
+            xf = x.contiguous().float()
+            wf = weight.contiguous().float()
+            dim = int(xf.shape[-1])
+            rows = int(xf.numel() // dim)
+            y = torch.empty((rows, dim), dtype=torch.float32, device=xf.device)
+            rrms = torch.empty((rows,), dtype=torch.float32, device=xf.device)
+            rmsnorm_fwd_ptrs(
+                xf.data_ptr(), wf.data_ptr(), y.data_ptr(), rrms.data_ptr(), rows, dim, eps, _cur_stream(xf)
+            )
+            ctx.save_for_backward(xf, wf, rrms)
+            ctx.orig_shape = orig_shape
+            ctx.x_dtype = x.dtype
+            ctx.w_dtype = weight.dtype
+            return y.view(orig_shape).to(x.dtype)
+
+        @staticmethod
+        def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+            xf, wf, rrms = ctx.saved_tensors
+            dim = int(xf.shape[-1])
+            rows = int(xf.numel() // dim)
+            dy = grad_out.contiguous().float()
+            dx = torch.empty((rows, dim), dtype=torch.float32, device=xf.device)
+            dw = torch.empty((dim,), dtype=torch.float32, device=xf.device)
+            rmsnorm_bwd_ptrs(
+                xf.data_ptr(),
+                wf.data_ptr(),
+                dy.data_ptr(),
+                rrms.data_ptr(),
+                dx.data_ptr(),
+                dw.data_ptr(),
+                rows,
+                dim,
+                _cur_stream(xf),
+            )
+            return dx.view(ctx.orig_shape).to(ctx.x_dtype), dw.to(ctx.w_dtype), None
+
+    def rmsnorm(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+        if x.is_cuda:
+            return _RmsNormFn.apply(x, weight, float(eps))
+        inv = torch.rsqrt(x.float().pow(2).mean(dim=-1, keepdim=True) + eps)
+        return (x.float() * inv).to(x.dtype) * weight.to(x.dtype)
 
     TORCH_OPS_REGISTERED = True

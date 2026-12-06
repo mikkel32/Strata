@@ -334,6 +334,8 @@ impl<'src> Lexer<'src> {
             "fill" => TokenKind::Fill,
             "f32" => TokenKind::F32,
             "bf16" => TokenKind::Bf16,
+            "fp8_e4m3" => TokenKind::Fp8E4m3,
+            "fp8_e5m2" => TokenKind::Fp8E5m2,
             "u2" => TokenKind::U2,
             "fp4" => TokenKind::Fp4,
             "i32" => TokenKind::I32,

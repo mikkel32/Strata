@@ -9,7 +9,9 @@ pub enum PtxTarget {
     Sm75,
     /// Ampere (`sm_80`, NVIDIA A100): PTX 8.0 with `cp.async.ca.shared.global` multi-stage pipelines.
     Sm80,
-    /// Hopper (`sm_90`, NVIDIA H100 base): PTX 8.3 with `cp.async` pipelines and 228 KiB SRAM/SM.
+    /// Ada Lovelace (`sm_89`, NVIDIA L40S / RTX 4090): PTX 8.4 with native FP8 `mma.sync.aligned.m16n8k32` (`e4m3`/`e5m2`).
+    Sm89,
+    /// Hopper (`sm_90`, NVIDIA H100 base): PTX 8.4 with `cp.async` pipelines, FP8 MMA, and 228 KiB SRAM/SM.
     Sm90,
     /// Hopper Accelerated (`sm_90a`, NVIDIA H100/H200): PTX 8.5 with `wgmma.mma_async` + TMA `cp.async.bulk.tensor.2d` + `mbarrier`.
     Sm90a,
@@ -23,6 +25,7 @@ impl PtxTarget {
         match name.to_ascii_lowercase().as_str() {
             "sm_75" | "turing" | "t4" => Some(Self::Sm75),
             "sm_80" | "a100" | "ampere" => Some(Self::Sm80),
+            "sm_89" | "ada" | "l40s" | "rtx4090" => Some(Self::Sm89),
             "sm_90" | "h100" | "hopper" => Some(Self::Sm90),
             "sm_90a" | "h100a" | "h200" => Some(Self::Sm90a),
             "sm_100a" | "sm_100" | "b200" | "blackwell" => Some(Self::Sm100a),
@@ -35,6 +38,7 @@ impl PtxTarget {
         match self {
             Self::Sm75 => "sm_75",
             Self::Sm80 => "sm_80",
+            Self::Sm89 => "sm_89",
             Self::Sm90 => "sm_90",
             Self::Sm90a => "sm_90a",
             Self::Sm100a => "sm_100a",
@@ -45,7 +49,7 @@ impl PtxTarget {
     pub const fn ptx_version(self) -> &'static str {
         match self {
             Self::Sm75 | Self::Sm80 => "8.0",
-            Self::Sm90 => "8.3",
+            Self::Sm89 | Self::Sm90 => "8.4",
             Self::Sm90a => "8.5",
             Self::Sm100a => "8.7",
         }
@@ -55,14 +59,22 @@ impl PtxTarget {
     pub const fn supports_cp_async(self) -> bool {
         match self {
             Self::Sm75 => false,
-            Self::Sm80 | Self::Sm90 | Self::Sm90a | Self::Sm100a => true,
+            Self::Sm80 | Self::Sm89 | Self::Sm90 | Self::Sm90a | Self::Sm100a => true,
+        }
+    }
+
+    #[must_use]
+    pub const fn supports_fp8_mma(self) -> bool {
+        match self {
+            Self::Sm75 | Self::Sm80 => false,
+            Self::Sm89 | Self::Sm90 | Self::Sm90a | Self::Sm100a => true,
         }
     }
 
     #[must_use]
     pub const fn supports_wgmma_tma(self) -> bool {
         match self {
-            Self::Sm75 | Self::Sm80 | Self::Sm90 => false,
+            Self::Sm75 | Self::Sm80 | Self::Sm89 | Self::Sm90 => false,
             Self::Sm90a | Self::Sm100a => true,
         }
     }
@@ -70,7 +82,7 @@ impl PtxTarget {
     #[must_use]
     pub const fn supports_tcgen05_tmem(self) -> bool {
         match self {
-            Self::Sm75 | Self::Sm80 | Self::Sm90 | Self::Sm90a => false,
+            Self::Sm75 | Self::Sm80 | Self::Sm89 | Self::Sm90 | Self::Sm90a => false,
             Self::Sm100a => true,
         }
     }
@@ -79,6 +91,7 @@ impl PtxTarget {
     pub const fn max_sram_per_sm_bytes(self) -> u64 {
         match self {
             Self::Sm75 => 64 * 1024,
+            Self::Sm89 => 100 * 1024,
             Self::Sm80 => 164 * 1024,
             Self::Sm90 | Self::Sm90a | Self::Sm100a => 228 * 1024,
         }
@@ -87,7 +100,7 @@ impl PtxTarget {
     #[must_use]
     pub const fn max_tmem_per_sm_bytes(self) -> u64 {
         match self {
-            Self::Sm75 | Self::Sm80 | Self::Sm90 | Self::Sm90a => 0,
+            Self::Sm75 | Self::Sm80 | Self::Sm89 | Self::Sm90 | Self::Sm90a => 0,
             Self::Sm100a => 256 * 1024,
         }
     }
@@ -95,7 +108,7 @@ impl PtxTarget {
     #[must_use]
     pub const fn roofline_target(self) -> GpuTarget {
         match self {
-            Self::Sm75 | Self::Sm80 => GpuTarget::A100,
+            Self::Sm75 | Self::Sm80 | Self::Sm89 => GpuTarget::A100,
             Self::Sm90 | Self::Sm90a => GpuTarget::H100,
             Self::Sm100a => GpuTarget::B200,
         }

@@ -570,6 +570,38 @@ impl<'a> FnChecker<'a> {
                 }
                 TypedConstData::Bf16(out)
             }
+            DType::Fp8E4m3 => {
+                let mut out = Vec::with_capacity(values.len());
+                for v in values {
+                    let f = v.node as f32;
+                    if !f.is_finite() {
+                        self.diagnostics.push(
+                            Diagnostic::error("E0207", "non-finite `fp8_e4m3` literal", v.span)
+                                .with_label(v.span, "must be finite")
+                                .with_help("use a finite `fp8_e4m3` value"),
+                        );
+                        return None;
+                    }
+                    out.push(crate::fp8::Fp8E4m3::from_f32(f));
+                }
+                TypedConstData::Fp8E4m3(out)
+            }
+            DType::Fp8E5m2 => {
+                let mut out = Vec::with_capacity(values.len());
+                for v in values {
+                    let f = v.node as f32;
+                    if !f.is_finite() {
+                        self.diagnostics.push(
+                            Diagnostic::error("E0207", "non-finite `fp8_e5m2` literal", v.span)
+                                .with_label(v.span, "must be finite")
+                                .with_help("use a finite `fp8_e5m2` value"),
+                        );
+                        return None;
+                    }
+                    out.push(crate::fp8::Fp8E5m2::from_f32(f));
+                }
+                TypedConstData::Fp8E5m2(out)
+            }
             DType::T1_58 => {
                 let raw: Vec<f64> = values.iter().map(|v| v.node).collect();
                 match PackedT158::from_floats_exact(&raw) {
@@ -739,16 +771,19 @@ impl<'a> FnChecker<'a> {
 
 fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
     match (actual, expected) {
-        (DType::T1_58 | DType::U2 | DType::Fp4, DType::F32 | DType::Bf16) => {
+        (
+            DType::T1_58 | DType::U2 | DType::Fp4,
+            DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2,
+        ) => {
             format!("unpack in registers first via `unpack<{expected}>(...)`")
         }
-        (DType::F32 | DType::Bf16, DType::T1_58) => {
+        (DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2, DType::T1_58) => {
             "quantize and pack in registers via `pack_t158(...)`".to_owned()
         }
-        (DType::F32 | DType::Bf16, DType::U2) => {
+        (DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2, DType::U2) => {
             "quantize and pack in registers via `pack_u2(...)`".to_owned()
         }
-        (DType::F32 | DType::Bf16, DType::Fp4) => {
+        (DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2, DType::Fp4) => {
             "quantize and pack in registers via `pack_fp4(...)`".to_owned()
         }
         (DType::T1_58, DType::U2 | DType::Fp4)
@@ -756,16 +791,37 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
         | (DType::Fp4, DType::T1_58 | DType::U2) => {
             format!("unpack to `f32` first, then re-pack to `{expected}`")
         }
-        (DType::F32, DType::Bf16) | (DType::Bf16, DType::F32) => {
+        (DType::F32, DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2)
+        | (DType::Bf16, DType::F32 | DType::Fp8E4m3 | DType::Fp8E5m2)
+        | (DType::Fp8E4m3, DType::F32 | DType::Bf16 | DType::Fp8E5m2)
+        | (DType::Fp8E5m2, DType::F32 | DType::Bf16 | DType::Fp8E4m3) => {
             format!("convert element type in registers via `cast<{expected}>(...)`")
         }
-        (DType::I32, DType::F32 | DType::Bf16 | DType::T1_58 | DType::U2 | DType::Fp4)
-        | (DType::F32 | DType::Bf16 | DType::T1_58 | DType::U2 | DType::Fp4, DType::I32) => {
-            "`i32` tensors are index-only tensors and cannot be cast to floating/sub-byte tensors"
-                .to_owned()
-        }
+        (
+            DType::I32,
+            DType::F32
+            | DType::Bf16
+            | DType::Fp8E4m3
+            | DType::Fp8E5m2
+            | DType::T1_58
+            | DType::U2
+            | DType::Fp4,
+        )
+        | (
+            DType::F32
+            | DType::Bf16
+            | DType::Fp8E4m3
+            | DType::Fp8E5m2
+            | DType::T1_58
+            | DType::U2
+            | DType::Fp4,
+            DType::I32,
+        ) => "`i32` tensors are index-only tensors and cannot be cast to floating/sub-byte tensors"
+            .to_owned(),
         (DType::F32, DType::F32)
         | (DType::Bf16, DType::Bf16)
+        | (DType::Fp8E4m3, DType::Fp8E4m3)
+        | (DType::Fp8E5m2, DType::Fp8E5m2)
         | (DType::T1_58, DType::T1_58)
         | (DType::U2, DType::U2)
         | (DType::Fp4, DType::Fp4)

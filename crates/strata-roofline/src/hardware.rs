@@ -161,6 +161,7 @@ impl HardwareProfile {
         match dtype {
             DType::F32 | DType::I32 => self.fp32_tflops,
             DType::Bf16 | DType::T1_58 | DType::U2 => self.bf16_tc_tflops,
+            DType::Fp8E4m3 | DType::Fp8E5m2 => self.fp8_int8_tc_tops,
             DType::Fp4 => self.fp4_tc_tflops,
         }
     }
