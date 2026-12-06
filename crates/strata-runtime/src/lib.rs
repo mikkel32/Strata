@@ -39,11 +39,12 @@ use strata_codegen_ptx::PtxTarget;
 use crate::ffi::{
     CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
     CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-    CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_INFO_LOG_BUFFER,
-    CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES, CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_MAX_REGISTERS,
-    CU_JIT_TARGET, CU_TARGET_COMPUTE_75, CU_TARGET_COMPUTE_80, CU_TARGET_COMPUTE_90,
-    CU_TARGET_COMPUTE_90A, CU_TARGET_COMPUTE_100A, CUDA_SUCCESS, CuContext, CuDevice, CuEvent,
-    CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
+    CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, CU_JIT_ERROR_LOG_BUFFER,
+    CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_INFO_LOG_BUFFER, CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
+    CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_MAX_REGISTERS, CU_JIT_TARGET,
+    CU_SHAREDMEM_CARVEOUT_MAX_SHARED, CU_TARGET_COMPUTE_75, CU_TARGET_COMPUTE_80,
+    CU_TARGET_COMPUTE_90, CU_TARGET_COMPUTE_90A, CU_TARGET_COMPUTE_100A, CUDA_SUCCESS, CuContext,
+    CuDevice, CuEvent, CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -763,6 +764,29 @@ impl CudaSession {
                         func,
                         CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
                         bytes as c_int,
+                    )
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Request maximum shared-memory carveout (`64 KiB` on Turing `sm_75`, allowing `2` `24 KiB` CTAs/SM!).
+    ///
+    /// # Safety
+    /// `func` must be a valid `CUfunction` belonging to a still-live `LoadedModule`.
+    pub unsafe fn set_func_shared_carveout_max(
+        &self,
+        func: CuFunction,
+    ) -> Result<(), RuntimeError> {
+        if let Some(f) = self.inner.api.cu_func_set_attribute {
+            check_cu(
+                "cuFuncSetAttribute(PREFERRED_SHARED_MEMORY_CARVEOUT)",
+                unsafe {
+                    f(
+                        func,
+                        CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
+                        CU_SHAREDMEM_CARVEOUT_MAX_SHARED,
                     )
                 },
             )?;

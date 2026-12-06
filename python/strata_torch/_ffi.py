@@ -526,6 +526,82 @@ class StrataLib:
         ]
         c.strata_py_multi_adamw_ema_step.restype = _C_I32
 
+        # Milestone 37: Fused TC 65k DINOv3 Proto Fwd/Bwd & Half->F32 L2 Bwd
+        c.strata_py_dinov3_proto_lse_tc.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dinov3_proto_lse_tc.restype = _C_I32
+
+        c.strata_py_dinov3_proto_fwd_tc.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dinov3_proto_fwd_tc.restype = _C_I32
+
+        c.strata_py_dinov3_proto_finalize_stripes.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dinov3_proto_finalize_stripes.restype = _C_I32
+
+        c.strata_py_dinov3_proto_bwd_dz_dot_tc_1to1.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_dinov3_proto_bwd_dz_dot_tc_1to1.restype = _C_I32
+
+        c.strata_py_dinov3_proto_bwd_dz_tc.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dinov3_proto_bwd_dz_tc.restype = _C_I32
+
+        c.strata_py_l2_norm_bwd_half_to_f32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_U64, _C_U64,
+        ]
+        c.strata_py_l2_norm_bwd_half_to_f32.restype = _C_I32
+
+        c.strata_py_l2_norm_bwd_rows_scaled.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64, _C_U64,
+        ]
+        c.strata_py_l2_norm_bwd_rows_scaled.restype = _C_I32
+
+        c.strata_py_sinkhorn_row_accum_only.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_sinkhorn_row_accum_only.restype = _C_I32
+
+        c.strata_py_dinov3_zt_sinkhorn0_tc.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_dinov3_zt_sinkhorn0_tc.restype = _C_I32
+
+        c.strata_py_koleo_fused_fwd_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_koleo_fused_fwd_bwd.restype = _C_I32
+
+        c.strata_py_dinov3_proto_lse_add_tc.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_dinov3_proto_lse_add_tc.restype = _C_I32
+
+        c.strata_py_dinov3_finalize_add_lse.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_dinov3_finalize_add_lse.restype = _C_I32
+
+        c.strata_py_sinkhorn_slices.argtypes = [
+            ctypes.POINTER(_C_U64),
+            ctypes.POINTER(_C_U32),
+            ctypes.POINTER(_C_U32),
+            _C_U32,
+            _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32,
+            _C_F32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_sinkhorn_slices.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

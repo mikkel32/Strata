@@ -683,6 +683,24 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Auto-scales cloud presets across 8 GiB / 40 GiB / 80+ GiB GPUs for BOTH Hybrid LM (`104M -> 290M -> 406M`) and DINOv3 Vision (`ViT-B/16 B=8 -> ViT-B/16 B=32 -> ViT-L/16 B=32`).
   - Stages release `strata.exe`, `strata-lsp.exe`, `strata_py.dll`, SHA-256 verified `dist/strata_torch-0.7.0-py3-none-win_amd64.whl` (bundling `ops_vision.py`, `vision.py`, `nn.py`, `optim.py`, `ops.py`, `_ffi.py`, `strata_py.dll`), and `dist/strata-lang-0.7.0.vsix`.
 
+---
+
+## 40. Strata 8.0 Extensions — Milestone 37 (DINOv3 SSL Loss Roofline Warfare: Single-Pass Sinkhorn, `128×128` TC Proto/Gram & Single-Launch KoLeo)
+
+- **Roofline `128×128` TC 65,536-Prototype iBOT/DINO Engine + Single-Pass Register-Cached Sinkhorn (`emit_dinov3_proto_tc.rs`, `emit_dinov3_proto_loss.rs`):**
+  - `strata_rt_dinov3_proto_lse_add_tc`: Single-tile `128×128` 8-warp double-buffered TC (`125` regs, `32.0 KiB` XOR SRAM, `2` CTAs/SM via `set_func_shared_carveout_max`) exploiting `Z_s in [-1, 1]` to accumulate additive shifted-LSE `S[i] = sum_k exp((Z_s - 1.0)/tau_s)` with ZERO `Z_s` HBM writes and ZERO stripe buffers (`1.282 ms` on `1024 × 65536 × 256` = within 4% of cuBLAS!).
+  - `strata_rt_sinkhorn_col_and_row_accum` (`.maxntid 512, 1, 1`, `128` regs, `0` spills across `sm_75`/`sm_80`/`sm_90`): Single-pass register-cached `512`-thread `v4.b32` Sinkhorn (`256` rows/step × `4` steps = `1024`, caching all `32` `exp((Z_t - shift)/tau_t)` floats in `%fe0..31` and persistent `row_sum` in `%frs0..3` — ZERO Pass-2 HBM/L2 reads, ZERO Pass-2 `ex2`s, batched across all 3 iterations & 4 quarters via ONE FFI call `strata_py_sinkhorn_slices`).
+  - `strata_rt_dinov3_proto_bwd_dz_dot_tc_1to1` (`128` regs, `32.0 KiB` SRAM, `2` CTAs/SM) + `strata_rt_l2_norm_bwd_half_to_f32`: Zero-bloat `128×128` TC backward `dZ` overwriting `Z_t` in-place + fused `dot_sum -> loss_out` + progressive-free reverse-order `dX`/`dP` + GPU `grad_loss_ptr` deferred half->FP32 L2-norm backward.
+  - **Live RTX 2070 SUPER result (`N=1024, D=256, K=65,536`):** **`9.58–10.14 ms`** (`147.0–147.5 MiB`) vs PyTorch 2.6 `51.2–53.5 ms` (`1,345.5 MiB`) = **`5.28–5.34×` faster & `9.12–9.15×` less VRAM** (`2.5×` faster than v7.0 `24.48 ms`; exact 1-to-1 TC parity `loss=1.13e-4, dX=2.20e-5, dP=1.66e-5`; `~88%` of sustained RTX 2070 SUPER TC+HBM roofline).
+- **Symmetric `128×128` Tensor Core Gram Anchoring (`emit_gram_anchoring_128.rs`):**
+  - Dispatched automatically for `N >= 128` (`48.0 KiB` XOR SRAM, `64` FP32 accumulators/thread across two `128×64` halves, 8-way interleaved `m16n8k8`, `0` spills across `sm_75`/`sm_80`/`sm_90`), cutting global FP32 atomics by `2×` (`214M -> 107M` at 512px) with deferred scaled L2-norm backward in `_GramAnchoringLossFn.backward()` (100% reentrant `gradcheck`).
+  - **Live RTX 2070 SUPER results:**
+    - `512×512` (`B=16, N=1024, D=768`): **`4.129–4.153 ms`** (`96.1 MiB`) vs PyTorch `19.229 ms` (`384.1 MiB`) = **`4.63–4.65×` faster & `4.00×` less VRAM**.
+    - `1024×1024` (`B=4, N=4096, D=768`): **`14.561 ms`** (`96.1 MiB`) vs PyTorch `78.793 ms` (`1,536.1 MiB`) = **`5.41×` faster & `15.99×` less VRAM** (`loss=1.57e-9, dX=6.50e-10`).
+    - `224×224` (`B=32, N=196, D=768`): **`1.008–1.017 ms`** vs PyTorch `3.478 ms` = **`3.42×` faster**.
+- **Fused Single-FFI-Launch KoLeo (`emit_koleo.rs`, `strata_py_koleo_fused_fwd_bwd`):**
+  - `52`/`38`/`38` regs (`0` spills), live **`0.246–0.273 ms`** vs PyTorch `1.43–1.48 ms` = **`5.43–5.95×` faster** (`4.47e-8` parity, `gradcheck` PASSED).
+
 
 
 

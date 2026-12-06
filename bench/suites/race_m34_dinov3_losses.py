@@ -186,22 +186,46 @@ def main() -> int:
     )
     print("  [OK] torch.autograd.gradcheck(dinov3_proto_loss) PASSED live on CUDA!")
 
-    # 1b. Zero-Materialization Tiled TC Gram Anchoring (both raw & clamp_pos)
+    # 1a-ii. M37 Fast-Path 1-to-1 iBOT TC-Half Parity (`use_tc_half=True` vs exact FP32 reference)
+    xs_ib = (torch.randn((64, 32), device=dev) * 0.4).requires_grad_(True)
+    xt_ib = torch.randn((64, 32), device=dev) * 0.4
+    ps_ib = (torch.randn((256, 32), device=dev) * 0.4).requires_grad_(True)
+    pt_ib = torch.randn((256, 32), device=dev) * 0.4
+    po_ib, pti_ib, pw_ib, rw_ib = strata_torch.build_ibot_pairs(64, dev)
+    lib_s = strata_torch.dinov3_proto_loss(
+        xs_ib, xt_ib, ps_ib, pt_ib, po_ib, pti_ib, pw_ib, rw_ib,
+        tau_s=0.1, tau_t=0.04, n_sinkhorn=3, use_tc_half=True,
+    )
+    lib_s.backward()
+    gx_ib, gp_ib = xs_ib.grad.clone(), ps_ib.grad.clone()
+    xs_ib.grad = ps_ib.grad = None
+    lib_r = pytorch_dinov3_ibot_fast_ref(xs_ib, xt_ib, ps_ib, pt_ib, tau_s=0.1, tau_t=0.04, n_sinkhorn=3)
+    lib_r.backward()
+    eib_l = (lib_s - lib_r).abs().item()
+    eib_x = (gx_ib - xs_ib.grad).abs().max().item()
+    eib_p = (gp_ib - ps_ib.grad).abs().max().item()
+    print(f"  [OK] M37 1-to-1 iBOT TC-Half parity: loss={eib_l:.2e} dX={eib_x:.2e} dP={eib_p:.2e}")
+    assert eib_l <= 5e-3 and eib_x <= 2e-3 and eib_p <= 2e-3
+
+    # 1b. Zero-Materialization Tiled TC Gram Anchoring (both 64x64 N=37 & M37 128x128 N=137 + clamp_pos)
+    for n_chk in (37, 137):
+        xs_g = (torch.randn((2, n_chk, 32), device=dev) * 0.5).requires_grad_(True)
+        xg_g = torch.randn((2, n_chk, 32), device=dev) * 0.5
+        for cp in (False, True):
+            xs_g.grad = None
+            lg_s = strata_torch.gram_anchoring_loss(xs_g, xg_g, clamp_pos=cp)
+            lg_s.backward()
+            gx_s = xs_g.grad.clone()
+            xs_g.grad = None
+            lg_r = pytorch_gram_ref(xs_g, xg_g, clamp_pos=cp)
+            lg_r.backward()
+            eg_l = (lg_s - lg_r).abs().item()
+            eg_x = (gx_s - xs_g.grad).abs().max().item()
+            print(f"  [OK] gram_anchoring_loss (N={n_chk}, clamp_pos={cp}) parity: loss={eg_l:.2e} dX={eg_x:.2e}")
+            assert eg_l <= 1e-3 and eg_x <= 1e-3
+
     xs_g = (torch.randn((2, 37, 32), device=dev) * 0.5).requires_grad_(True)
     xg_g = torch.randn((2, 37, 32), device=dev) * 0.5
-    for cp in (False, True):
-        xs_g.grad = None
-        lg_s = strata_torch.gram_anchoring_loss(xs_g, xg_g, clamp_pos=cp)
-        lg_s.backward()
-        gx_s = xs_g.grad.clone()
-        xs_g.grad = None
-        lg_r = pytorch_gram_ref(xs_g, xg_g, clamp_pos=cp)
-        lg_r.backward()
-        eg_l = (lg_s - lg_r).abs().item()
-        eg_x = (gx_s - xs_g.grad).abs().max().item()
-        print(f"  [OK] gram_anchoring_loss (clamp_pos={cp}) parity: loss={eg_l:.2e} dX={eg_x:.2e}")
-        assert eg_l <= 1e-3 and eg_x <= 1e-3
-
     assert torch.autograd.gradcheck(
         lambda x: strata_torch.gram_anchoring_loss(x, xg_g, clamp_pos=False),
         (xs_g.detach().requires_grad_(True),),
@@ -317,7 +341,44 @@ def main() -> int:
     p_kl_ms = time_cuda(run_pt_koleo, warmup=5, iters=25)
     kl_spd = p_kl_ms / s_kl_ms
 
-    print("=== M34 LIVE DINOv3 SSL LOSS ENGINE RACE vs PyTorch 2.6 ===")
+    # ---- Race 5: M37 Ultra-High-Res 1024x1024 Gram Anchoring (B=4, N=4,096 patches, D=768) ----
+    B_G1024, N_G1024 = 4, 4096
+    xs_1024 = (torch.randn((B_G1024, N_G1024, D_G), device=dev) * 0.2).requires_grad_(True)
+    xg_1024 = torch.randn((B_G1024, N_G1024, D_G), device=dev) * 0.2
+
+    def run_strata_gram_1024():
+        xs_1024.grad = None
+        strata_torch.gram_anchoring_loss(xs_1024, xg_1024, clamp_pos=True).backward()
+
+    def run_pt_gram_1024():
+        xs_1024.grad = None
+        pytorch_gram_ref(xs_1024, xg_1024, clamp_pos=True).backward()
+
+    # Exact parity on 1024x1024 (B=1, N=4096, D=768) before timing!
+    xs_1k_p = xs_1024[:1].detach().clone().requires_grad_(True)
+    xg_1k_p = xg_1024[:1].detach().clone()
+    l1k_s = strata_torch.gram_anchoring_loss(xs_1k_p, xg_1k_p, clamp_pos=True)
+    l1k_s.backward()
+    g1k_s = xs_1k_p.grad.clone()
+    xs_1k_p.grad = None
+    l1k_r = pytorch_gram_ref(xs_1k_p, xg_1k_p, clamp_pos=True)
+    l1k_r.backward()
+    e1k_l = (l1k_s - l1k_r).abs().item()
+    e1k_x = (g1k_s - xs_1k_p.grad).abs().max().item()
+    assert e1k_l <= 1e-4 and e1k_x <= 1e-4, f"1024px Gram parity failed: loss={e1k_l:.2e} dX={e1k_x:.2e}"
+    del xs_1k_p, xg_1k_p, g1k_s
+    torch.cuda.empty_cache()
+
+    s_g1024_vram = measure_peak_vram_mib(run_strata_gram_1024)
+    p_g1024_vram = measure_peak_vram_mib(run_pt_gram_1024)
+    s_g1024_ms = time_cuda(run_strata_gram_1024, warmup=2, iters=8)
+    p_g1024_ms = time_cuda(run_pt_gram_1024, warmup=2, iters=8)
+    g1024_vram_x = p_g1024_vram / max(s_g1024_vram, 0.1)
+    g1024_spd = p_g1024_ms / s_g1024_ms
+    del xs_1024, xg_1024
+    torch.cuda.empty_cache()
+
+    print("=== M34/M37 LIVE DINOv3 SSL LOSS ENGINE RACE vs PyTorch 2.6 ===")
     print(
         f"  65,536-Proto iBOT + Sinkhorn (N=1024, D=256): Strata = {s_ibot_ms:.3f} ms ({s_ibot_vram:.1f} MiB) "
         f"vs PyTorch = {p_ibot_ms:.3f} ms ({p_ibot_vram:.1f} MiB) -> {ibot_spd:.2f}x faster, {ibot_vram_x:.2f}x less VRAM!"
@@ -325,6 +386,10 @@ def main() -> int:
     print(
         f"  512px Gram Anchoring (B=16, N=1024, D=768)  : Strata = {s_g512_ms:.3f} ms ({s_g512_vram:.1f} MiB) "
         f"vs PyTorch = {p_g512_ms:.3f} ms ({p_g512_vram:.1f} MiB) -> {g512_spd:.2f}x faster, {g512_vram_x:.2f}x less VRAM!"
+    )
+    print(
+        f"  1024px Gram Anchoring (B=4, N=4096, D=768)  : Strata = {s_g1024_ms:.3f} ms ({s_g1024_vram:.1f} MiB) "
+        f"vs PyTorch = {p_g1024_ms:.3f} ms ({p_g1024_vram:.1f} MiB) -> {g1024_spd:.2f}x faster, {g1024_vram_x:.2f}x less VRAM! (parity loss={e1k_l:.2e} dX={e1k_x:.2e})"
     )
     print(
         f"  224px Gram Anchoring (B=32, N=196, D=768)   : Strata = {s_g224_ms:.3f} ms "
@@ -335,8 +400,11 @@ def main() -> int:
         f"vs PyTorch = {p_kl_ms:.3f} ms -> {kl_spd:.2f}x faster!"
     )
 
-    assert ibot_vram_x >= 5.0, f"expected >= 5x VRAM reduction on 65k prototypes, got {ibot_vram_x:.2f}x"
-    assert g512_vram_x >= 2.0, f"expected >= 2x VRAM reduction on 512px Gram Anchoring, got {g512_vram_x:.2f}x"
+    assert ibot_vram_x >= 8.5, f"expected >= 8.5x VRAM reduction on 65k prototypes, got {ibot_vram_x:.2f}x"
+    assert g512_vram_x >= 3.5, f"expected >= 3.5x VRAM reduction on 512px Gram Anchoring, got {g512_vram_x:.2f}x"
+    assert g1024_vram_x >= 8.0, f"expected >= 8.0x VRAM reduction on 1024px Gram Anchoring, got {g1024_vram_x:.2f}x"
+    assert s_g512_ms <= 5.0, f"expected <= 5.0 ms on 512px Gram Anchoring, got {s_g512_ms:.3f} ms"
+    assert kl_spd >= 4.5, f"expected >= 4.5x speedup on KoLeo, got {kl_spd:.2f}x"
     print(
         "JSON:"
         + json.dumps(
@@ -356,6 +424,14 @@ def main() -> int:
                     "strata_vram_mib": round(s_g512_vram, 1),
                     "pytorch_vram_mib": round(p_g512_vram, 1),
                     "vram_reduction_x": round(g512_vram_x, 2),
+                },
+                "gram_1024px": {
+                    "strata_ms": round(s_g1024_ms, 3),
+                    "pytorch_ms": round(p_g1024_ms, 3),
+                    "speedup": round(g1024_spd, 2),
+                    "strata_vram_mib": round(s_g1024_vram, 1),
+                    "pytorch_vram_mib": round(p_g1024_vram, 1),
+                    "vram_reduction_x": round(g1024_vram_x, 2),
                 },
                 "gram_224px": {
                     "strata_ms": round(s_g224_ms, 3),

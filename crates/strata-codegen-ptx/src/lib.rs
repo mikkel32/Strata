@@ -1,6 +1,7 @@
 mod emit_adamw_ema;
 mod emit_chunked_ce;
 mod emit_dinov3_proto_loss;
+mod emit_dinov3_proto_tc;
 mod emit_flash_attn;
 mod emit_flash_attn_tc;
 mod emit_flash_attn_tc_bwd;
@@ -9,6 +10,7 @@ mod emit_gated_recurrence;
 mod emit_gated_recurrence_bwd;
 mod emit_gemm;
 mod emit_gram_anchoring;
+mod emit_gram_anchoring_128;
 mod emit_hw_probe;
 mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;

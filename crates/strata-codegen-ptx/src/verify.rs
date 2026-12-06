@@ -463,6 +463,7 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
         // Virtual register declaration + def-before-use verification.
         if !operands.is_empty() {
             let has_dest = !opcode.starts_with("st.")
+                && !opcode.starts_with("red.")
                 && !opcode.starts_with("bra")
                 && !opcode.starts_with("bar.")
                 && !opcode.starts_with("cp.async")

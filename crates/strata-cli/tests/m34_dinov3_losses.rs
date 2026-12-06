@@ -71,6 +71,13 @@ fn m34_dinov3_loss_cubins_zero_spill_across_sm75_sm80_sm90() {
                 spills,
                 cubin.len()
             );
+            if target == PtxTarget::Sm75 && name == "dinov3_proto_loss" {
+                for line in log.lines() {
+                    if line.contains("Function properties") || line.contains("used ") {
+                        eprintln!("  {line}");
+                    }
+                }
+            }
             assert_eq!(
                 spills,
                 0,
@@ -298,4 +305,103 @@ fn live_gpu_m34_gram_anchoring_and_koleo_fp64_parity() {
     );
     assert!(ekl <= 1e-5, "koleo loss err {ekl}");
     assert!(ekdx <= 1e-5, "koleo dX err {ekdx}");
+
+    // 3. M37 128x128 Gram Anchoring parity on UNALIGNED N=137, B=2, D=64 (raw + clamp_pos)
+    let (b2, n2, d2) = (2_usize, 137_usize, 64_usize);
+    let xs2 = det_vec(b2 * n2 * d2, 3701);
+    let xg2 = det_vec(b2 * n2 * d2, 3702);
+    let (xs2_hat, inv_s2) = norm_rows(&xs2);
+    let (xg2_hat, _) = norm_rows(&xg2);
+    let d_xs2 = session.alloc_and_upload_f32(&xs2).expect("xs2");
+    let d_xg2 = session.alloc_and_upload_f32(&xg2).expect("xg2");
+    let d_xs2_f = session.alloc_bytes(xs2.len() * 4).expect("xs2_f");
+    let d_xs2_h = session.alloc_bytes(xs2.len() * 2).expect("xs2_h");
+    let d_xg2_h = session.alloc_bytes(xg2.len() * 2).expect("xg2_h");
+    let d_invs2 = session.alloc_bytes(b2 * n2 * 4).expect("invs2");
+    let d_dxh2 = session.alloc_bytes(xs2.len() * 4).expect("dxh2");
+    let d_dx2 = session.alloc_bytes(xs2.len() * 4).expect("dx2");
+    let d_loss2 = session.alloc_bytes(4).expect("loss2");
+    lib.l2_norm_rows_async(
+        &d_xs2,
+        d_xs2_f.as_device_ptr(),
+        d_xs2_h.as_device_ptr(),
+        d_invs2.as_device_ptr(),
+        (b2 * n2) as u32,
+        d2 as u32,
+        1e-6,
+    )
+    .expect("norm xs2");
+    lib.l2_norm_rows_async(
+        &d_xg2,
+        0,
+        d_xg2_h.as_device_ptr(),
+        0,
+        (b2 * n2) as u32,
+        d2 as u32,
+        1e-6,
+    )
+    .expect("norm xg2");
+    for clamp_pos in [false, true] {
+        let denom = (b2 * n2 * n2) as f64;
+        let mut ref_sq = 0.0_f64;
+        let mut ref_dxh = vec![0.0_f64; b2 * n2 * d2];
+        for bi in 0..b2 {
+            for i in 0..n2 {
+                for j in 0..n2 {
+                    let mut gs = 0.0_f64;
+                    let mut gg = 0.0_f64;
+                    for c in 0..d2 {
+                        gs += xs2_hat[(bi * n2 + i) * d2 + c] * xs2_hat[(bi * n2 + j) * d2 + c];
+                        gg += xg2_hat[(bi * n2 + i) * d2 + c] * xg2_hat[(bi * n2 + j) * d2 + c];
+                    }
+                    let gs_t = if clamp_pos { gs.max(0.0) } else { gs };
+                    let gg_t = if clamp_pos { gg.max(0.0) } else { gg };
+                    let diff = gs_t - gg_t;
+                    ref_sq += diff * diff;
+                    let e = if clamp_pos && gs <= 0.0 { 0.0 } else { diff };
+                    for c in 0..d2 {
+                        ref_dxh[(bi * n2 + i) * d2 + c] += e * xs2_hat[(bi * n2 + j) * d2 + c];
+                    }
+                }
+            }
+        }
+        let ref_loss = (ref_sq / denom) as f32;
+        let mut ref_dx = vec![0.0_f32; b2 * n2 * d2];
+        for r in 0..(b2 * n2) {
+            let mut dot = 0.0_f64;
+            for c in 0..d2 {
+                dot += xs2_hat[r * d2 + c] * ref_dxh[r * d2 + c];
+            }
+            for c in 0..d2 {
+                ref_dx[r * d2 + c] =
+                    ((4.0 / denom) * inv_s2[r] * (ref_dxh[r * d2 + c] - dot * xs2_hat[r * d2 + c]))
+                        as f32;
+            }
+        }
+        lib.gram_anchoring_tc_fwd_bwd_async(
+            &d_xs2_h, &d_xg2_h, &d_dxh2, &d_loss2, b2 as u32, n2 as u32, d2 as u32, clamp_pos, true,
+        )
+        .expect("gram 128 tc");
+        lib.l2_norm_bwd_rows_async(
+            &d_dxh2,
+            &d_xs2_f,
+            &d_invs2,
+            &d_dx2,
+            (b2 * n2) as u32,
+            d2 as u32,
+            (4.0 / denom) as f32,
+            false,
+        )
+        .expect("l2 bwd 2");
+        session.synchronize().expect("sync2");
+        let got_loss = d_loss2.copy_to_host_f32(1).expect("dtoh loss2")[0] / (denom as f32);
+        let got_dx = d_dx2.copy_to_host_f32(b2 * n2 * d2).expect("dtoh dx2");
+        let el = (got_loss - ref_loss).abs();
+        let edx = max_abs_err(&got_dx, &ref_dx);
+        eprintln!(
+            "[M37 GRAM-128 PARITY (B={b2},N={n2},D={d2},clamp={clamp_pos})] loss={got_loss:.6} err_loss={el:.2e} err_dX={edx:.2e}"
+        );
+        assert!(el <= 1e-3, "gram128 loss err {el}");
+        assert!(edx <= 5e-4, "gram128 dX err {edx}");
+    }
 }

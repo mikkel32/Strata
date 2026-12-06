@@ -953,3 +953,619 @@ pub unsafe extern "C" fn strata_py_multi_adamw_ema_step(
         res.map_err(|e| e.to_string())
     })
 }
+
+// =============================================================================
+// Milestone 37 — Roofline-Optimal Fused TC 65k DINOv3 Proto, Sinkhorn & KoLeo
+// =============================================================================
+
+/// M37 Fused `64x128` 8-Warp Double-Buffered `Z_t = X_t @ P_t^T` + Sinkhorn Iter-0 Col-Sum.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_zt_sinkhorn0_tc(
+    xt_h: u64,
+    pt_h: u64,
+    zt_out_h: u64,
+    col_sum: u64,
+    n_t: u32,
+    c_len: u32,
+    d: u32,
+    k_off: u32,
+    inv_tau_t: f32,
+    shift: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(xt_h, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(pt_h, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(zt_out_h, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(col_sum, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dinov3_zt_sinkhorn0_tc_async(
+            &b0, &b1, &b2, &b3, n_t, c_len, d, k_off, inv_tau_t, shift,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Single-Pass Sinkhorn Row-Sum Accumulator (Iter 0 Pass 2 after fused `zt_sinkhorn0_tc`).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_sinkhorn_row_accum_only(
+    zt_chunk: u64,
+    v_k: u64,
+    row_sum: u64,
+    n_t: u32,
+    c_len: u32,
+    k_off: u32,
+    inv_tau_t: f32,
+    shift: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(zt_chunk, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(v_k, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(row_sum, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .sinkhorn_row_accum_only_async(&b0, &b1, &b2, n_t, c_len, k_off, inv_tau_t, shift);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Fused `64x128` 8-Warp Double-Buffered TC Student Prototype Forward (ZERO `Z_s` HBM!).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_proto_fwd_tc(
+    xs_h: u64,
+    ps_h: u64,
+    zt_h: u64,
+    u_t: u64,
+    v_k: u64,
+    pair_off: u64,
+    pair_t: u64,
+    pair_w: u64,
+    part_m: u64,
+    part_l: u64,
+    dot_sum: u64,
+    n_s: u32,
+    c_len: u32,
+    d: u32,
+    k_off: u32,
+    inv_tau_s: f32,
+    inv_tau_t: f32,
+    shift: f32,
+    is_ibot_1to1: u32,
+    n_stripes: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(xs_h, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(ps_h, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(zt_h, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(u_t, 1) };
+        let b4 = unsafe { s.borrow_device_ptr(v_k, 1) };
+        let b5 = unsafe { s.borrow_device_ptr(pair_off, 1) };
+        let b6 = unsafe { s.borrow_device_ptr(pair_t, 1) };
+        let b7 = unsafe { s.borrow_device_ptr(pair_w, 1) };
+        let b8 = unsafe { s.borrow_device_ptr(part_m, 1) };
+        let b9 = unsafe { s.borrow_device_ptr(part_l, 1) };
+        let b10 = unsafe { s.borrow_device_ptr(dot_sum, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dinov3_proto_fwd_tc_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            &b4,
+            &b5,
+            &b6,
+            &b7,
+            &b8,
+            &b9,
+            &b10,
+            n_s,
+            c_len,
+            d,
+            k_off,
+            inv_tau_s,
+            inv_tau_t,
+            shift,
+            is_ibot_1to1 != 0,
+            n_stripes,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Reduce `n_stripes` partial `(part_m, part_l)` into exact `lse_s` and scalar `loss_out`.
+/// M37 Pure `128x128` 8-Warp DB TC Student Online-LSE ONLY (ZERO `Z_t`, ZERO `smem` staging!).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_proto_lse_tc(
+    xs_h: u64,
+    ps_h: u64,
+    part_m: u64,
+    part_l: u64,
+    n_s: u32,
+    c_len: u32,
+    d: u32,
+    inv_tau_s: f32,
+    n_stripes: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(xs_h, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(ps_h, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(part_m, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(part_l, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .dinov3_proto_lse_tc_async(&b0, &b1, &b2, &b3, n_s, c_len, d, inv_tau_s, n_stripes);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_proto_finalize_stripes(
+    part_m: u64,
+    part_l: u64,
+    row_w: u64,
+    dot_sum: u64,
+    lse_s: u64,
+    loss_out: u64,
+    n_s: u32,
+    n_stripes: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(part_m, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(part_l, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(row_w, 1) };
+        let b4 = unsafe { s.borrow_device_ptr(lse_s, 1) };
+        let b5 = unsafe { s.borrow_device_ptr(loss_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .dinov3_proto_finalize_stripes_async(&b0, &b1, &b2, dot_sum, &b4, &b5, n_s, n_stripes);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Dedicated Zero-Bloat 1-to-1 `128x128` DB TC Backward `dZ` + Fused `dot_sum` -> `loss_out`.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_proto_bwd_dz_dot_tc_1to1(
+    xs_h: u64,
+    ps_h: u64,
+    zt_h: u64,
+    dz_out_h: u64,
+    u_t: u64,
+    v_k: u64,
+    pair_w: u64,
+    row_w: u64,
+    lse_s: u64,
+    grad_loss_ptr: u64,
+    loss_out_ptr: u64,
+    n_s: u32,
+    c_len: u32,
+    d: u32,
+    k_off: u32,
+    inv_tau_s: f32,
+    inv_tau_t: f32,
+    shift: f32,
+    boost: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(xs_h, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(ps_h, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(zt_h, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(dz_out_h, 1) };
+        let b4 = unsafe { s.borrow_device_ptr(u_t, 1) };
+        let b5 = unsafe { s.borrow_device_ptr(v_k, 1) };
+        let b6 = unsafe { s.borrow_device_ptr(pair_w, 1) };
+        let b7 = unsafe { s.borrow_device_ptr(row_w, 1) };
+        let b8 = unsafe { s.borrow_device_ptr(lse_s, 1) };
+        let b9 = unsafe { s.borrow_device_ptr(grad_loss_ptr, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dinov3_proto_bwd_dz_dot_tc_1to1_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            &b4,
+            &b5,
+            &b6,
+            &b7,
+            &b8,
+            &b9,
+            loss_out_ptr,
+            n_s,
+            c_len,
+            d,
+            k_off,
+            inv_tau_s,
+            inv_tau_t,
+            shift,
+            boost,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Fused `64x128` 8-Warp Double-Buffered TC Backward `dZ` Generator (ZERO `Z_s` HBM, in-place!).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_proto_bwd_dz_tc(
+    xs_h: u64,
+    ps_h: u64,
+    zt_h: u64,
+    dz_out_h: u64,
+    u_t: u64,
+    v_k: u64,
+    pair_off: u64,
+    pair_t: u64,
+    pair_w: u64,
+    row_w: u64,
+    lse_s: u64,
+    grad_loss_ptr: u64,
+    n_s: u32,
+    c_len: u32,
+    d: u32,
+    k_off: u32,
+    inv_tau_s: f32,
+    inv_tau_t: f32,
+    shift: f32,
+    boost: f32,
+    is_ibot_1to1: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(xs_h, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(ps_h, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(zt_h, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(dz_out_h, 1) };
+        let b4 = unsafe { s.borrow_device_ptr(u_t, 1) };
+        let b5 = unsafe { s.borrow_device_ptr(v_k, 1) };
+        let b6 = unsafe { s.borrow_device_ptr(pair_off, 1) };
+        let b7 = unsafe { s.borrow_device_ptr(pair_t, 1) };
+        let b8 = unsafe { s.borrow_device_ptr(pair_w, 1) };
+        let b9 = unsafe { s.borrow_device_ptr(row_w, 1) };
+        let b10 = unsafe { s.borrow_device_ptr(lse_s, 1) };
+        let b11 = unsafe { s.borrow_device_ptr(grad_loss_ptr, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dinov3_proto_bwd_dz_tc_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            &b4,
+            &b5,
+            &b6,
+            &b7,
+            &b8,
+            &b9,
+            &b10,
+            &b11,
+            n_s,
+            c_len,
+            d,
+            k_off,
+            inv_tau_s,
+            inv_tau_t,
+            shift,
+            boost,
+            is_ibot_1to1 != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Fused Half->FP32 Row-Wise L2-Norm Jacobian Backward with optional `grad_loss_ptr`.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_l2_norm_bwd_half_to_f32(
+    dx_hat_h: u64,
+    x_raw_f32: u64,
+    inv_norm: u64,
+    dx_out_f32: u64,
+    n: u32,
+    d: u32,
+    scale: f32,
+    grad_loss_ptr: u64,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(dx_hat_h, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(x_raw_f32, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(inv_norm, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(dx_out_f32, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.l2_norm_bwd_half_to_f32_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            n,
+            d,
+            scale,
+            grad_loss_ptr,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Scaled Row-Wise L2-Norm Jacobian Backward reading optional `grad_loss_ptr` on GPU.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_l2_norm_bwd_rows_scaled(
+    dx_hat: u64,
+    x_or_hat: u64,
+    inv_norm: u64,
+    dx_out: u64,
+    n: u32,
+    d: u32,
+    scale: f32,
+    x_is_raw: u32,
+    grad_loss_ptr: u64,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(dx_hat, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(x_or_hat, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(inv_norm, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(dx_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.l2_norm_bwd_rows_scaled_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            n,
+            d,
+            scale,
+            x_is_raw != 0,
+            grad_loss_ptr,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Single-FFI-Launch End-to-End KoLeo (`l2_norm` + `koleo_fwd_bwd` + `l2_norm_bwd`).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_koleo_fused_fwd_bwd(
+    x_raw: u64,
+    x_hat_tmp: u64,
+    inv_norm_tmp: u64,
+    dx_out: u64,
+    loss_out: u64,
+    n: u32,
+    d: u32,
+    eps: f32,
+    need_grad: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(x_raw, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(x_hat_tmp, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(inv_norm_tmp, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(dx_out, 1) };
+        let b4 = unsafe { s.borrow_device_ptr(loss_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.koleo_fused_fwd_bwd_async(
+            &b0,
+            &b1,
+            &b2,
+            &b3,
+            &b4,
+            n,
+            d,
+            eps,
+            need_grad != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Single-Tile `128x128` DB TC Additive Shifted-LSE (zero stripes, zero Z_s HBM!).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_proto_lse_add_tc(
+    xs_h: u64,
+    ps_h: u64,
+    row_sum_exp: u64,
+    n_s: u32,
+    c_len: u32,
+    d: u32,
+    inv_tau_s: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(xs_h, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(ps_h, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(row_sum_exp, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .dinov3_proto_lse_add_tc_async(&b0, &b1, &b2, n_s, c_len, d, inv_tau_s);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Finalize Additive Shifted-LSE (`lse_s = inv_tau_s + ln(row_sum_exp)` + `loss_out`).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dinov3_finalize_add_lse(
+    row_sum_exp: u64,
+    row_w: u64,
+    lse_s: u64,
+    loss_out: u64,
+    n_s: u32,
+    inv_tau_s: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b0 = unsafe { s.borrow_device_ptr(row_sum_exp, 1) };
+        let b1 = unsafe { s.borrow_device_ptr(row_w, 1) };
+        let b2 = unsafe { s.borrow_device_ptr(lse_s, 1) };
+        let b3 = unsafe { s.borrow_device_ptr(loss_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .dinov3_finalize_add_lse_async(&b0, &b1, &b2, &b3, n_s, inv_tau_s);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M37 Batched Multi-Slice Multi-Iteration Sinkhorn-Knopp in ONE single C-ABI call!
+///
+/// # Safety
+/// `zt_ptrs`, `k_offs`, and `c_lens` must point to valid host arrays of length `n_slices`.
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_sinkhorn_slices(
+    zt_ptrs: *const u64,
+    k_offs: *const u32,
+    c_lens: *const u32,
+    n_slices: u32,
+    u_t: u64,
+    v_k: u64,
+    row_sum: u64,
+    n_t: u32,
+    k_total: u32,
+    n_iters: u32,
+    inv_tau_t: f32,
+    shift: f32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    if n_slices == 0 || zt_ptrs.is_null() || k_offs.is_null() || c_lens.is_null() {
+        return 0;
+    }
+    let ns = n_slices as usize;
+    let ptrs = unsafe { std::slice::from_raw_parts(zt_ptrs, ns) };
+    let offs = unsafe { std::slice::from_raw_parts(k_offs, ns) };
+    let lens = unsafe { std::slice::from_raw_parts(c_lens, ns) };
+    with_state(|st| {
+        let s = st.session();
+        let bu = unsafe { s.borrow_device_ptr(u_t, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v_k, 1) };
+        let br = unsafe { s.borrow_device_ptr(row_sum, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let mut res = Ok(());
+        'outer: for it in 0..n_iters {
+            if let Err(e) = st.kernels.fill_f32(&br, 0.0, n_t) {
+                res = Err(e);
+                break 'outer;
+            }
+            for i in 0..ns {
+                let bzt = unsafe { s.borrow_device_ptr(ptrs[i], 1) };
+                if let Err(e) = st.kernels.sinkhorn_col_and_row_accum_async(
+                    &bzt,
+                    &bu,
+                    &bv,
+                    &br,
+                    n_t,
+                    lens[i],
+                    offs[i],
+                    k_total,
+                    inv_tau_t,
+                    shift,
+                    is_half != 0,
+                ) {
+                    res = Err(e);
+                    break 'outer;
+                }
+            }
+            let row_scale = if it + 1 == n_iters {
+                1.0_f32
+            } else {
+                1.0_f32 / (n_t.max(1) as f32)
+            };
+            if let Err(e) = st.kernels.sinkhorn_row_norm_async(&br, &bu, n_t, row_scale) {
+                res = Err(e);
+                break 'outer;
+            }
+        }
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

@@ -632,12 +632,32 @@ impl<'a> GpuKernelLib<'a> {
         scale: f32,
         x_is_raw: bool,
     ) -> Result<(), RuntimeError> {
+        self.l2_norm_bwd_rows_scaled_async(
+            dx_hat, x_or_hat, inv_norm, dx_out, n, d, scale, x_is_raw, 0,
+        )
+    }
+
+    /// M37 Scaled Row-Wise L2-Normalization Jacobian Backward reading optional `grad_loss_ptr` directly on GPU.
+    #[allow(clippy::too_many_arguments)]
+    pub fn l2_norm_bwd_rows_scaled_async(
+        &self,
+        dx_hat: &DeviceBuffer,
+        x_or_hat: &DeviceBuffer,
+        inv_norm: &DeviceBuffer,
+        dx_out: &DeviceBuffer,
+        n: u32,
+        d: u32,
+        scale: f32,
+        x_is_raw: bool,
+        grad_loss_ptr: u64,
+    ) -> Result<(), RuntimeError> {
         let mut p0 = dx_hat.as_device_ptr();
         let mut p1 = x_or_hat.as_device_ptr();
         let mut p2 = inv_norm.as_device_ptr();
         let mut p3 = dx_out.as_device_ptr();
-        let (mut pn, mut pd, mut ps, mut pr) = (n, d, scale, u32::from(x_is_raw));
-        let mut params: [*mut c_void; 8] = [
+        let (mut pn, mut pd, mut ps, mut pr, mut pgl) =
+            (n, d, scale, u32::from(x_is_raw), grad_loss_ptr);
+        let mut params: [*mut c_void; 9] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
@@ -646,6 +666,7 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pd as *mut u32).cast(),
             (&mut ps as *mut f32).cast(),
             (&mut pr as *mut u32).cast(),
+            (&mut pgl as *mut u64).cast(),
         ];
         self.launch_vision(
             "strata_rt_l2_norm_bwd_rows",
@@ -697,11 +718,52 @@ impl<'a> GpuKernelLib<'a> {
             (&mut psh as *mut f32).cast(),
             (&mut pih as *mut u32).cast(),
         ];
-        // 1 warp per CTA -> saturates all SMs at C=1024..4096 while keeping in-warp shuffle reduction!
+        // M37 Single-Pass Register-Cached 16-warp (512t) v4.b32 Sinkhorn (256 rows x 4 steps, 16 cols/tile!)
+        let grid_x = if is_half && c_len.is_multiple_of(8) && n_t <= 1024 {
+            c_len.div_ceil(16).clamp(1, 80)
+        } else {
+            c_len.div_ceil(512).clamp(1, 80)
+        };
         self.launch_vision(
             "strata_rt_sinkhorn_col_and_row_accum",
-            (c_len.div_ceil(32), 1, 1),
-            (32, 1, 1),
+            (grid_x, 1, 1),
+            (512, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M37 Single-Pass Sinkhorn Row-Sum Accumulator (Iter 0 Pass 2 after fused `zt_sinkhorn0_tc`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sinkhorn_row_accum_only_async(
+        &self,
+        zt_chunk: &DeviceBuffer,
+        v_k: &DeviceBuffer,
+        row_sum: &DeviceBuffer,
+        n_t: u32,
+        c_len: u32,
+        k_off: u32,
+        inv_tau_t: f32,
+        shift: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = zt_chunk.as_device_ptr();
+        let mut p1 = v_k.as_device_ptr();
+        let mut p2 = row_sum.as_device_ptr();
+        let (mut pnt, mut pcl, mut pko, mut pit, mut psh) = (n_t, c_len, k_off, inv_tau_t, shift);
+        let mut params: [*mut c_void; 8] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut pnt as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pko as *mut u32).cast(),
+            (&mut pit as *mut f32).cast(),
+            (&mut psh as *mut f32).cast(),
+        ];
+        let grid_x = c_len.div_ceil(32).clamp(1, 80);
+        self.launch_vision(
+            "strata_rt_sinkhorn_row_accum_only",
+            (grid_x, 1, 1),
+            (512, 1, 1),
             &mut params,
         )
     }
@@ -947,10 +1009,467 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pcp as *mut u32).cast(),
             (&mut png as *mut u32).cast(),
         ];
+        if n >= 128 {
+            let t_tiles = n.div_ceil(128);
+            let tri_tiles = t_tiles * (t_tiles + 1) / 2;
+            self.launch_vision(
+                "strata_rt_gram_anchoring_tc_128_fwd_bwd",
+                (tri_tiles.max(1), b.max(1), 1),
+                (256, 1, 1),
+                &mut params,
+            )
+        } else {
+            let t_tiles = n.div_ceil(64);
+            let tri_tiles = t_tiles * (t_tiles + 1) / 2;
+            self.launch_vision(
+                "strata_rt_gram_anchoring_tc_fwd_bwd",
+                (tri_tiles.max(1), b.max(1), 1),
+                (256, 1, 1),
+                &mut params,
+            )
+        }
+    }
+
+    /// M37 Fused `64x128` 8-Warp Double-Buffered `Z_t = X_t @ P_t^T` + Sinkhorn Iter-0 Col-Sum!
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_zt_sinkhorn0_tc_async(
+        &self,
+        xt_h: &DeviceBuffer,
+        pt_h: &DeviceBuffer,
+        zt_out_h: &DeviceBuffer,
+        col_sum: &DeviceBuffer,
+        n_t: u32,
+        c_len: u32,
+        d: u32,
+        k_off: u32,
+        inv_tau_t: f32,
+        shift: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = xt_h.as_device_ptr();
+        let mut p1 = pt_h.as_device_ptr();
+        let mut p2 = zt_out_h.as_device_ptr();
+        let mut p3 = col_sum.as_device_ptr();
+        let (mut pnt, mut pcl, mut pd, mut pko, mut pitt, mut psh) =
+            (n_t, c_len, d, k_off, inv_tau_t, shift);
+        let mut params: [*mut c_void; 10] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pnt as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pko as *mut u32).cast(),
+            (&mut pitt as *mut f32).cast(),
+            (&mut psh as *mut f32).cast(),
+        ];
         self.launch_vision(
-            "strata_rt_gram_anchoring_tc_fwd_bwd",
-            (n.div_ceil(64), b, 1),
+            "strata_rt_dinov3_zt_sinkhorn0_tc",
+            (n_t.div_ceil(128).max(1), c_len.div_ceil(128).max(1), 1),
             (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M37 Fused `64x128` 8-Warp Double-Buffered TC Student Prototype Forward (ZERO `Z_s` HBM!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_proto_fwd_tc_async(
+        &self,
+        xs_h: &DeviceBuffer,
+        ps_h: &DeviceBuffer,
+        zt_h: &DeviceBuffer,
+        u_t: &DeviceBuffer,
+        v_k: &DeviceBuffer,
+        pair_off: &DeviceBuffer,
+        pair_t: &DeviceBuffer,
+        pair_w: &DeviceBuffer,
+        part_m: &DeviceBuffer,
+        part_l: &DeviceBuffer,
+        dot_sum: &DeviceBuffer,
+        n_s: u32,
+        c_len: u32,
+        d: u32,
+        k_off: u32,
+        inv_tau_s: f32,
+        inv_tau_t: f32,
+        shift: f32,
+        is_ibot_1to1: bool,
+        n_stripes: u32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = xs_h.as_device_ptr();
+        let mut p1 = ps_h.as_device_ptr();
+        let mut p2 = zt_h.as_device_ptr();
+        let mut p3 = u_t.as_device_ptr();
+        let mut p4 = v_k.as_device_ptr();
+        let mut p5 = pair_off.as_device_ptr();
+        let mut p6 = pair_t.as_device_ptr();
+        let mut p7 = pair_w.as_device_ptr();
+        let mut p8 = part_m.as_device_ptr();
+        let mut p9 = part_l.as_device_ptr();
+        let mut p10 = dot_sum.as_device_ptr();
+        let (mut pns, mut pcl, mut pd, mut pko, mut pits, mut pitt, mut psh, mut p1to1, mut pns_st) = (
+            n_s,
+            c_len,
+            d,
+            k_off,
+            inv_tau_s,
+            inv_tau_t,
+            shift,
+            u32::from(is_ibot_1to1),
+            n_stripes.max(1),
+        );
+        let mut params: [*mut c_void; 20] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut p9 as *mut u64).cast(),
+            (&mut p10 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pko as *mut u32).cast(),
+            (&mut pits as *mut f32).cast(),
+            (&mut pitt as *mut f32).cast(),
+            (&mut psh as *mut f32).cast(),
+            (&mut p1to1 as *mut u32).cast(),
+            (&mut pns_st as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_proto_fwd_tc",
+            (n_s.div_ceil(128).max(1), n_stripes.max(1), 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M37 Pure `128x128` 8-Warp DB TC Student Online-LSE ONLY (ZERO `Z_t`, ZERO `smem` staging!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_proto_lse_tc_async(
+        &self,
+        xs_h: &DeviceBuffer,
+        ps_h: &DeviceBuffer,
+        part_m: &DeviceBuffer,
+        part_l: &DeviceBuffer,
+        n_s: u32,
+        c_len: u32,
+        d: u32,
+        inv_tau_s: f32,
+        n_stripes: u32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = xs_h.as_device_ptr();
+        let mut p1 = ps_h.as_device_ptr();
+        let mut p2 = part_m.as_device_ptr();
+        let mut p3 = part_l.as_device_ptr();
+        let (mut pns, mut pcl, mut pd, mut pits, mut pnst) = (n_s, c_len, d, inv_tau_s, n_stripes);
+        let mut params: [*mut c_void; 9] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pits as *mut f32).cast(),
+            (&mut pnst as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_proto_lse_tc",
+            (n_s.div_ceil(128).max(1), n_stripes.max(1), 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M37 Reduce `n_stripes` partial `(part_m, part_l)` into exact `lse_s` and scalar `loss_out`.
+    /// Passing `dot_sum_ptr = 0` skips `-dot_sum` so `bwd_dz_dot_tc_1to1` can subtract it directly.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_proto_finalize_stripes_async(
+        &self,
+        part_m: &DeviceBuffer,
+        part_l: &DeviceBuffer,
+        row_w: &DeviceBuffer,
+        dot_sum_ptr: u64,
+        lse_s: &DeviceBuffer,
+        loss_out: &DeviceBuffer,
+        n_s: u32,
+        n_stripes: u32,
+    ) -> Result<(), RuntimeError> {
+        self.fill_f32(loss_out, 0.0, 1)?;
+        let mut p0 = part_m.as_device_ptr();
+        let mut p1 = part_l.as_device_ptr();
+        let mut p2 = row_w.as_device_ptr();
+        let mut p3 = dot_sum_ptr;
+        let mut p4 = lse_s.as_device_ptr();
+        let mut p5 = loss_out.as_device_ptr();
+        let (mut pns, mut pst) = (n_s, n_stripes);
+        let mut params: [*mut c_void; 8] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+            (&mut pst as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_proto_finalize_stripes",
+            (n_s.div_ceil(128).max(1), 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M37 Dedicated Zero-Bloat 1-to-1 `128x128` DB TC Backward `dZ` + Fused `dot_sum` -> `loss_out`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_proto_bwd_dz_dot_tc_1to1_async(
+        &self,
+        xs_h: &DeviceBuffer,
+        ps_h: &DeviceBuffer,
+        zt_h: &DeviceBuffer,
+        dz_out_h: &DeviceBuffer,
+        u_t: &DeviceBuffer,
+        v_k: &DeviceBuffer,
+        pair_w: &DeviceBuffer,
+        row_w: &DeviceBuffer,
+        lse_s: &DeviceBuffer,
+        grad_loss_ptr: &DeviceBuffer,
+        loss_out_ptr: u64,
+        n_s: u32,
+        c_len: u32,
+        d: u32,
+        k_off: u32,
+        inv_tau_s: f32,
+        inv_tau_t: f32,
+        shift: f32,
+        boost: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = xs_h.as_device_ptr();
+        let mut p1 = ps_h.as_device_ptr();
+        let mut p2 = zt_h.as_device_ptr();
+        let mut p3 = dz_out_h.as_device_ptr();
+        let mut p4 = u_t.as_device_ptr();
+        let mut p5 = v_k.as_device_ptr();
+        let mut p6 = pair_w.as_device_ptr();
+        let mut p7 = row_w.as_device_ptr();
+        let mut p8 = lse_s.as_device_ptr();
+        let mut p9 = grad_loss_ptr.as_device_ptr();
+        let mut p10 = loss_out_ptr;
+        let (mut pns, mut pcl, mut pd, mut pko, mut pits, mut pitt, mut psh, mut pbo) =
+            (n_s, c_len, d, k_off, inv_tau_s, inv_tau_t, shift, boost);
+        let mut params: [*mut c_void; 19] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut p9 as *mut u64).cast(),
+            (&mut p10 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pko as *mut u32).cast(),
+            (&mut pits as *mut f32).cast(),
+            (&mut pitt as *mut f32).cast(),
+            (&mut psh as *mut f32).cast(),
+            (&mut pbo as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_proto_bwd_dz_dot_tc_1to1",
+            (n_s.div_ceil(128).max(1), c_len.div_ceil(128).max(1), 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M37 Single-Tile `128x128` 8-Warp DB TC Additive Shifted-LSE (zero stripes, zero Z_s HBM!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_proto_lse_add_tc_async(
+        &self,
+        xs_h: &DeviceBuffer,
+        ps_h: &DeviceBuffer,
+        row_sum_exp: &DeviceBuffer,
+        n_s: u32,
+        c_len: u32,
+        d: u32,
+        inv_tau_s: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = xs_h.as_device_ptr();
+        let mut p1 = ps_h.as_device_ptr();
+        let mut p2 = row_sum_exp.as_device_ptr();
+        let (mut pns, mut pcl, mut pd, mut pits) = (n_s, c_len, d, inv_tau_s);
+        let mut params: [*mut c_void; 7] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pits as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_proto_lse_add_tc",
+            (n_s.div_ceil(128).max(1), c_len.div_ceil(128).max(1), 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M37 Finalize Additive Shifted-LSE (`lse_s = inv_tau_s + ln(row_sum_exp)` + `loss_out = sum(rw*lse_s)`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_finalize_add_lse_async(
+        &self,
+        row_sum_exp: &DeviceBuffer,
+        row_w: &DeviceBuffer,
+        lse_s: &DeviceBuffer,
+        loss_out: &DeviceBuffer,
+        n_s: u32,
+        inv_tau_s: f32,
+    ) -> Result<(), RuntimeError> {
+        self.fill_f32(loss_out, 0.0, 1)?;
+        let mut p0 = row_sum_exp.as_device_ptr();
+        let mut p1 = row_w.as_device_ptr();
+        let mut p2 = lse_s.as_device_ptr();
+        let mut p3 = loss_out.as_device_ptr();
+        let (mut pns, mut pits) = (n_s, inv_tau_s);
+        let mut params: [*mut c_void; 6] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+            (&mut pits as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_finalize_add_lse",
+            (n_s.div_ceil(128).max(1), 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M37 Fused `64x64` 4-Warp TC Backward `dZ` Generator (ZERO `Z_s` HBM, in-place safe!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dinov3_proto_bwd_dz_tc_async(
+        &self,
+        xs_h: &DeviceBuffer,
+        ps_h: &DeviceBuffer,
+        zt_h: &DeviceBuffer,
+        dz_out_h: &DeviceBuffer,
+        u_t: &DeviceBuffer,
+        v_k: &DeviceBuffer,
+        pair_off: &DeviceBuffer,
+        pair_t: &DeviceBuffer,
+        pair_w: &DeviceBuffer,
+        row_w: &DeviceBuffer,
+        lse_s: &DeviceBuffer,
+        grad_loss_ptr: &DeviceBuffer,
+        n_s: u32,
+        c_len: u32,
+        d: u32,
+        k_off: u32,
+        inv_tau_s: f32,
+        inv_tau_t: f32,
+        shift: f32,
+        boost: f32,
+        is_ibot_1to1: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = xs_h.as_device_ptr();
+        let mut p1 = ps_h.as_device_ptr();
+        let mut p2 = zt_h.as_device_ptr();
+        let mut p3 = dz_out_h.as_device_ptr();
+        let mut p4 = u_t.as_device_ptr();
+        let mut p5 = v_k.as_device_ptr();
+        let mut p6 = pair_off.as_device_ptr();
+        let mut p7 = pair_t.as_device_ptr();
+        let mut p8 = pair_w.as_device_ptr();
+        let mut p9 = row_w.as_device_ptr();
+        let mut p10 = lse_s.as_device_ptr();
+        let mut p11 = grad_loss_ptr.as_device_ptr();
+        let (mut pns, mut pcl, mut pd, mut pko, mut pits, mut pitt, mut psh, mut pbo, mut p1to1) = (
+            n_s,
+            c_len,
+            d,
+            k_off,
+            inv_tau_s,
+            inv_tau_t,
+            shift,
+            boost,
+            u32::from(is_ibot_1to1),
+        );
+        let mut params: [*mut c_void; 21] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut p9 as *mut u64).cast(),
+            (&mut p10 as *mut u64).cast(),
+            (&mut p11 as *mut u64).cast(),
+            (&mut pns as *mut u32).cast(),
+            (&mut pcl as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut pko as *mut u32).cast(),
+            (&mut pits as *mut f32).cast(),
+            (&mut pitt as *mut f32).cast(),
+            (&mut psh as *mut f32).cast(),
+            (&mut pbo as *mut f32).cast(),
+            (&mut p1to1 as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_dinov3_proto_bwd_dz_tc",
+            (n_s.div_ceil(128).max(1), c_len.div_ceil(128).max(1), 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M37 Fused Half->FP32 Row-Wise L2-Norm Jacobian Backward reading optional `grad_loss_ptr` on GPU.
+    #[allow(clippy::too_many_arguments)]
+    pub fn l2_norm_bwd_half_to_f32_async(
+        &self,
+        dx_hat_h: &DeviceBuffer,
+        x_raw_f32: &DeviceBuffer,
+        inv_norm: &DeviceBuffer,
+        dx_out_f32: &DeviceBuffer,
+        n: u32,
+        d: u32,
+        scale: f32,
+        grad_loss_ptr: u64,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = dx_hat_h.as_device_ptr();
+        let mut p1 = x_raw_f32.as_device_ptr();
+        let mut p2 = inv_norm.as_device_ptr();
+        let mut p3 = dx_out_f32.as_device_ptr();
+        let (mut pn, mut pd, mut ps, mut pgl) = (n, d, scale, grad_loss_ptr);
+        let mut params: [*mut c_void; 8] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pd as *mut u32).cast(),
+            (&mut ps as *mut f32).cast(),
+            (&mut pgl as *mut u64).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_l2_norm_bwd_half_to_f32",
+            (n.max(1), 1, 1),
+            (128, 1, 1),
             &mut params,
         )
     }
@@ -990,6 +1509,33 @@ impl<'a> GpuKernelLib<'a> {
             (128, 1, 1),
             &mut params,
         )
+    }
+
+    /// M37 Single-FFI-Launch End-to-End KoLeo (`l2_norm` + `koleo_fwd_bwd` + `l2_norm_bwd` in-place!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn koleo_fused_fwd_bwd_async(
+        &self,
+        x_raw: &DeviceBuffer,
+        x_hat_tmp: &DeviceBuffer,
+        inv_norm_tmp: &DeviceBuffer,
+        dx_out: &DeviceBuffer,
+        loss_out: &DeviceBuffer,
+        n: u32,
+        d: u32,
+        eps: f32,
+        need_grad: bool,
+    ) -> Result<(), RuntimeError> {
+        let inv_ptr = if need_grad {
+            inv_norm_tmp.as_device_ptr()
+        } else {
+            0
+        };
+        self.l2_norm_rows_async(x_raw, x_hat_tmp.as_device_ptr(), 0, inv_ptr, n, d, 1e-6)?;
+        self.koleo_fwd_bwd_async(x_hat_tmp, dx_out, loss_out, n, d, eps, need_grad)?;
+        if need_grad {
+            self.l2_norm_bwd_rows_async(dx_out, x_hat_tmp, inv_norm_tmp, dx_out, n, d, 1.0, false)?;
+        }
+        Ok(())
     }
 
     // -------------------------------------------------------------------------

@@ -122,6 +122,22 @@ impl<'a> GpuKernelLib<'a> {
                     })?;
                     self.session.get_function(vmod, name)?
                 };
+                if matches!(
+                    name,
+                    "strata_rt_gram_anchoring_tc_fwd_bwd"
+                        | "strata_rt_gram_anchoring_tc_128_fwd_bwd"
+                        | "strata_rt_dinov3_zt_sinkhorn0_tc"
+                        | "strata_rt_dinov3_proto_lse_add_tc"
+                        | "strata_rt_dinov3_proto_lse_tc"
+                        | "strata_rt_dinov3_proto_fwd_tc"
+                        | "strata_rt_dinov3_proto_bwd_dz_dot_tc_1to1"
+                        | "strata_rt_dinov3_proto_bwd_dz_tc"
+                        | "strata_rt_varlen_vit_attn_fwd"
+                        | "strata_rt_varlen_vit_attn_bwd"
+                ) {
+                    // SAFETY: `f` was just resolved from `self.vision_module` which outlives `self`.
+                    let _ = unsafe { self.session.set_func_shared_carveout_max(f) };
+                }
                 self.func_cache.borrow_mut().insert(name.to_owned(), f);
                 f
             }
