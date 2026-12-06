@@ -944,6 +944,10 @@ pub(crate) fn clone_inst_with_map(
             axis: *axis,
             world_size: *world_size,
         },
+        Op::Fwht { input, block_size } => Op::Fwht {
+            input: get(*input)?,
+            block_size: *block_size,
+        },
         Op::MakeTuple { elements } => {
             let mut out = Vec::with_capacity(elements.len());
             for &e in elements {

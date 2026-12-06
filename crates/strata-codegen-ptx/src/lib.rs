@@ -1,4 +1,5 @@
 mod emit_adamw_ema;
+mod emit_basis_moe;
 mod emit_chunked_ce;
 mod emit_compiled_tc;
 mod emit_convnext;
@@ -13,6 +14,7 @@ mod emit_fp8;
 mod emit_fp8_blockscaled;
 mod emit_fused;
 mod emit_fused_vit_block;
+mod emit_fwht;
 mod emit_gated_recurrence;
 mod emit_gated_recurrence_bwd;
 mod emit_gemm;
@@ -32,6 +34,7 @@ mod emit_runtime_ops;
 mod emit_sm100;
 mod emit_sm90;
 mod emit_special;
+mod emit_strata_zip;
 mod emit_superopt_tc;
 mod emit_t158;
 mod emit_t158_sparse;
@@ -54,6 +57,7 @@ use strata_opt::{lower_to_sched_ir, lower_to_tile_ir, optimize_module};
 use strata_types::{MemoryTier, ReduceKind, ValueType};
 
 pub use emit_adamw_ema::emit_adamw_ema_only_ptx;
+pub use emit_basis_moe::emit_basis_moe_only_ptx;
 pub use emit_convnext::emit_convnext_only_ptx;
 pub use emit_dinov3_proto_loss::emit_dinov3_proto_loss_only_ptx;
 pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
@@ -61,6 +65,7 @@ pub use emit_fp8::emit_fp8_only_ptx;
 pub use emit_fp8_blockscaled::emit_fp8_blockscaled_only_ptx;
 pub use emit_fused::emit_fused_plans_ptx;
 pub use emit_fused_vit_block::emit_fused_vit_block_only_ptx;
+pub use emit_fwht::emit_fwht_only_ptx;
 pub use emit_gated_recurrence::emit_gated_recurrence_only_ptx;
 pub use emit_gram_anchoring::emit_gram_anchoring_only_ptx;
 pub use emit_hw_probe::emit_hw_probe_only_ptx;
@@ -74,6 +79,7 @@ pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use emit_sm90::emit_hopper_sm90a_ptx;
 pub use emit_sm100::emit_blackwell_sm100a_ptx;
+pub use emit_strata_zip::emit_strata_zip_only_ptx;
 pub use emit_superopt_tc::emit_superopt_tc_gemm_ptx;
 pub use emit_tunable_gemm::{
     emit_tunable_gemm_ptx, emit_tunable_jagged_moe_ptx, emit_tunable_t158_ptx,
@@ -110,6 +116,12 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_fp8::emit_fp8_kernels(target, &mut out);
     out.push('\n');
     emit_fp8_blockscaled::emit_fp8_blockscaled_kernels(target, &mut out);
+    out.push('\n');
+    emit_fwht::emit_fwht_kernels(target, &mut out);
+    out.push('\n');
+    emit_strata_zip::emit_strata_zip_kernels(target, &mut out);
+    out.push('\n');
+    emit_basis_moe::emit_basis_moe_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

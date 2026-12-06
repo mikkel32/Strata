@@ -298,6 +298,7 @@ unsafe fn build_out_overrides(
                 | Op::PackT158Layout { .. }
                 | Op::PackSubByte { .. }
                 | Op::Collective { .. }
+                | Op::Fwht { .. }
         ) {
             continue;
         }
@@ -428,7 +429,8 @@ fn collect_inst_uses(func: &Function, iid: InstId, out: &mut Vec<ValueId>) {
         | Op::PackT158Layout { input, .. }
         | Op::UnpackSubByte { input, .. }
         | Op::PackSubByte { input, .. }
-        | Op::Collective { input, .. } => out.push(*input),
+        | Op::Collective { input, .. }
+        | Op::Fwht { input, .. } => out.push(*input),
         Op::Gather { src, indices, .. } => {
             out.push(*src);
             out.push(*indices);
@@ -2273,6 +2275,30 @@ impl GpuFnCtx<'_, '_, '_> {
                 Ok(GpuVal::F32 {
                     shape: out_shape,
                     tier: MemoryTier::Hbm,
+                    logical_dtype,
+                    buf: Rc::new(out_buf),
+                })
+            }
+            Op::Fwht { input, block_size } => {
+                let iv = self.get(*input)?.clone();
+                let GpuVal::F32 {
+                    shape,
+                    tier,
+                    logical_dtype,
+                    buf,
+                } = iv
+                else {
+                    return Err(RuntimeError::InvalidArgument(
+                        "Fwht requires float tensor operand".to_owned(),
+                    ));
+                };
+                let num_elems: usize = shape.iter().product();
+                let out_buf = k.session.alloc_bytes(num_elems * 4)?;
+                k.fwht_f32_async(&buf, &out_buf, num_elems as u32, *block_size)?;
+                *self.launches += 1;
+                Ok(GpuVal::F32 {
+                    shape,
+                    tier,
                     logical_dtype,
                     buf: Rc::new(out_buf),
                 })

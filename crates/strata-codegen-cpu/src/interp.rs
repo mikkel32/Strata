@@ -402,6 +402,9 @@ impl<'a> ExecFrame<'a> {
                     *axis,
                     *world_size,
                 )?),
+                Op::Fwht { input, block_size } => {
+                    RuntimeValue::Tensor(eval_fwht_cpu(self.lookup_tensor(*input)?, *block_size)?)
+                }
                 Op::MakeTuple { elements } => {
                     let mut out = Vec::with_capacity(elements.len());
                     for &eid in elements {
@@ -659,6 +662,58 @@ fn eval_collective_cpu(
     Ok(TensorValue {
         shape: out_shape,
         tier: strata_types::MemoryTier::Hbm,
+        data,
+    })
+}
+
+fn eval_fwht_cpu(input: &TensorValue, block_size: u32) -> Result<TensorValue, CpuExecError> {
+    let bs = block_size as usize;
+    if !matches!(bs, 32 | 64 | 128) {
+        return Err(CpuExecError::Internal(format!(
+            "fwht requires block_size in {{32, 64, 128}}, got {bs}"
+        )));
+    }
+    let Some(&last_dim) = input.shape.last() else {
+        return Err(CpuExecError::Internal(
+            "fwht requires rank >= 1 tensor".to_owned(),
+        ));
+    };
+    if last_dim == 0 || !last_dim.is_multiple_of(bs) {
+        return Err(CpuExecError::Internal(format!(
+            "fwht inner dim {last_dim} not divisible by block_size {bs}"
+        )));
+    }
+    let mut vals = input.to_f32_vec()?;
+    let inv_sqrt = 1.0_f32 / (bs as f32).sqrt();
+    for blk in vals.chunks_exact_mut(bs) {
+        let mut stride = 1_usize;
+        while stride < bs {
+            let step = stride * 2;
+            let mut base = 0_usize;
+            while base < bs {
+                for j in 0..stride {
+                    let a = blk[base + j];
+                    let b = blk[base + j + stride];
+                    blk[base + j] = a + b;
+                    blk[base + j + stride] = a - b;
+                }
+                base += step;
+            }
+            stride = step;
+        }
+        for v in blk.iter_mut() {
+            *v *= inv_sqrt;
+        }
+    }
+    let data = match input.dtype() {
+        strata_types::DType::Bf16 => {
+            TensorData::Bf16(vals.into_iter().map(strata_types::Bf16::from_f32).collect())
+        }
+        _ => TensorData::F32(vals),
+    };
+    Ok(TensorValue {
+        shape: input.shape.clone(),
+        tier: input.tier,
         data,
     })
 }

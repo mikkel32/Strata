@@ -415,6 +415,14 @@ fn inline_inst_list(
                 res_ty_id,
                 inst.span,
             )?,
+            Op::Fwht { input, block_size } => fb.emit(
+                Op::Fwht {
+                    input: map_val(*input, val_map)?,
+                    block_size: *block_size,
+                },
+                res_ty_id,
+                inst.span,
+            )?,
             Op::MakeTuple { elements } => {
                 let mut mapped = Vec::with_capacity(elements.len());
                 for &e in elements {

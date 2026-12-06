@@ -698,6 +698,17 @@ fn walk_insts(
                         .saturating_add(bus_bytes.saturating_mul(trip_mult));
                 }
             }
+            Op::Fwht { block_size, .. } => {
+                if let Some(ty) = res_ty {
+                    let elems = tensor_elems(ty, dim_env, func)?;
+                    let stages = u64::from((*block_size).trailing_zeros()).max(1);
+                    // N * log2(B) butterfly adds/subs + N normalization multiplies.
+                    let flops = elems
+                        .saturating_mul(stages.saturating_add(1))
+                        .saturating_mul(trip_mult);
+                    acc.flops = acc.flops.saturating_add(flops);
+                }
+            }
             Op::ConstTensor { .. }
             | Op::Fill { .. }
             | Op::Broadcast { .. }

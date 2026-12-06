@@ -207,6 +207,7 @@ impl<'a> FnChecker<'a> {
                 args,
                 call_span,
             ),
+            "fwht" => self.check_fwht(generic_args, args, call_span),
             _ => self.check_user_call(callee, generic_args, args, call_span),
         }
     }
@@ -960,6 +961,88 @@ impl<'a> FnChecker<'a> {
                 world_size,
             },
             ty: ValueType::Tensor(out_ty),
+            span: call_span,
+        })
+    }
+
+    fn check_fwht(
+        &mut self,
+        generic_args: &[GenericArg],
+        args: &[Expr],
+        call_span: Span,
+    ) -> Option<TypedExpr> {
+        self.reject_generic_args("fwht", generic_args);
+        self.check_arity("fwht", 2, args, call_span)?;
+        let (input, ity) = self.require_tensor_expr(&args[0], "fwht")?;
+        let mut ok = self.require_reg("fwht", &ity, input.span);
+        ok &= self.require_compute_dtype("fwht", &ity, input.span);
+        let ExprKind::Int(raw_bs) = args[1].kind else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0207",
+                    "`fwht` `block_size` argument must be a compile-time integer in {32, 64, 128}",
+                    args[1].span,
+                )
+                .with_label(args[1].span, "expected `32`, `64`, or `128`")
+                .with_help("call `fwht(x, 32)`, `fwht(x, 64)`, or `fwht(x, 128)`"),
+            );
+            return None;
+        };
+        let block_size = match raw_bs {
+            32 => 32_u32,
+            64 => 64_u32,
+            128 => 128_u32,
+            other => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0207",
+                        format!("`fwht` requires `block_size` in {{32, 64, 128}}, found `{other}`"),
+                        args[1].span,
+                    )
+                    .with_label(args[1].span, "unsupported Hadamard block size")
+                    .with_help("use `32`, `64`, or `128` for warp-in-register FWHT"),
+                );
+                return None;
+            }
+        };
+        let Some(last_dim) = ity.shape.dims().last() else {
+            self.diagnostics.push(
+                Diagnostic::error("E0201", "`fwht` requires a tensor of rank >= 1", input.span)
+                    .with_label(input.span, "scalar/0-D tensor has no inner dimension"),
+            );
+            return None;
+        };
+        if DimExpr::checked_div(last_dim.clone(), DimExpr::constant(u64::from(block_size)))
+            .is_none()
+        {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E0201",
+                    format!(
+                        "`fwht` inner dimension `{}` is not divisible by block_size `{block_size}`",
+                        last_dim.format_with(&self.sig.dim_params)
+                    ),
+                    call_span,
+                )
+                .with_label(
+                    input.span,
+                    format!("inner dim must be a multiple of {block_size}"),
+                )
+                .with_help(format!(
+                    "pad or reshape the last dimension to a multiple of {block_size}"
+                )),
+            );
+            ok = false;
+        }
+        if !ok {
+            return None;
+        }
+        Some(TypedExpr {
+            kind: TypedExprKind::Fwht {
+                input: Box::new(input),
+                block_size,
+            },
+            ty: ValueType::Tensor(ity),
             span: call_span,
         })
     }

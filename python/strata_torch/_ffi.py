@@ -880,6 +880,47 @@ class StrataLib:
         ]
         c.strata_py_fp8_blockscaled_gemm.restype = _C_I32
 
+        # Milestone 47 — In-Register FWHT, Lossless strata-zip rANS & Strata-BasisMoE (<1.1 bpw)
+        c.strata_py_fwht_f32.argtypes = [_C_U64, _C_U64, _C_U32, _C_U32, _C_U64]
+        c.strata_py_fwht_f32.restype = _C_I32
+
+        c.strata_py_fwht_fp8_quant_b128.argtypes = [_C_U64, _C_U64, _C_U64, _C_U32, _C_U64]
+        c.strata_py_fwht_fp8_quant_b128.restype = _C_I32
+
+        c.strata_py_zip_rans_encode_u16.argtypes = [
+            ctypes.c_void_p, _C_SIZE, _C_SIZE, _C_U32,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, _C_SIZE, ctypes.POINTER(_C_SIZE), ctypes.c_void_p,
+        ]
+        c.strata_py_zip_rans_encode_u16.restype = _C_I32
+
+        c.strata_py_zip_rans_decode_u16.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_zip_rans_decode_u16.restype = _C_I32
+
+        c.strata_py_zip_rans_gemv_u16.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_zip_rans_gemv_u16.restype = _C_I32
+
+        c.strata_py_basis_moe_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_basis_moe_fwd.restype = _C_I32
+
+        c.strata_py_basis_moe_bwd_sparse.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_basis_moe_bwd_sparse.restype = _C_I32
+
+        c.strata_py_basis_moe_pack_sparse.argtypes = [
+            ctypes.c_void_p, _C_SIZE, _C_SIZE, ctypes.c_void_p, ctypes.POINTER(_C_F32),
+        ]
+        c.strata_py_basis_moe_pack_sparse.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

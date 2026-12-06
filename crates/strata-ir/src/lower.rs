@@ -398,6 +398,17 @@ fn lower_expr(
                 expr.span,
             )
         }
+        TypedExprKind::Fwht { input, block_size } => {
+            let inp = lower_expr(mod_builder, fb, env, input)?;
+            fb.emit(
+                Op::Fwht {
+                    input: inp,
+                    block_size: *block_size,
+                },
+                ty_id,
+                expr.span,
+            )
+        }
         TypedExprKind::Call {
             callee_index,
             callee_name: _,

@@ -3134,4 +3134,294 @@ impl<'a> GpuKernelLib<'a> {
             &mut params,
         )
     }
+
+    /// M47 In-Register Orthogonal Fast Walsh-Hadamard Transform (`block_size in {32, 64, 128}`).
+    pub fn fwht_f32_async(
+        &self,
+        in_f32: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        num_elems: u32,
+        block_size: u32,
+    ) -> Result<(), RuntimeError> {
+        if num_elems == 0 {
+            return Ok(());
+        }
+        let sym = match block_size {
+            32 => "strata_rt_fwht_b32",
+            64 => "strata_rt_fwht_b64",
+            128 => "strata_rt_fwht_b128",
+            other => {
+                return Err(RuntimeError::InvalidArgument(format!(
+                    "fwht requires block_size in {{32, 64, 128}}, got {other}"
+                )));
+            }
+        };
+        if !num_elems.is_multiple_of(block_size) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "fwht num_elems={num_elems} not divisible by block_size={block_size}"
+            )));
+        }
+        let num_blocks = num_elems / block_size;
+        let mut p0 = in_f32.as_device_ptr();
+        let mut p1 = out_f32.as_device_ptr();
+        let mut pnb = num_blocks;
+        let mut params: [*mut c_void; 3] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut pnb as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            sym,
+            (num_blocks.div_ceil(4), 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M47 Fused Single-Pass In-Register `H_128` FWHT + `1x128` Block-Scaled FP8 E4M3FN Quantizer.
+    pub fn fwht_fp8_quant_b128_async(
+        &self,
+        in_f32: &DeviceBuffer,
+        out_u8: &DeviceBuffer,
+        inv_scales: &DeviceBuffer,
+        num_elems: u32,
+    ) -> Result<(), RuntimeError> {
+        if num_elems == 0 {
+            return Ok(());
+        }
+        if !num_elems.is_multiple_of(128) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "fwht_fp8_quant_b128 requires num_elems % 128 == 0, got {num_elems}"
+            )));
+        }
+        let num_blocks = num_elems / 128;
+        let mut p0 = in_f32.as_device_ptr();
+        let mut p1 = out_u8.as_device_ptr();
+        let mut p2 = inv_scales.as_device_ptr();
+        let mut pnb = num_blocks;
+        let mut params: [*mut c_void; 4] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut pnb as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_fwht_fp8_quant_b128",
+            (num_blocks.div_ceil(4), 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M47 Lossless 32-Lane Interleaved 12-Bit rANS GPU Decode -> exact `u16` (BF16/FP16).
+    #[allow(clippy::too_many_arguments)]
+    pub fn zip_rans_decode_u16_async(
+        &self,
+        lut_u32: &DeviceBuffer,
+        init_states_u32: &DeviceBuffer,
+        word_offsets_u32: &DeviceBuffer,
+        rans_words_u16: &DeviceBuffer,
+        low_bytes_u8: &DeviceBuffer,
+        out_u16: &DeviceBuffer,
+        num_chunks: u32,
+        chunk_elems: u32,
+    ) -> Result<(), RuntimeError> {
+        if num_chunks == 0 || chunk_elems == 0 {
+            return Ok(());
+        }
+        let mut p0 = lut_u32.as_device_ptr();
+        let mut p1 = init_states_u32.as_device_ptr();
+        let mut p2 = word_offsets_u32.as_device_ptr();
+        let mut p3 = rans_words_u16.as_device_ptr();
+        let mut p4 = low_bytes_u8.as_device_ptr();
+        let mut p5 = out_u16.as_device_ptr();
+        let (mut pnc, mut pce) = (num_chunks, chunk_elems);
+        let mut params: [*mut c_void; 8] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut pnc as *mut u32).cast(),
+            (&mut pce as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_zip_rans_decode_u16",
+            (num_chunks.div_ceil(8), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M47 Fused In-Register Lossless rANS Decompress + BF16/FP16 GEMV (`y = W_zip @ x`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn zip_rans_gemv_u16_async(
+        &self,
+        lut_u32: &DeviceBuffer,
+        init_states_u32: &DeviceBuffer,
+        word_offsets_u32: &DeviceBuffer,
+        rans_words_u16: &DeviceBuffer,
+        low_bytes_u8: &DeviceBuffer,
+        x_f32: &DeviceBuffer,
+        y_f32: &DeviceBuffer,
+        n: u32,
+        k: u32,
+        is_bf16: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 || k == 0 {
+            return Ok(());
+        }
+        let mut p0 = lut_u32.as_device_ptr();
+        let mut p1 = init_states_u32.as_device_ptr();
+        let mut p2 = word_offsets_u32.as_device_ptr();
+        let mut p3 = rans_words_u16.as_device_ptr();
+        let mut p4 = low_bytes_u8.as_device_ptr();
+        let mut p5 = x_f32.as_device_ptr();
+        let mut p6 = y_f32.as_device_ptr();
+        let (mut pn, mut pk, mut pbf) = (n, k, u32::from(is_bf16));
+        let mut params: [*mut c_void; 10] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pbf as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_zip_rans_gemv_u16",
+            (n.div_ceil(8), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M47 `Strata-BasisMoE` Forward (`z = x @ V_e`, then fused `y = x @ W_base + z @ U_e + gamma_s * x @ S_{1:8}`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn basis_moe_fwd_async(
+        &self,
+        x_f32: &DeviceBuffer,
+        w_base_f32: &DeviceBuffer,
+        u_f32: &DeviceBuffer,
+        v_f32: &DeviceBuffer,
+        s_packed_u32: &DeviceBuffer,
+        gamma_s_f32: &DeviceBuffer,
+        expert_ids_u32: &DeviceBuffer,
+        z_scratch_f32: &DeviceBuffer,
+        y_out_f32: &DeviceBuffer,
+        t: u32,
+        n: u32,
+        k: u32,
+        r: u32,
+    ) -> Result<(), RuntimeError> {
+        if t == 0 || n == 0 || k == 0 {
+            return Ok(());
+        }
+        if !k.is_multiple_of(64) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "basis_moe requires K % 64 == 0, got {k}"
+            )));
+        }
+        if r > 0 {
+            let mut p0 = x_f32.as_device_ptr();
+            let mut p1 = v_f32.as_device_ptr();
+            let mut p2 = expert_ids_u32.as_device_ptr();
+            let mut p3 = z_scratch_f32.as_device_ptr();
+            let (mut pt, mut pk, mut pr) = (t, k, r);
+            let mut params: [*mut c_void; 7] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut pt as *mut u32).cast(),
+                (&mut pk as *mut u32).cast(),
+                (&mut pr as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_basis_moe_proj_v",
+                (r, t, 1),
+                (32, 1, 1),
+                &mut params,
+            )?;
+        }
+        let mut p0 = x_f32.as_device_ptr();
+        let mut p1 = z_scratch_f32.as_device_ptr();
+        let mut p2 = w_base_f32.as_device_ptr();
+        let mut p3 = u_f32.as_device_ptr();
+        let mut p4 = s_packed_u32.as_device_ptr();
+        let mut p5 = gamma_s_f32.as_device_ptr();
+        let mut p6 = expert_ids_u32.as_device_ptr();
+        let mut p7 = y_out_f32.as_device_ptr();
+        let (mut pt, mut pn, mut pk, mut pr) = (t, n, k, r);
+        let mut params: [*mut c_void; 12] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut pt as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+            (&mut pr as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_basis_moe_fwd_fused",
+            (n.div_ceil(4), t, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M47 `Strata-BasisMoE` Exact 1:8 Sparse Residual Backward (`dX_inout += dX_s`, `dgamma_inout += dgamma_s`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn basis_moe_bwd_sparse_async(
+        &self,
+        dy_f32: &DeviceBuffer,
+        x_f32: &DeviceBuffer,
+        s_packed_u32: &DeviceBuffer,
+        gamma_s_f32: &DeviceBuffer,
+        expert_ids_u32: &DeviceBuffer,
+        dx_inout_f32: &DeviceBuffer,
+        dgamma_inout_f32: &DeviceBuffer,
+        t: u32,
+        n: u32,
+        k: u32,
+    ) -> Result<(), RuntimeError> {
+        if t == 0 || n == 0 || k == 0 {
+            return Ok(());
+        }
+        let mut p0 = dy_f32.as_device_ptr();
+        let mut p1 = x_f32.as_device_ptr();
+        let mut p2 = s_packed_u32.as_device_ptr();
+        let mut p3 = gamma_s_f32.as_device_ptr();
+        let mut p4 = expert_ids_u32.as_device_ptr();
+        let mut p5 = dx_inout_f32.as_device_ptr();
+        let mut p6 = dgamma_inout_f32.as_device_ptr();
+        let (mut pt, mut pn, mut pk) = (t, n, k);
+        let mut params: [*mut c_void; 10] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut pt as *mut u32).cast(),
+            (&mut pn as *mut u32).cast(),
+            (&mut pk as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_basis_moe_bwd_sparse",
+            (n.div_ceil(4), t, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
 }

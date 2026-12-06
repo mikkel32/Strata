@@ -498,6 +498,10 @@ pub enum TypedExprKind {
         axis: usize,
         world_size: u32,
     },
+    Fwht {
+        input: Box<TypedExpr>,
+        block_size: u32,
+    },
     Call {
         callee_index: usize,
         callee_name: String,

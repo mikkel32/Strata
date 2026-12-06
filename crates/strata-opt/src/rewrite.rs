@@ -29,7 +29,8 @@ pub(crate) fn direct_operands(func: &Function, op: &Op) -> Vec<ValueId> {
         | Op::PackT158Layout { input, .. }
         | Op::UnpackSubByte { input, .. }
         | Op::PackSubByte { input, .. }
-        | Op::Collective { input, .. } => vec![*input],
+        | Op::Collective { input, .. }
+        | Op::Fwht { input, .. } => vec![*input],
         Op::RouteTopK { logits, .. } => vec![*logits],
         Op::JaggedGather { src, route, .. } | Op::JaggedScatterAdd { src, route, .. } => {
             vec![*src, *route]
@@ -217,6 +218,10 @@ pub(crate) fn remap_op(op: &Op, map: &HashMap<ValueId, ValueId>) -> Result<Op, I
             input: get(*input)?,
             axis: *axis,
             world_size: *world_size,
+        },
+        Op::Fwht { input, block_size } => Op::Fwht {
+            input: get(*input)?,
+            block_size: *block_size,
         },
         Op::MakeTuple { elements } => {
             let mut out = Vec::with_capacity(elements.len());

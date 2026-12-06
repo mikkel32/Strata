@@ -92,6 +92,7 @@ pub(crate) fn collect_backward_dependencies(
             | Op::RouteTopKGrad { .. }
             | Op::JaggedFill { .. }
             | Op::Collective { .. }
+            | Op::Fwht { .. }
             | Op::MakeTuple { .. }
             | Op::TupleGet { .. }
             | Op::ForLoop { .. }
@@ -704,6 +705,21 @@ impl<'a> VjpContext<'a> {
                         input: dy,
                         axis: *axis,
                         world_size: *world_size,
+                    },
+                    in_tid,
+                    span,
+                )?;
+                self.accumulate_grad(*input, dx, span)?;
+                Ok(())
+            }
+            Op::Fwht { input, block_size } => {
+                // Normalized Hadamard H_B / sqrt(B) is real symmetric & orthogonal: H^T = H.
+                let in_ty = self.flat_tensor_ty(*input)?;
+                let in_tid = self.mb.intern_type(in_ty)?;
+                let dx = self.fb.emit(
+                    Op::Fwht {
+                        input: dy,
+                        block_size: *block_size,
                     },
                     in_tid,
                     span,

@@ -1,0 +1,18 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "fwht_outlier_mse_gain": 5.08,
+  "strata_zip": {
+    "compression_ratio": 1.4335,
+    "effective_bpw": 11.162,
+    "bitwise_mismatches": 0,
+    "gemv_ms": 0.2111,
+    "effective_uncompressed_gbs": 317.9,
+    "cublas_fp16_gemv_ms": 0.1844,
+    "cublas_fp16_gbs": 364.0
+  },
+  "basis_moe": {
+    "bpw_e64_2048_r16": 1.0,
+    "bpw_e256_2048_r16": 0.8125,
+    "factorized_output_cosine": 0.999582
+  }
+}

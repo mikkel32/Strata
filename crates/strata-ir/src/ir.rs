@@ -338,6 +338,12 @@ pub enum Op {
         axis: usize,
         world_size: u32,
     },
+    /// Normalized orthogonal Fast Walsh-Hadamard Transform (`H_B / sqrt(B)`) along the last axis.
+    /// Self-adjoint & involutory: `H_B^T = H_B = H_B^{-1}` (`block_size in {32, 64, 128}`).
+    Fwht {
+        input: ValueId,
+        block_size: u32,
+    },
     MakeTuple {
         elements: Vec<ValueId>,
     },

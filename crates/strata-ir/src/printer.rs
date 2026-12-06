@@ -298,6 +298,7 @@ fn fmt_op(module: &Module, func: &Function, op: &Op) -> String {
                 format!("{kind} {input}, axis={axis}, world_size={world_size}")
             }
         },
+        Op::Fwht { input, block_size } => format!("fwht {input}, block_size={block_size}"),
         Op::MakeTuple { elements } => {
             let list = elements
                 .iter()

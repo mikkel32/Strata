@@ -3,6 +3,7 @@
 pub mod async_prefetch;
 pub mod autotuner;
 pub mod autotuner_tc;
+pub mod basis_moe;
 pub mod bitcos;
 pub mod bpe;
 pub mod compiled_trainer;
@@ -17,6 +18,7 @@ mod gpu_ops_nd;
 mod gpu_ops_vision;
 pub mod hw_probe;
 pub mod l2_persist;
+pub mod lossless_codec;
 pub mod nccl;
 pub mod offload;
 pub mod pretrain;

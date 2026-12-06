@@ -555,6 +555,36 @@ fn eval_list_f64(
                     data: F64Data::Float(out_vals),
                 })
             }
+            Op::Fwht { input, block_size } => {
+                let t = get_t(*input, env)?;
+                let bs = *block_size as usize;
+                let mut vals = t.as_floats()?.to_vec();
+                let inv_sqrt = 1.0_f64 / (bs as f64).sqrt();
+                for blk in vals.chunks_exact_mut(bs) {
+                    let mut stride = 1_usize;
+                    while stride < bs {
+                        let step = stride * 2;
+                        let mut base = 0_usize;
+                        while base < bs {
+                            for j in 0..stride {
+                                let a = blk[base + j];
+                                let b = blk[base + j + stride];
+                                blk[base + j] = a + b;
+                                blk[base + j + stride] = a - b;
+                            }
+                            base += step;
+                        }
+                        stride = step;
+                    }
+                    for v in blk.iter_mut() {
+                        *v *= inv_sqrt;
+                    }
+                }
+                F64Val::Tensor(F64Tensor {
+                    shape: t.shape.clone(),
+                    data: F64Data::Float(vals),
+                })
+            }
             Op::MatMul { lhs, rhs } => {
                 let a = get_t(*lhs, env)?;
                 let b = get_t(*rhs, env)?;

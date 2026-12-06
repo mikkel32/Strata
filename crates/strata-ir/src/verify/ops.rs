@@ -304,6 +304,46 @@ impl<'a> InstVerifier<'a> {
                     self.verify_collective(*kind, *input, *axis, *world_size, res_ty);
                 }
             }
+            Op::Fwht { input, block_size } => {
+                if let Some(res_ty) = self.expect_tensor_result(res_vty, "fwht") {
+                    if !matches!(block_size, 32 | 64 | 128) {
+                        self.err(format!(
+                            "fwht block_size must be 32, 64, or 128, found {block_size}"
+                        ));
+                    }
+                    if let Some(in_ty) = self.tensor_operand(*input) {
+                        if in_ty.tier != MemoryTier::Reg {
+                            self.err(format!("fwht requires REG input, found {}", in_ty.tier));
+                        }
+                        if !in_ty.dtype.is_compute_capable() {
+                            self.err(format!(
+                                "fwht requires compute dtype (f32/bf16), found {}",
+                                in_ty.dtype
+                            ));
+                        }
+                        if in_ty != res_ty {
+                            self.err(format!(
+                                "fwht output type `{res_ty}` must match input type `{in_ty}`"
+                            ));
+                        }
+                        match in_ty.shape.dims().last() {
+                            None => self.err("fwht requires tensor rank >= 1"),
+                            Some(last) => {
+                                if strata_types::DimExpr::checked_div(
+                                    last.clone(),
+                                    strata_types::DimExpr::constant(u64::from(*block_size)),
+                                )
+                                .is_none()
+                                {
+                                    self.err(format!(
+                                        "fwht inner dimension `{last}` is not divisible by block_size {block_size}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Op::MakeTuple { elements } => self.verify_make_tuple(elements, res_vty),
             Op::TupleGet { tuple, index } => self.verify_tuple_get(*tuple, *index, res_vty),
             Op::ForLoop {

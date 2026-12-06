@@ -2110,3 +2110,316 @@ pub unsafe extern "C" fn strata_py_fp8_blockscaled_gemm(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// M47 In-Register Orthogonal Fast Walsh-Hadamard Transform (`block_size in {32, 64, 128}`).
+///
+/// # Safety
+/// `in_f32` and `out_f32` must be valid GPU allocations of `num_elems * 4` bytes on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_fwht_f32(
+    in_f32: u64,
+    out_f32: u64,
+    num_elems: u32,
+    block_size: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bi = unsafe { s.borrow_device_ptr(in_f32, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out_f32, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.fwht_f32_async(&bi, &bo, num_elems, block_size);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M47 Fused Single-Pass In-Register `H_128` FWHT + `1x128` Block-Scaled FP8 E4M3FN Quantizer.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream` (`num_elems % 128 == 0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_fwht_fp8_quant_b128(
+    in_f32: u64,
+    out_u8: u64,
+    inv_scales: u64,
+    num_elems: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bi = unsafe { s.borrow_device_ptr(in_f32, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out_u8, 1) };
+        let bs = unsafe { s.borrow_device_ptr(inv_scales, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .fwht_fp8_quant_b128_async(&bi, &bo, &bs, num_elems);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M47 Host-Side 32-Lane Interleaved 12-Bit rANS Lossless Encoder (`strata-zip`).
+///
+/// # Safety
+/// All host pointers must be non-null and large enough for the encoded outputs.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_zip_rans_encode_u16(
+    in_host_u16: *const u16,
+    num_elems: usize,
+    chunk_elems: usize,
+    is_bf16: u32,
+    out_lut_u32: *mut u32,
+    out_init_states_u32: *mut u32,
+    out_word_offsets_u32: *mut u32,
+    out_words_u16: *mut u16,
+    out_words_cap: usize,
+    out_words_len: *mut usize,
+    out_low_bytes_u8: *mut u8,
+) -> i32 {
+    if in_host_u16.is_null()
+        || out_lut_u32.is_null()
+        || out_init_states_u32.is_null()
+        || out_word_offsets_u32.is_null()
+        || out_words_u16.is_null()
+        || out_words_len.is_null()
+        || out_low_bytes_u8.is_null()
+    {
+        return set_error("strata_py_zip_rans_encode_u16: null pointer");
+    }
+    let data = unsafe { std::slice::from_raw_parts(in_host_u16, num_elems) };
+    let enc = match strata_runtime::lossless_codec::encode_u16_rans(data, chunk_elems, is_bf16 != 0)
+    {
+        Ok(e) => e,
+        Err(e) => return set_error(e.to_string()),
+    };
+    if enc.rans_words.len() > out_words_cap {
+        return set_error(format!(
+            "strata_py_zip_rans_encode_u16: rans_words len {} exceeds cap {}",
+            enc.rans_words.len(),
+            out_words_cap
+        ));
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(enc.lut.as_ptr(), out_lut_u32, enc.lut.len());
+        std::ptr::copy_nonoverlapping(
+            enc.init_states.as_ptr(),
+            out_init_states_u32,
+            enc.init_states.len(),
+        );
+        std::ptr::copy_nonoverlapping(
+            enc.word_offsets.as_ptr(),
+            out_word_offsets_u32,
+            enc.word_offsets.len(),
+        );
+        std::ptr::copy_nonoverlapping(enc.rans_words.as_ptr(), out_words_u16, enc.rans_words.len());
+        std::ptr::copy_nonoverlapping(
+            enc.low_bytes.as_ptr(),
+            out_low_bytes_u8,
+            enc.low_bytes.len(),
+        );
+        *out_words_len = enc.rans_words.len();
+    }
+    0
+}
+
+/// M47 Lossless 32-Lane Interleaved 12-Bit rANS GPU Decode -> exact `u16` tensor.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_zip_rans_decode_u16(
+    lut_u32: u64,
+    init_states_u32: u64,
+    word_offsets_u32: u64,
+    rans_words_u16: u64,
+    low_bytes_u8: u64,
+    out_u16: u64,
+    num_chunks: u32,
+    chunk_elems: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bl = unsafe { s.borrow_device_ptr(lut_u32, 4) };
+        let bi = unsafe { s.borrow_device_ptr(init_states_u32, 4) };
+        let bw = unsafe { s.borrow_device_ptr(word_offsets_u32, 4) };
+        let br = unsafe { s.borrow_device_ptr(rans_words_u16, 2) };
+        let blo = unsafe { s.borrow_device_ptr(low_bytes_u8, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out_u16, 2) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.zip_rans_decode_u16_async(
+            &bl,
+            &bi,
+            &bw,
+            &br,
+            &blo,
+            &bo,
+            num_chunks,
+            chunk_elems,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M47 Fused In-Register Lossless rANS Decompress + BF16/FP16 GEMV (`y = W_zip @ x`).
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_zip_rans_gemv_u16(
+    lut_u32: u64,
+    init_states_u32: u64,
+    word_offsets_u32: u64,
+    rans_words_u16: u64,
+    low_bytes_u8: u64,
+    x_f32: u64,
+    y_f32: u64,
+    n: u32,
+    k: u32,
+    is_bf16: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bl = unsafe { s.borrow_device_ptr(lut_u32, 4) };
+        let bi = unsafe { s.borrow_device_ptr(init_states_u32, 4) };
+        let bw = unsafe { s.borrow_device_ptr(word_offsets_u32, 4) };
+        let br = unsafe { s.borrow_device_ptr(rans_words_u16, 2) };
+        let blo = unsafe { s.borrow_device_ptr(low_bytes_u8, 1) };
+        let bx = unsafe { s.borrow_device_ptr(x_f32, 4) };
+        let by = unsafe { s.borrow_device_ptr(y_f32, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.zip_rans_gemv_u16_async(
+            &bl,
+            &bi,
+            &bw,
+            &br,
+            &blo,
+            &bx,
+            &by,
+            n,
+            k,
+            is_bf16 != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M47 `Strata-BasisMoE` Forward (`y = x @ W_base + z @ U_e + gamma_s * x @ S_{1:8}`).
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_basis_moe_fwd(
+    x_f32: u64,
+    w_base_f32: u64,
+    u_f32: u64,
+    v_f32: u64,
+    s_packed_u32: u64,
+    gamma_s_f32: u64,
+    expert_ids_u32: u64,
+    z_scratch_f32: u64,
+    y_out_f32: u64,
+    t: u32,
+    n: u32,
+    k: u32,
+    r: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x_f32, 4) };
+        let bwb = unsafe { s.borrow_device_ptr(w_base_f32, 4) };
+        let bu = unsafe { s.borrow_device_ptr(u_f32, 4) };
+        let bv = unsafe { s.borrow_device_ptr(v_f32, 4) };
+        let bs = unsafe { s.borrow_device_ptr(s_packed_u32, 4) };
+        let bg = unsafe { s.borrow_device_ptr(gamma_s_f32, 4) };
+        let be = unsafe { s.borrow_device_ptr(expert_ids_u32, 4) };
+        let bz = unsafe { s.borrow_device_ptr(z_scratch_f32, 4) };
+        let by = unsafe { s.borrow_device_ptr(y_out_f32, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .basis_moe_fwd_async(&bx, &bwb, &bu, &bv, &bs, &bg, &be, &bz, &by, t, n, k, r);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M47 `Strata-BasisMoE` Exact 1:8 Sparse Residual Backward (`dX_inout += dX_s`, `dgamma_inout += dgamma_s`).
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_basis_moe_bwd_sparse(
+    dy_f32: u64,
+    x_f32: u64,
+    s_packed_u32: u64,
+    gamma_s_f32: u64,
+    expert_ids_u32: u64,
+    dx_inout_f32: u64,
+    dgamma_inout_f32: u64,
+    t: u32,
+    n: u32,
+    k: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdy = unsafe { s.borrow_device_ptr(dy_f32, 4) };
+        let bx = unsafe { s.borrow_device_ptr(x_f32, 4) };
+        let bs = unsafe { s.borrow_device_ptr(s_packed_u32, 4) };
+        let bg = unsafe { s.borrow_device_ptr(gamma_s_f32, 4) };
+        let be = unsafe { s.borrow_device_ptr(expert_ids_u32, 4) };
+        let bdx = unsafe { s.borrow_device_ptr(dx_inout_f32, 4) };
+        let bdg = unsafe { s.borrow_device_ptr(dgamma_inout_f32, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .basis_moe_bwd_sparse_async(&bdy, &bx, &bs, &bg, &be, &bdx, &bdg, t, n, k);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M47 Host-Side 1:8 Sparse Ternary Residual Packer (`[N, K]` f32 -> `[N, K/64]` u32 + LS `gamma_s`).
+///
+/// # Safety
+/// `res_host_f32` must point to `n * k` floats; `out_s_packed_u32` to `n * (k / 64)` u32s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_basis_moe_pack_sparse(
+    res_host_f32: *const f32,
+    n: usize,
+    k: usize,
+    out_s_packed_u32: *mut u32,
+    out_gamma_s_f32: *mut f32,
+) -> i32 {
+    if res_host_f32.is_null() || out_s_packed_u32.is_null() || out_gamma_s_f32.is_null() {
+        return set_error("strata_py_basis_moe_pack_sparse: null pointer");
+    }
+    if k == 0 || !k.is_multiple_of(64) {
+        return set_error(format!("basis_moe pack_sparse requires K%64==0, got {k}"));
+    }
+    let res = unsafe { std::slice::from_raw_parts(res_host_f32, n * k) };
+    let (packed, gs) = strata_runtime::basis_moe::pack_sparse_1to8_residual(res, n, k);
+    unsafe {
+        std::ptr::copy_nonoverlapping(packed.as_ptr(), out_s_packed_u32, packed.len());
+        *out_gamma_s_f32 = gs;
+    }
+    0
+}
