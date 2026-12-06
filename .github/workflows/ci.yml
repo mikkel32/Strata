@@ -1,0 +1,196 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  lint-and-static:
+    name: Format, Clippy & Static Audits
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Zero-stub & unsafe_code lint audit
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(".")
+          pattern = re.compile(r"\b(todo|unimplemented)!\s*\(")
+          violations = []
+          for rs in sorted((root / "crates").rglob("*.rs")):
+              for lineno, line in enumerate(rs.read_text(encoding="utf-8").splitlines(), 1):
+                  if line.lstrip().startswith("//"):
+                      continue
+                  if pattern.search(line):
+                      violations.append(f"{rs}:{lineno}: {line.strip()}")
+          if violations:
+              print("FAIL: Forbidden stub macros detected:\n" + "\n".join(violations))
+              sys.exit(1)
+          for crate_dir in sorted((root / "crates").iterdir()):
+              if not crate_dir.is_dir() or crate_dir.name in ("strata-runtime", "strata-py"):
+                  continue
+              toml = (crate_dir / "Cargo.toml").read_text(encoding="utf-8")
+              if "workspace = true" not in toml:
+                  print(f"FAIL: crate {crate_dir.name} does not inherit workspace lints")
+                  sys.exit(1)
+          print("OK: zero stubs & #![forbid(unsafe_code)] inheritance verified.")
+          PY
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Strict Clippy lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Python AST syntax & VS Code extension audit
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import ast, json, pathlib, sys
+          root = pathlib.Path(".")
+          py_files = (
+              sorted((root / "python").rglob("*.py"))
+              + sorted((root / "bench").rglob("*.py"))
+              + sorted((root / "tools").rglob("*.py"))
+              + sorted((root / "examples").rglob("*.py"))
+          )
+          for p in py_files:
+              ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+          for rel in [
+              "editors/vscode-strata/package.json",
+              "editors/vscode-strata/language-configuration.json",
+              "editors/vscode-strata/syntaxes/strata.tmLanguage.json",
+              "editors/vscode-strata/tsconfig.json",
+          ]:
+              json.loads((root / rel).read_text(encoding="utf-8"))
+          ext_js = (root / "editors/vscode-strata/out/extension.js").read_text(encoding="utf-8")
+          assert "function activate" in ext_js and "Content-Length" in ext_js
+          assert "vscode-languageclient" not in ext_js
+          print(f"OK: {len(py_files)} Python scripts & VS Code extension manifests valid.")
+          PY
+          node --check editors/vscode-strata/out/extension.js
+
+  test-and-smoke:
+    name: Test & CLI Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run library & compiler crate tests
+        run: cargo test --workspace --exclude strata-cli
+
+      - name: Run CPU-compatible strata-cli integration tests
+        run: >
+          cargo test -p strata-cli
+          --lib
+          --test suite
+          --test m5_stdlib_sched
+          --test m6_fmt_bench
+          --test m7_tiny_lm
+          --test m10_gpu_train
+          --test m15_general_gpu_exec
+          --test m16_gpu_sample
+          --test m18_fusion_cuda_graph_megakernel
+          --test m20_chunked_ce_and_autotune
+
+      - name: Build CLI, LSP & C-ABI cdylib
+        run: cargo build -p strata-cli -p strata-lsp -p strata-py
+
+      - name: Run end-to-end CLI smoke & PTX invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          STRATA="./target/debug/strata"
+          if [ -f "./target/debug/strata.exe" ]; then
+            STRATA="./target/debug/strata.exe"
+          fi
+
+          "$STRATA" check examples/matmul.str
+          "$STRATA" ir examples/matmul.str > /dev/null
+          "$STRATA" run examples/matmul.str --device cpu > /dev/null
+          "$STRATA" grad examples/autodiff_mlp.str --fn mlp_loss --vram-cap 300 > /dev/null
+          "$STRATA" roofline examples/matmul.str --fn matmul_silu_bf16 --target a100 --dims M=4096,K=4096,N=4096 > /dev/null
+          "$STRATA" opt examples/matmul.str --tile --target h100 --dims M=4096,K=4096,N=4096 > /dev/null
+          "$STRATA" run examples/moe_jagged.str --device cpu > /dev/null
+          "$STRATA" grad examples/moe_jagged.str --fn moe_loss > /dev/null
+          "$STRATA" emit-ptx examples/matmul.str --target sm_80 --dims M=4096,K=4096,N=4096 > /dev/null
+          "$STRATA" emit-ptx examples/matmul.str --target sm_90a --dims M=2048,K=2048,N=2048 > /dev/null
+          "$STRATA" emit-ptx examples/matmul.str --target sm_100a --dims M=2048,K=2048,N=2048 > /dev/null
+          "$STRATA" emit-ptx examples/moe_jagged.str --target sm_90 > /dev/null
+          "$STRATA" run examples/megakernel_step.str --device cpu > /dev/null
+          "$STRATA" opt examples/megakernel_step.str --sched --target a100 > /dev/null
+          "$STRATA" emit-ptx examples/megakernel_step.str --target sm_90 > /dev/null
+          "$STRATA" run examples/train_tiny_lm.str --device cpu > /dev/null
+          "$STRATA" grad examples/train_tiny_lm.str --fn tiny_lm_step --vram-cap 1500 > /dev/null
+          "$STRATA" roofline examples/train_tiny_lm.str --target a100 --dims B=8,T=2048,D=1024 > /dev/null
+          "$STRATA" run examples/train_shakespeare_gpu.str --device cpu > /dev/null
+          "$STRATA" run examples/custom_ssm_gpu.str --device cpu > /dev/null
+          "$STRATA" fmt --check \
+            std/nn.str std/quant.str std/optim.str std/io.str \
+            bench/suites/dense_bf16_gemm.str bench/suites/ternary_t158_linear.str \
+            bench/suites/sparse_moe_top2.str bench/suites/transformer_step.str \
+            examples/train_tiny_lm.str examples/train_shakespeare_gpu.str \
+            examples/custom_ssm_gpu.str examples/stress_100m_moe.str \
+            examples/moe_ep_distributed.str
+          "$STRATA" bench bench/suites --format markdown --iters 1 > /dev/null
+
+          python - "$STRATA" <<'PY'
+          import subprocess, sys
+          strata = sys.argv[1]
+          for target in ("sm_75", "sm_80", "sm_90"):
+              p = subprocess.run(
+                  [strata, "emit-ptx", "bench/suites/ternary_t158_linear.str",
+                   "--target", target, "--dims", "M=128,K=2048,N=2048"],
+                  capture_output=True, text=True, check=True,
+              )
+              for lineno, line in enumerate(p.stdout.splitlines(), 1):
+                  code = line.split("//", 1)[0].strip()
+                  if code.startswith(("div.", "rem.")) or " div." in code or " rem." in code:
+                      raise SystemExit(f"FAIL: forbidden div/rem in {target} line {lineno}: {code}")
+          print("OK: zero div/rem in t1.58 PTX across sm_75/sm_80/sm_90.")
+          PY
+
+          python tools/headless_cloud.py --local-check --dry-run

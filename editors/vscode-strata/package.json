@@ -5,6 +5,11 @@
   "version": "0.7.0",
   "publisher": "strata-lang",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mikkel32/Strata.git"
+  },
+  "homepage": "https://github.com/mikkel32/Strata#readme",
   "engines": {
     "vscode": "^1.85.0"
   },

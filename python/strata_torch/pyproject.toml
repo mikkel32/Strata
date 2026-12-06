@@ -4,12 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "strata-torch"
-version = "0.4.0"
-description = "Zero-copy CUDA & PyTorch torch.library.custom_op bridge for the Strata compiler"
+version = "0.7.0"
+description = "Zero-copy CUDA & PyTorch torch.library.custom_op bridge for the Strata pure-Rust GPU compiler"
 readme = "../../README.md"
 requires-python = ">=3.10"
 license = { text = "MIT OR Apache-2.0" }
 dependencies = ["numpy>=1.24"]
+
+[project.urls]
+Homepage = "https://github.com/mikkel32/Strata"
+Repository = "https://github.com/mikkel32/Strata"
+Issues = "https://github.com/mikkel32/Strata/issues"
 
 [project.optional-dependencies]
 torch = ["torch>=2.4"]

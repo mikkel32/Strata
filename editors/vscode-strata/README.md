@@ -1,29 +1,23 @@
 # Strata VS Code Extension (`editors/vscode-strata`)
 
-Official Visual Studio Code extension for **Strata (`.str`)** providing:
+Official self-contained Visual Studio Code extension for **Strata (`.str`)** providing:
 
-- Full TextMate syntax highlighting for memory tiers (`HBM`, `SRAM`, `REG`), sub-byte types (`t1.58`, `u2`, `fp4`, `bf16`, `f32`, `i32`), `Jagged` routed tensors, `@step` / `@megakernel` annotations, and Strata ops.
-- Live compiler diagnostics, inferred tensor/roofline hover cards, and go-to-definition (including `use std::...` jumps) powered by `strata-lsp` over stdio JSON-RPC 2.0.
+- Full TextMate syntax highlighting for memory tiers (`HBM`, `SRAM`, `TMEM`, `REG`), sub-byte types (`t1.58`, `u2`, `fp4`, `bf16`, `f32`, `i32`), `Jagged` routed tensors, `@step` / `@megakernel` annotations, and Strata ops.
+- Live compiler diagnostics, inferred tensor/roofline hover cards, go-to-definition (including `use std::...` jumps), and canonical formatting (`strata fmt`) powered by `strata-lsp` over a zero-dependency JSON-RPC 2.0 stdio client (`out/extension.js`).
 
 ## Build & Install Locally
 
-1. Build the Rust language server from the repository root:
+1. From the repository root, build the Rust binaries and package the `.vsix` (no `npm install` required):
    ```bash
-   cargo build --release -p strata-lsp
+   python tools/package_release.py
    ```
-2. Compile the TypeScript VS Code extension:
+2. Install the packaged extension in VS Code:
    ```bash
-   cd editors/vscode-strata
-   npm install
-   npm run compile
-   ```
-3. Launch VS Code in Extension Development Host (`F5` inside `editors/vscode-strata`), or package a `.vsix`:
-   ```bash
-   npx @vscode/vsce package
-   code --install-extension strata-lang-0.2.0.vsix
+   code --install-extension dist/strata-lang-0.7.0.vsix
    ```
 
 ## Settings
 
 - `strata.lspPath`: path to the `strata-lsp` executable (defaults to auto-detecting `target/release/strata-lsp` or `target/debug/strata-lsp` in the workspace, falling back to `strata-lsp` on `PATH`).
-- `strata.trace.server`: set to `"messages"` or `"verbose"` to inspect LSP traffic.
+- `strata.cliPath`: path to the `strata` compiler CLI executable (used for formatting).
+- `strata.trace.server`: set to `"messages"` or `"verbose"` to inspect JSON-RPC LSP traffic.

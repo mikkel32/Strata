@@ -19,6 +19,9 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/mikkel32/Strata"
+homepage = "https://github.com/mikkel32/Strata"
+readme = "README.md"
 
 [workspace.dependencies]
 ariadne = "0.5"

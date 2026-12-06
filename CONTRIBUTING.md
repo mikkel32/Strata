@@ -1,0 +1,53 @@
+# Contributing to Strata
+
+Thank you for your interest in contributing to **Strata**! Strata is a pure-Rust, memory-hierarchy-aware, differentiable systems language and direct NVIDIA PTX compiler. Because every layer feeds strict invariants into the next, we uphold tight compiler engineering standards across all pull requests.
+
+## Architectural Rules
+
+### Strict One-Way Cargo Dependency DAG
+Lower layers must **never** import higher layers or CUDA FFI:
+
+```text
+strata-syntax -> strata-types -> strata-ir -> { strata-autodiff, strata-roofline, strata-opt, strata-codegen-cpu, strata-codegen-ptx } -> strata-runtime -> { strata-py, strata-cli }
+```
+
+`strata-lsp` depends only on compiler analysis crates and never invokes CUDA.
+
+### Hard Engineering Invariants
+1. **Zero `unsafe` in Compiler, CLI & LSP Crates:** Workspace lint `unsafe_code = "forbid"` applies to all crates except the audited FFI boundaries in `crates/strata-runtime` (dynamic CUDA/NCCL driver loader) and `crates/strata-py` (C-ABI `cdylib`).
+2. **Zero Stubs:** `todo!()`, `unimplemented!()`, and empty no-op passes are forbidden (`clippy::todo = "deny"`, `clippy::unimplemented = "deny"`, plus static gate scan).
+3. **No Panics or Unwraps in Library Production Code:** `unwrap()`, `expect()`, and `panic!()` are denied in library production code (`#[cfg(test)]` only). Propagate typed errors carrying source `Span`s.
+4. **Mandatory IR & PTX Verification:** Every IR builder and transformation pass must invoke `strata_ir::verify` before returning. Every PTX emitter must pass `strata_codegen_ptx::verify_ptx` (and real NVIDIA `cuLink*` ELF64 CUBIN compilation with `0` stack / `0` local-memory spills when GPU hardware is present).
+5. **Exhaustive Matching:** Avoid catch-all `_ =>` arms on IR opcodes, scalar/sub-byte types, and memory tiers so Rust flags unhandled cases at compile time.
+6. **Measured Benchmarks Only:** Never estimate or extrapolate speedups. Benchmark numbers reported in docs or PRs must be measured live via `cuEventElapsedTime` (`strata bench` / `bench/`).
+
+## Verification Workflow
+
+### On Any Host (CPU-Only)
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --exclude strata-cli
+cargo test -p strata-cli --lib --test suite --test m5_stdlib_sched --test m6_fmt_bench --test m7_tiny_lm
+```
+
+### On an NVIDIA CUDA Host (Full 61-Step Silicon Gate)
+```bash
+python tools/gate.py
+```
+
+`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_90`, `sm_90a`, `sm_100a`), `strata_torch` PyTorch `torch.autograd.gradcheck`, Python AST checks, VS Code extension integrity, and release packaging.
+
+### Building Release Artifacts
+```bash
+python tools/package_release.py
+```
+This stages `strata`, `strata-lsp`, `strata_py` (`dll`/`so`/`dylib`), the PEP 427 `strata_torch` wheel (`.whl`), and the self-contained VS Code extension (`.vsix`) inside `dist/`.
+
+## Documentation & Spec Updates
+- Update [`SPEC.md`](SPEC.md) whenever surface grammar, type rules, memory-tier rules, IR invariants, or PTX semantics change.
+- Update [`ROADMAP.md`](ROADMAP.md) when completing milestones.
+- Format all `.str` files canonically with `strata fmt --write <file.str>`.
+
+## Licensing
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Strata is dual-licensed under **MIT OR Apache-2.0** (see [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE)), without additional terms or conditions.

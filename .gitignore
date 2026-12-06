@@ -9,3 +9,5 @@ __pycache__/
 *.vsix
 *.whl
 node_modules/
+.DS_Store
+Thumbs.db
