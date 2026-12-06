@@ -84,6 +84,14 @@ impl<'a> GpuKernelLib<'a> {
                         | "strata_rt_flash_attn_tc_bwd_d80"
                         | "strata_rt_flash_attn_tc_bwd_d96"
                         | "strata_rt_flash_attn_tc_bwd_d128"
+                        | "strata_rt_flash_attn_fa4_bwd_dkv_d64"
+                        | "strata_rt_flash_attn_fa4_bwd_dkv_d80"
+                        | "strata_rt_flash_attn_fa4_bwd_dkv_d96"
+                        | "strata_rt_flash_attn_fa4_bwd_dkv_d128"
+                        | "strata_rt_flash_attn_fa4_bwd_dq_d64"
+                        | "strata_rt_flash_attn_fa4_bwd_dq_d80"
+                        | "strata_rt_flash_attn_fa4_bwd_dq_d96"
+                        | "strata_rt_flash_attn_fa4_bwd_dq_d128"
                         | "strata_rt_gemm_tc_128x128"
                 ) {
                     // SAFETY: `f` was just resolved from `self.module` which outlives `self`.
@@ -162,6 +170,9 @@ impl<'a> GpuKernelLib<'a> {
                         | "strata_rt_varlen_vit_attn_tc_bwd_d96"
                         | "strata_rt_varlen_vit_attn_tc_bwd_d128"
                         | "strata_rt_vit_fc1_gelu_tc_fwd"
+                        | "strata_rt_convnext_dwconv7_ln_fwd_h2"
+                        | "strata_rt_convnext_dwconv7_ln_bwd_prep_h2"
+                        | "strata_rt_convnext_dwconv7_bwd_dx_h2"
                 ) {
                     // SAFETY: `f` was just resolved from `self.vision_module` which outlives `self`.
                     let _ = unsafe { self.session.set_func_shared_carveout_max(f) };
@@ -1714,15 +1725,20 @@ impl<'a> GpuKernelLib<'a> {
                 &mut prep_params,
             )?;
         }
-        // 2. Zero atomic accumulation targets asynchronously on active stream.
-        let q_elems = batch * seq * heads_q * hdim;
-        self.fill_f32(dq_f32, 0.0, q_elems)?;
+        // 2. Dispatch: for `seq >= 256` use M46 Atomic-Free Split-Loop FA4 (`bwd_dkv` + `bwd_dq`:
+        //    ZERO `dQ` global atomics, ZERO `dQ` memset, overlapped `cp.async` on `sm_80+`!).
+        //    For tiny `seq < 256`, single-launch fused `tc_bwd` avoids extra launch latency.
+        let use_split_atomic_free = seq >= 256;
+        if !use_split_atomic_free {
+            let q_elems = batch * seq * heads_q * hdim;
+            self.fill_f32(dq_f32, 0.0, q_elems)?;
+        }
         if heads_q > heads_kv {
             let kv_elems = batch * seq * heads_kv * hdim;
             self.fill_f32(dk_f32, 0.0, kv_elems)?;
             self.fill_f32(dv_f32, 0.0, kv_elems)?;
         }
-        // 3. Launch 5-MMA Tensor Core FlashAttention-2 backward kernel.
+        // 3. Launch Tensor Core FlashAttention backward kernel(s).
         let (mut pq, mut pk, mut pv, mut pdo, mut plse, mut pdrow, mut pdq, mut pdk, mut pdv) = (
             q_half.as_device_ptr(),
             k_half.as_device_ptr(),
@@ -1738,6 +1754,83 @@ impl<'a> GpuKernelLib<'a> {
         let mut pcausal = u32::from(causal);
         let mut pwin = window;
         let mut play = u32::from(layout_bthd);
+        if use_split_atomic_free {
+            let (dkv_sym, dq_sym, dq_br) = match hdim {
+                64 => (
+                    "strata_rt_flash_attn_fa4_bwd_dkv_d64",
+                    "strata_rt_flash_attn_fa4_bwd_dq_d64",
+                    64_u32,
+                ),
+                80 => (
+                    "strata_rt_flash_attn_fa4_bwd_dkv_d80",
+                    "strata_rt_flash_attn_fa4_bwd_dq_d80",
+                    32_u32,
+                ),
+                96 => (
+                    "strata_rt_flash_attn_fa4_bwd_dkv_d96",
+                    "strata_rt_flash_attn_fa4_bwd_dq_d96",
+                    32_u32,
+                ),
+                128 => (
+                    "strata_rt_flash_attn_fa4_bwd_dkv_d128",
+                    "strata_rt_flash_attn_fa4_bwd_dq_d128",
+                    32_u32,
+                ),
+                _ => {
+                    return Err(RuntimeError::InvalidArgument(format!(
+                        "unsupported FA4 split bwd head_dim {hdim}"
+                    )));
+                }
+            };
+            let mut dkv_params: [*mut c_void; 17] = [
+                (&mut pq as *mut u64).cast(),
+                (&mut pk as *mut u64).cast(),
+                (&mut pv as *mut u64).cast(),
+                (&mut pdo as *mut u64).cast(),
+                (&mut plse as *mut u64).cast(),
+                (&mut pdrow as *mut u64).cast(),
+                (&mut pdq as *mut u64).cast(),
+                (&mut pdk as *mut u64).cast(),
+                (&mut pdv as *mut u64).cast(),
+                (&mut pb as *mut u32).cast(),
+                (&mut ps as *mut u32).cast(),
+                (&mut phq as *mut u32).cast(),
+                (&mut phkv as *mut u32).cast(),
+                (&mut psc as *mut f32).cast(),
+                (&mut pcausal as *mut u32).cast(),
+                (&mut pwin as *mut u32).cast(),
+                (&mut play as *mut u32).cast(),
+            ];
+            self.launch(
+                dkv_sym,
+                (seq.div_ceil(bc), batch * heads_q, 1),
+                (128, 1, 1),
+                &mut dkv_params,
+            )?;
+            let mut dq_params: [*mut c_void; 15] = [
+                (&mut pq as *mut u64).cast(),
+                (&mut pk as *mut u64).cast(),
+                (&mut pv as *mut u64).cast(),
+                (&mut pdo as *mut u64).cast(),
+                (&mut plse as *mut u64).cast(),
+                (&mut pdrow as *mut u64).cast(),
+                (&mut pdq as *mut u64).cast(),
+                (&mut pb as *mut u32).cast(),
+                (&mut ps as *mut u32).cast(),
+                (&mut phq as *mut u32).cast(),
+                (&mut phkv as *mut u32).cast(),
+                (&mut psc as *mut f32).cast(),
+                (&mut pcausal as *mut u32).cast(),
+                (&mut pwin as *mut u32).cast(),
+                (&mut play as *mut u32).cast(),
+            ];
+            return self.launch(
+                dq_sym,
+                (seq.div_ceil(dq_br), batch * heads_q, 1),
+                (128, 1, 1),
+                &mut dq_params,
+            );
+        }
         let mut params: [*mut c_void; 17] = [
             (&mut pq as *mut u64).cast(),
             (&mut pk as *mut u64).cast(),

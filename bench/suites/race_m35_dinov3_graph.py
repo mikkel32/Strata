@@ -241,13 +241,17 @@ def main() -> int:
     graph_step_ms = graph_ms_tot / (steps - 5)
     graph_spd = eager_step_ms / graph_step_ms
 
+    step0_drift = abs(eager_losses[0] - graph_losses[0])
+    rel_loss_drift = max_loss_drift / max(abs(eager_losses[0]), 1e-6)
     print(
         f"  [OK] 50-Step Full DINOv3 CUDA Graph vs Eager Parity:\n"
         f"       loss: step0={graph_losses[0]:.4f} -> step49={graph_losses[-1]:.4f} (0 NaNs)\n"
-        f"       max_loss_drift={max_loss_drift:.2e}, max_student_drift={max_bb_drift:.2e}, max_ema_drift={max_ema_drift:.2e}\n"
+        f"       step0_drift={step0_drift:.2e}, max_loss_drift={max_loss_drift:.2e} (rel={rel_loss_drift:.2e}), "
+        f"max_student_drift={max_bb_drift:.2e}, max_ema_drift={max_ema_drift:.2e}\n"
         f"       step latency: Eager = {eager_step_ms:.3f} ms vs CUDA Graph = {graph_step_ms:.3f} ms -> {graph_spd:.2f}x faster!"
     )
-    assert max_loss_drift <= 5e-3, f"50-step graph/eager loss drift too high: {max_loss_drift}"
+    assert step0_drift <= 1e-5, f"Step-0 graph/eager loss mismatch: {step0_drift}"
+    assert rel_loss_drift <= 1e-3, f"50-step graph/eager relative loss drift too high: {rel_loss_drift}"
     assert max_ema_drift <= 5e-3, f"50-step graph/eager EMA drift too high: {max_ema_drift}"
     print(
         "JSON:"

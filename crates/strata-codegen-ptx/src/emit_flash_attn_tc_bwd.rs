@@ -24,6 +24,20 @@ use crate::target::PtxTarget;
 /// Block: `(128, 1, 1)` (4 warps). Outputs FP32 `dQ_f32`, `dK_f32`, `dV_f32` (zero atomic precision
 /// loss for `dQ` & GQA `dK`/`dV`, direct non-atomic stores for MHA `dK`/`dV`).
 pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &mut String) {
+    emit_flash_attn_tc_bwd_sized_mode(target, hdim, true, out);
+}
+
+/// Emit KV-parallel FA4 Backward `dK`/`dV`-only kernel (`emit_dq=false`, ZERO `smem_ds`, ZERO `dQ` atomics!).
+pub(crate) fn emit_flash_attn_fa4_bwd_dkv_sized(target: PtxTarget, hdim: u32, out: &mut String) {
+    emit_flash_attn_tc_bwd_sized_mode(target, hdim, false, out);
+}
+
+fn emit_flash_attn_tc_bwd_sized_mode(
+    target: PtxTarget,
+    hdim: u32,
+    emit_dq: bool,
+    out: &mut String,
+) {
     let is_d64 = hdim == 64;
     let is_partial_d = hdim == 80 || hdim == 96;
     let d_pad: u32 = if is_d64 { 64 } else { 128 };
@@ -34,12 +48,13 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
     let half16_bytes: u32 = 16 * d_pad * 2; // 2048 for D=64, 4096 for D=80/96/128
     let smem_kv_bytes: u32 = bc * d_pad * 2; // 8192 for ALL 4 head dims!
     let smem_q_bytes: u32 = 32 * d_pad * 2; // 4096 (D=64) or 8192 (D=80/96/128)
-    // Stride 80 B (40 halfs, 16B-aligned) avoids shared bank conflicts on ldmatrix.x4.trans!
-    // For D=64, total SRAM with separate smem_ds[5120] is 29,696 B (< 32 KiB = 2 CTAs/SM, 0 extra barrier).
-    // For D=128, smem_ds[2560] aliases smem_do[8192] (dead after step 4) to fit exact 32,768 B (2 CTAs/SM!).
     let ds_row_stride: u32 = 80;
     let smem_ds_bytes: u32 = bc * ds_row_stride;
-    let sym = format!("strata_rt_flash_attn_tc_bwd_d{hdim}");
+    let sym = if emit_dq {
+        format!("strata_rt_flash_attn_tc_bwd_d{hdim}")
+    } else {
+        format!("strata_rt_flash_attn_fa4_bwd_dkv_d{hdim}")
+    };
 
     let zero_hex = ptx_f32_hex(0.0);
     let log2e = ptx_f32_hex(std::f32::consts::LOG2_E);
@@ -87,7 +102,7 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
     let _ = writeln!(out, "    .shared .align 16 .b8 smem_v[{smem_kv_bytes}];");
     let _ = writeln!(out, "    .shared .align 16 .b8 smem_q[{smem_q_bytes}];");
     let _ = writeln!(out, "    .shared .align 16 .b8 smem_do[{smem_q_bytes}];");
-    if is_d64 {
+    if is_d64 && emit_dq {
         let _ = writeln!(out, "    .shared .align 16 .b8 smem_ds[{smem_ds_bytes}];");
     }
     let _ = writeln!(out);
@@ -191,10 +206,12 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
     let _ = writeln!(out, "    mov.u64 %rd14, smem_v;");
     let _ = writeln!(out, "    mov.u64 %rd15, smem_q;");
     let _ = writeln!(out, "    mov.u64 %rd16, smem_do;");
-    if is_d64 {
-        let _ = writeln!(out, "    mov.u64 %rd17, smem_ds;");
-    } else {
-        let _ = writeln!(out, "    mov.u64 %rd17, smem_do;");
+    if emit_dq {
+        if is_d64 {
+            let _ = writeln!(out, "    mov.u64 %rd17, smem_ds;");
+        } else {
+            let _ = writeln!(out, "    mov.u64 %rd17, smem_do;");
+        }
     }
 
     // ---- PROLOGUE: Cooperatively load K[Bc x hdim] & V[Bc x hdim] ONCE for the entire CTA! ----
@@ -516,159 +533,152 @@ pub(crate) fn emit_flash_attn_tc_bwd_sized(target: PtxTarget, hdim: u32, out: &m
         }
     }
 
-    // 5. Stage dS^T [Bc x 32] into `smem_ds` (for D=128, aliases `smem_do` after barrier!) & run MMA 5!
-    if !is_d64 {
-        let _ = writeln!(out, "    bar.sync 0;");
-        // For D=128 (2 KV-warps x 2 D-warps), only w_d == 0 writes smem_ds!
-        let _ = writeln!(out, "    setp.eq.u32 %p2, %r19, 0;");
-        let _ = writeln!(out, "    @!%p2 bra L_DS_ST_SKIP;");
-    }
-    let _ = writeln!(out, "    mul.lo.u32 %r28, %r41, {ds_row_stride};");
-    let _ = writeln!(out, "    shl.b32 %r29, %r40, 1;"); // (t*2)*2 bytes
-    let _ = writeln!(out, "    add.u32 %r28, %r28, %r29;");
-    let _ = writeln!(out, "    cvt.u64.u32 %rd20, %r28;");
-    let _ = writeln!(out, "    add.u64 %rd20, %rd17, %rd20;"); // &smem_ds[kv_loc0, t*2]
-    let _ = writeln!(out, "    add.u64 %rd21, %rd20, {};", 8 * ds_row_stride); // &smem_ds[kv_loc1, t*2]
-    for nt in 0_u32..4 {
-        let off = nt * 16; // 8 halfs = 16 B
-        let r0 = nt * 2;
-        let r1 = nt * 2 + 1;
-        if off == 0 {
-            let _ = writeln!(out, "    st.shared.b32 [%rd20], %rds{r0};");
-            let _ = writeln!(out, "    st.shared.b32 [%rd21], %rds{r1};");
-        } else {
-            let _ = writeln!(out, "    st.shared.b32 [%rd20+{off}], %rds{r0};");
-            let _ = writeln!(out, "    st.shared.b32 [%rd21+{off}], %rds{r1};");
+    // 5. Optional fused dQ stage (`emit_dq=true`); skipped completely in FA4 split-loop `bwd_dkv` (ZERO atomics!)
+    if emit_dq {
+        if !is_d64 {
+            let _ = writeln!(out, "    bar.sync 0;");
+            let _ = writeln!(out, "    setp.eq.u32 %p2, %r19, 0;");
+            let _ = writeln!(out, "    @!%p2 bra L_DS_ST_SKIP;");
         }
-    }
-    if !is_d64 {
-        let _ = writeln!(out, "L_DS_ST_SKIP:");
-    }
-    let _ = writeln!(out, "    bar.sync 0;");
-
-    // MMA 5: All 4 warps compute dQ_block [32(q) x hdim] = dS [32 x Bc] @ K [Bc x hdim]!
-    // Split 4 warps as: w_q = warp_id >> 1 (16 Q rows each) x w_dq = warp_id & 1 (half of hdim each!).
-    // For D=64: 1 pass of 32 D-cols (16 regs %fs0..15). For D=128: 2 passes of 32 D-cols (reusing %fs0..15!).
-    let dq_passes: u32 = if is_d64 { 1 } else { 2 };
-    let bc_k16_steps: u32 = bc / 16; // 4 for Bc=64, 2 for Bc=32
-    // Precompute dS ldmatrix.x4.trans base address for this warp's 16 Q rows (`w_q * 16`):
-    // lane -> kv_in_16 = %r26 (`((lane>>4)<<3)|(lane&7)`), q_sub_8 = %r27 << 3 (`((lane>>3)&1)*8`)
-    let _ = writeln!(out, "    shl.b32 %r28, %r43, 4;"); // w_q * 16
-    let _ = writeln!(out, "    shl.b32 %r29, %r27, 3;"); // q_sub_8
-    let _ = writeln!(out, "    add.u32 %r28, %r28, %r29;"); // q_col_start
-    let _ = writeln!(out, "    shl.b32 %r28, %r28, 1;"); // * 2 B
-    let _ = writeln!(out, "    mul.lo.u32 %r29, %r26, {ds_row_stride};");
-    let _ = writeln!(out, "    add.u32 %r28, %r28, %r29;");
-    let _ = writeln!(out, "    cvt.u64.u32 %rd23, %r28;");
-    let _ = writeln!(out, "    add.u64 %rd23, %rd17, %rd23;"); // smem_ds ldmatrix base at kv=0
-
-    // Precompute this warp's 2 global Q row indices for dQ atomic writeback: %r46 = dq_q0, %r47 = dq_q1
-    let _ = writeln!(out, "    shl.b32 %r46, %r43, 4;");
-    let _ = writeln!(out, "    add.u32 %r46, %r36, %r46;");
-    let _ = writeln!(out, "    add.u32 %r46, %r46, %r6;"); // q_base + w_q*16 + group_id
-    let _ = writeln!(out, "    add.u32 %r47, %r46, 8;");
-
-    let chunks_per_wdq: u32 = if is_d64 { 4 } else { 8 }; // 32 cols (4x8) or 64 cols (8x8)
-    for dq_pass in 0..dq_passes {
-        if is_partial_d && dq_pass == 1 {
-            // For D=80/96, w_dq==1 pass 1 covers cols 96..127 (all >= hdim) -> warp-uniform skip!
-            let _ = writeln!(out, "    setp.ne.u32 %p11, %r44, 0;");
-            let _ = writeln!(out, "    @%p11 bra L_DQ_PASS_SKIP_{dq_pass};");
-        }
-        for i in 0..16 {
-            let _ = writeln!(out, "    mov.f32 %fs{i}, {zero_hex};");
-        }
-        // Starting 8-col D-chunk for this pass: w_dq * chunks_per_wdq + dq_pass * 4
-        let _ = writeln!(out, "    mul.lo.u32 %r30, %r44, {chunks_per_wdq};");
-        if dq_pass > 0 {
-            let _ = writeln!(out, "    add.u32 %r30, %r30, {};", dq_pass * 4);
-        }
-        for kb in 0..bc_k16_steps {
-            let ds_off = kb * 16 * ds_row_stride;
-            if ds_off == 0 {
-                let _ = writeln!(
-                    out,
-                    "    ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%rb0, %rb1, %rb2, %rb3}}, [%rd23];"
-                );
+        let _ = writeln!(out, "    mul.lo.u32 %r28, %r41, {ds_row_stride};");
+        let _ = writeln!(out, "    shl.b32 %r29, %r40, 1;"); // (t*2)*2 bytes
+        let _ = writeln!(out, "    add.u32 %r28, %r28, %r29;");
+        let _ = writeln!(out, "    cvt.u64.u32 %rd20, %r28;");
+        let _ = writeln!(out, "    add.u64 %rd20, %rd17, %rd20;"); // &smem_ds[kv_loc0, t*2]
+        let _ = writeln!(out, "    add.u64 %rd21, %rd20, {};", 8 * ds_row_stride); // &smem_ds[kv_loc1, t*2]
+        for nt in 0_u32..4 {
+            let off = nt * 16; // 8 halfs = 16 B
+            let r0 = nt * 2;
+            let r1 = nt * 2 + 1;
+            if off == 0 {
+                let _ = writeln!(out, "    st.shared.b32 [%rd20], %rds{r0};");
+                let _ = writeln!(out, "    st.shared.b32 [%rd21], %rds{r1};");
             } else {
-                let _ = writeln!(
-                    out,
-                    "    ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%rb0, %rb1, %rb2, %rb3}}, [%rd23+{ds_off}];"
-                );
+                let _ = writeln!(out, "    st.shared.b32 [%rd20+{off}], %rds{r0};");
+                let _ = writeln!(out, "    st.shared.b32 [%rd21+{off}], %rds{r1};");
             }
-            let k_kv_off = kb * half16_bytes;
-            for d16_sub in 0_u32..2 {
-                let _ = writeln!(out, "    add.u32 %r28, %r30, {};", d16_sub * 2);
-                let _ = writeln!(out, "    add.u32 %r28, %r28, %r21;");
-                let _ = writeln!(out, "    xor.b32 %r28, %r28, %r22;");
-                let _ = writeln!(out, "    shl.b32 %r28, %r28, 4;");
-                let _ = writeln!(out, "    add.u32 %r28, %r35, %r28;");
-                let _ = writeln!(out, "    cvt.u64.u32 %rd24, %r28;");
-                let _ = writeln!(out, "    add.u64 %rd24, %rd13, %rd24;");
-                if k_kv_off == 0 {
+        }
+        if !is_d64 {
+            let _ = writeln!(out, "L_DS_ST_SKIP:");
+        }
+        let _ = writeln!(out, "    bar.sync 0;");
+
+        let dq_passes: u32 = if is_d64 { 1 } else { 2 };
+        let bc_k16_steps: u32 = bc / 16;
+        let _ = writeln!(out, "    shl.b32 %r28, %r43, 4;");
+        let _ = writeln!(out, "    shl.b32 %r29, %r27, 3;");
+        let _ = writeln!(out, "    add.u32 %r28, %r28, %r29;");
+        let _ = writeln!(out, "    shl.b32 %r28, %r28, 1;");
+        let _ = writeln!(out, "    mul.lo.u32 %r29, %r26, {ds_row_stride};");
+        let _ = writeln!(out, "    add.u32 %r28, %r28, %r29;");
+        let _ = writeln!(out, "    cvt.u64.u32 %rd23, %r28;");
+        let _ = writeln!(out, "    add.u64 %rd23, %rd17, %rd23;");
+
+        let _ = writeln!(out, "    shl.b32 %r46, %r43, 4;");
+        let _ = writeln!(out, "    add.u32 %r46, %r36, %r46;");
+        let _ = writeln!(out, "    add.u32 %r46, %r46, %r6;");
+        let _ = writeln!(out, "    add.u32 %r47, %r46, 8;");
+
+        let chunks_per_wdq: u32 = if is_d64 { 4 } else { 8 };
+        for dq_pass in 0..dq_passes {
+            if is_partial_d && dq_pass == 1 {
+                let _ = writeln!(out, "    setp.ne.u32 %p11, %r44, 0;");
+                let _ = writeln!(out, "    @%p11 bra L_DQ_PASS_SKIP_{dq_pass};");
+            }
+            for i in 0..16 {
+                let _ = writeln!(out, "    mov.f32 %fs{i}, {zero_hex};");
+            }
+            let _ = writeln!(out, "    mul.lo.u32 %r30, %r44, {chunks_per_wdq};");
+            if dq_pass > 0 {
+                let _ = writeln!(out, "    add.u32 %r30, %r30, {};", dq_pass * 4);
+            }
+            for kb in 0..bc_k16_steps {
+                let ds_off = kb * 16 * ds_row_stride;
+                if ds_off == 0 {
                     let _ = writeln!(
                         out,
-                        "    ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%rb4, %rb5, %rb6, %rb7}}, [%rd24];"
+                        "    ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%rb0, %rb1, %rb2, %rb3}}, [%rd23];"
                     );
                 } else {
                     let _ = writeln!(
                         out,
-                        "    ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%rb4, %rb5, %rb6, %rb7}}, [%rd24+{k_kv_off}];"
+                        "    ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%rb0, %rb1, %rb2, %rb3}}, [%rd23+{ds_off}];"
                     );
                 }
-                for (sub_n, b0, b1) in [(0_u32, "%rb4", "%rb5"), (1_u32, "%rb6", "%rb7")] {
-                    let s0 = (d16_sub * 2 + sub_n) * 4;
-                    emit_mma_k16(
-                        target,
-                        &format!("%fs{s0}"),
-                        &format!("%fs{}", s0 + 1),
-                        &format!("%fs{}", s0 + 2),
-                        &format!("%fs{}", s0 + 3),
-                        "%rb0",
-                        "%rb1",
-                        "%rb2",
-                        "%rb3",
-                        b0,
-                        b1,
-                        out,
-                    );
+                let k_kv_off = kb * half16_bytes;
+                for d16_sub in 0_u32..2 {
+                    let _ = writeln!(out, "    add.u32 %r28, %r30, {};", d16_sub * 2);
+                    let _ = writeln!(out, "    add.u32 %r28, %r28, %r21;");
+                    let _ = writeln!(out, "    xor.b32 %r28, %r28, %r22;");
+                    let _ = writeln!(out, "    shl.b32 %r28, %r28, 4;");
+                    let _ = writeln!(out, "    add.u32 %r28, %r35, %r28;");
+                    let _ = writeln!(out, "    cvt.u64.u32 %rd24, %r28;");
+                    let _ = writeln!(out, "    add.u64 %rd24, %rd13, %rd24;");
+                    if k_kv_off == 0 {
+                        let _ = writeln!(
+                            out,
+                            "    ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%rb4, %rb5, %rb6, %rb7}}, [%rd24];"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "    ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%rb4, %rb5, %rb6, %rb7}}, [%rd24+{k_kv_off}];"
+                        );
+                    }
+                    for (sub_n, b0, b1) in [(0_u32, "%rb4", "%rb5"), (1_u32, "%rb6", "%rb7")] {
+                        let s0 = (d16_sub * 2 + sub_n) * 4;
+                        emit_mma_k16(
+                            target,
+                            &format!("%fs{s0}"),
+                            &format!("%fs{}", s0 + 1),
+                            &format!("%fs{}", s0 + 2),
+                            &format!("%fs{}", s0 + 3),
+                            "%rb0",
+                            "%rb1",
+                            "%rb2",
+                            "%rb3",
+                            b0,
+                            b1,
+                            out,
+                        );
+                    }
                 }
             }
-        }
 
-        // Fire-and-forget `red.global.add.f32` into `dQ_f32`! (dQ_row_stride_B = 2 * q_row_stride_half_B!)
-        let _ = writeln!(out, "    shl.b64 %rd25, %rd9, 1;"); // dq_row_stride_f32_B
-        let _ = writeln!(out, "    shl.b32 %r28, %r30, 3;"); // base_d_col = chunk * 8
-        let _ = writeln!(out, "    add.u32 %r28, %r28, %r40;"); // + t*2
-        let _ = writeln!(out, "    mul.wide.u32 %rd26, %r28, 4;"); // col byte offset
+            let _ = writeln!(out, "    shl.b64 %rd25, %rd9, 1;");
+            let _ = writeln!(out, "    shl.b32 %r28, %r30, 3;");
+            let _ = writeln!(out, "    add.u32 %r28, %r28, %r40;");
+            let _ = writeln!(out, "    mul.wide.u32 %rd26, %r28, 4;");
 
-        for (qr_idx, qr_reg) in [(0_u32, "%r46"), (1_u32, "%r47")] {
-            let _ = writeln!(out, "    setp.lt.u32 %p4, {qr_reg}, %r1;");
-            let _ = writeln!(out, "    @!%p4 bra L_DQ_SKIP_{dq_pass}_{qr_idx};");
-            let _ = writeln!(out, "    cvt.u64.u32 %rd27, {qr_reg};");
-            let _ = writeln!(out, "    mul.lo.u64 %rd27, %rd27, %rd25;");
-            let _ = writeln!(out, "    add.u64 %rd27, %rd6, %rd27;");
-            let _ = writeln!(out, "    add.u64 %rd27, %rd27, %rd26;");
-            for n_col in 0_u32..4 {
-                let s0 = n_col * 4 + qr_idx * 2;
-                let s1 = s0 + 1;
-                let off0 = n_col * 32; // 8 floats = 32 B
-                let off1 = off0 + 4;
-                if is_partial_d {
-                    let _ = writeln!(out, "    add.u32 %r31, %r28, {};", n_col * 8);
-                    let _ = writeln!(out, "    setp.lt.u32 %p11, %r31, {hdim};");
-                    let _ = writeln!(out, "    @!%p11 bra L_DQ_COL_{dq_pass}_{qr_idx}_{n_col};");
+            for (qr_idx, qr_reg) in [(0_u32, "%r46"), (1_u32, "%r47")] {
+                let _ = writeln!(out, "    setp.lt.u32 %p4, {qr_reg}, %r1;");
+                let _ = writeln!(out, "    @!%p4 bra L_DQ_SKIP_{dq_pass}_{qr_idx};");
+                let _ = writeln!(out, "    cvt.u64.u32 %rd27, {qr_reg};");
+                let _ = writeln!(out, "    mul.lo.u64 %rd27, %rd27, %rd25;");
+                let _ = writeln!(out, "    add.u64 %rd27, %rd6, %rd27;");
+                let _ = writeln!(out, "    add.u64 %rd27, %rd27, %rd26;");
+                for n_col in 0_u32..4 {
+                    let s0 = n_col * 4 + qr_idx * 2;
+                    let s1 = s0 + 1;
+                    let off0 = n_col * 32;
+                    let off1 = off0 + 4;
+                    if is_partial_d {
+                        let _ = writeln!(out, "    add.u32 %r31, %r28, {};", n_col * 8);
+                        let _ = writeln!(out, "    setp.lt.u32 %p11, %r31, {hdim};");
+                        let _ =
+                            writeln!(out, "    @!%p11 bra L_DQ_COL_{dq_pass}_{qr_idx}_{n_col};");
+                    }
+                    let _ = writeln!(out, "    red.global.add.f32 [%rd27+{off0}], %fs{s0};");
+                    let _ = writeln!(out, "    red.global.add.f32 [%rd27+{off1}], %fs{s1};");
+                    if is_partial_d {
+                        let _ = writeln!(out, "L_DQ_COL_{dq_pass}_{qr_idx}_{n_col}:");
+                    }
                 }
-                let _ = writeln!(out, "    red.global.add.f32 [%rd27+{off0}], %fs{s0};");
-                let _ = writeln!(out, "    red.global.add.f32 [%rd27+{off1}], %fs{s1};");
-                if is_partial_d {
-                    let _ = writeln!(out, "L_DQ_COL_{dq_pass}_{qr_idx}_{n_col}:");
-                }
+                let _ = writeln!(out, "L_DQ_SKIP_{dq_pass}_{qr_idx}:");
             }
-            let _ = writeln!(out, "L_DQ_SKIP_{dq_pass}_{qr_idx}:");
-        }
-        if is_partial_d && dq_pass == 1 {
-            let _ = writeln!(out, "L_DQ_PASS_SKIP_{dq_pass}:");
+            if is_partial_d && dq_pass == 1 {
+                let _ = writeln!(out, "L_DQ_PASS_SKIP_{dq_pass}:");
+            }
         }
     }
 

@@ -1,0 +1,31 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "sm": "sm_75",
+  "fa4_race": [
+    {
+      "shape": "B=8,T=512,H=8,D=64",
+      "pt_ms": 1.034,
+      "strata_ms": 0.837,
+      "speedup": 1.235
+    },
+    {
+      "shape": "B=8,T=1024,H=8,D=64",
+      "pt_ms": 3.004,
+      "strata_ms": 1.967,
+      "speedup": 1.527
+    },
+    {
+      "shape": "B=4,T=512,H=8,D=128",
+      "pt_ms": 0.931,
+      "strata_ms": 0.854,
+      "speedup": 1.09
+    }
+  ],
+  "convnext_stage1": {
+    "pytorch_amp_ms": 56.31,
+    "strata_m46_ms": 15.27,
+    "speedup_vs_amp": 3.687,
+    "pytorch_peak_mib": 1689.3,
+    "strata_peak_mib": 414.3
+  }
+}

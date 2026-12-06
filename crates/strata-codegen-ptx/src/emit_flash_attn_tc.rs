@@ -28,17 +28,25 @@ pub fn emit_flash_attn_tc_only_ptx(target: PtxTarget) -> Result<String, PtxError
     Ok(out)
 }
 
-/// Emit all Milestone 27/38 FA4 Tensor Core FlashAttention kernels (`fwd_d{64,80,96,128}`,
-/// `bwd_prep`, `bwd_d{64,80,96,128}`).
+/// Emit all Milestone 27/38/46 FA4 Tensor Core FlashAttention kernels (`fwd_d{64,80,96,128}`,
+/// `bwd_prep`, fused `bwd_d{64,80,96,128}`, and atomic-free split-loop `fa4_bwd_dkv`/`fa4_bwd_dq`).
 pub(crate) fn emit_flash_attn_tc_kernels(target: PtxTarget, out: &mut String) {
     for hdim in FLASH_ATTN_HEAD_DIMS {
-        emit_flash_attn_tc_fwd_sized(target, hdim, out);
+        if target.supports_cp_async() {
+            crate::emit_flash_attn_sm80::emit_flash_attn_sm80_fwd_sized(target, hdim, out);
+        } else {
+            emit_flash_attn_tc_fwd_sized(target, hdim, out);
+        }
         out.push('\n');
     }
     emit_flash_attn_tc_bwd_prep(target, out);
     out.push('\n');
     for hdim in FLASH_ATTN_HEAD_DIMS {
         crate::emit_flash_attn_tc_bwd::emit_flash_attn_tc_bwd_sized(target, hdim, out);
+        out.push('\n');
+        crate::emit_flash_attn_tc_bwd::emit_flash_attn_fa4_bwd_dkv_sized(target, hdim, out);
+        out.push('\n');
+        crate::emit_flash_attn_sm80::emit_flash_attn_fa4_bwd_dq_sized(target, hdim, out);
         out.push('\n');
     }
 }
@@ -223,6 +231,10 @@ fn emit_flash_attn_tc_fwd_sized(target: PtxTarget, hdim: u32, out: &mut String) 
     let _ = writeln!(out, "    .param .u32 p_window,");
     let _ = writeln!(out, "    .param .u32 p_layout_bthd");
     let _ = writeln!(out, ")");
+    if is_d64 {
+        let _ = writeln!(out, ".maxntid 128, 1, 1");
+        let _ = writeln!(out, ".minnctapersm 3");
+    }
     let _ = writeln!(out, "{{");
     let _ = writeln!(out, "    .reg .pred %p<16>;");
     let _ = writeln!(out, "    .reg .b16 %rh<4>;");

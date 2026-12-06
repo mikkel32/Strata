@@ -22,25 +22,25 @@
     "accelerate_replaced": 2
   },
   "strata": {
-    "wall_s": 4.966,
-    "tok_per_s": 20619.1,
+    "wall_s": 4.918,
+    "tok_per_s": 20820.0,
     "peak_vram_mib": 1972.6,
     "moe_packed_mib": 16.0,
     "loss_step1": 10.4398,
-    "loss_mid": 2.7319,
-    "loss_final": 2.3092,
+    "loss_mid": 2.8589,
+    "loss_final": 2.3671,
     "ckpt_roundtrip_diff": 0.0
   },
   "pytorch": {
-    "wall_s": 83.499,
-    "tok_per_s": 1226.4,
+    "wall_s": 82.905,
+    "tok_per_s": 1235.1,
     "peak_vram_mib": 2115.5,
     "moe_fp16_mib": 128.0,
     "loss_step1": 10.5158,
     "loss_mid": 2.7171,
     "loss_final": 2.4642
   },
-  "speedup_vs_pytorch": 16.81,
+  "speedup_vs_pytorch": 16.86,
   "vram_saved_mib": 142.9,
   "vram_ratio": 1.07
 }

@@ -556,6 +556,40 @@ impl<'a> GpuKernelLib<'a> {
         if n_tokens == 0 || d == 0 {
             return Ok(());
         }
+        // M46 fast path: vectorized `v2.b32` (4 halfs/lane = 128 ch/warp, 256B/warp)
+        if is_half && d.is_multiple_of(128) {
+            let d_tiles = d / 128;
+            let y_splits = (240_u32.div_ceil(d_tiles)).clamp(1, n_tokens.div_ceil(32).max(1));
+            let tok_chunk = n_tokens.div_ceil(y_splits);
+            let mut p0 = x.as_device_ptr();
+            let mut p1 = residual.as_device_ptr();
+            let mut p2 = bias_ptr;
+            let mut p3 = gamma.as_device_ptr();
+            let mut p4 = tok_to_sample_ptr;
+            let mut p5 = out.as_device_ptr();
+            let (mut pn, mut pd, mut pdrop, mut ps0, mut ps1, mut pchk) =
+                (n_tokens, d, drop_prob, seed_lo, seed_hi, tok_chunk);
+            let mut params: [*mut c_void; 12] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pd as *mut u32).cast(),
+                (&mut pdrop as *mut f32).cast(),
+                (&mut ps0 as *mut u32).cast(),
+                (&mut ps1 as *mut u32).cast(),
+                (&mut pchk as *mut u32).cast(),
+            ];
+            return self.launch_vision(
+                "strata_rt_vit_layerscale_droppath_res_fwd_h4",
+                (d_tiles, y_splits, 1),
+                (32, 8, 1),
+                &mut params,
+            );
+        }
         let mut p0 = x.as_device_ptr();
         let mut p1 = residual.as_device_ptr();
         let mut p2 = bias_ptr;
@@ -611,6 +645,44 @@ impl<'a> GpuKernelLib<'a> {
         }
         if n_tokens == 0 || d == 0 {
             return Ok(());
+        }
+        // M46 fast path: vectorized `v2.b32` (4 halfs/lane = 128 ch/warp, 256B/warp, SRAM-reduced atomics)
+        if is_half && d.is_multiple_of(128) {
+            let d_tiles = d / 128;
+            let y_splits = (160_u32.div_ceil(d_tiles)).clamp(1, n_tokens.div_ceil(32).max(1));
+            let tok_chunk = n_tokens.div_ceil(y_splits);
+            let mut p0 = dout.as_device_ptr();
+            let mut p1 = x.as_device_ptr();
+            let mut p2 = bias_ptr;
+            let mut p3 = gamma.as_device_ptr();
+            let mut p4 = tok_to_sample_ptr;
+            let mut p5 = dx.as_device_ptr();
+            let mut p6 = dgamma.as_device_ptr();
+            let mut p7 = dbias.map_or(0_u64, DeviceBuffer::as_device_ptr);
+            let (mut pn, mut pd, mut pdrop, mut ps0, mut ps1, mut pchk) =
+                (n_tokens, d, drop_prob, seed_lo, seed_hi, tok_chunk);
+            let mut params: [*mut c_void; 14] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut p6 as *mut u64).cast(),
+                (&mut p7 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pd as *mut u32).cast(),
+                (&mut pdrop as *mut f32).cast(),
+                (&mut ps0 as *mut u32).cast(),
+                (&mut ps1 as *mut u32).cast(),
+                (&mut pchk as *mut u32).cast(),
+            ];
+            return self.launch_vision(
+                "strata_rt_vit_layerscale_droppath_res_bwd_h4",
+                (d_tiles, y_splits, 1),
+                (32, 8, 1),
+                &mut params,
+            );
         }
         let mut p0 = dout.as_device_ptr();
         let mut p1 = x.as_device_ptr();
@@ -2142,6 +2214,39 @@ impl<'a> GpuKernelLib<'a> {
         if n == 0 || h == 0 || w_dim == 0 || c == 0 {
             return Ok(());
         }
+        // M46 fast path: vectorized 64-ch/pass 128B full-cache-line `b32` DWConv+LN (0 smem_dw!)
+        if is_half && (c == 64 || c == 128) {
+            let mut p0 = x.as_device_ptr();
+            let mut p1 = w.as_device_ptr();
+            let mut p2 = b_ptr;
+            let mut p3 = gamma.as_device_ptr();
+            let mut p4 = beta.as_device_ptr();
+            let mut p5 = y_out.as_device_ptr();
+            let mut p6 = mean_out.as_device_ptr();
+            let mut p7 = rstd_out.as_device_ptr();
+            let (mut pn, mut ph, mut pw, mut pc, mut peps) = (n, h, w_dim, c, eps);
+            let mut params: [*mut c_void; 13] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut p6 as *mut u64).cast(),
+                (&mut p7 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut ph as *mut u32).cast(),
+                (&mut pw as *mut u32).cast(),
+                (&mut pc as *mut u32).cast(),
+                (&mut peps as *mut f32).cast(),
+            ];
+            return self.launch_vision(
+                "strata_rt_convnext_dwconv7_ln_fwd_h2",
+                (w_dim.div_ceil(8), h.div_ceil(4), n),
+                (256, 1, 1),
+                &mut params,
+            );
+        }
         let mut p0 = x.as_device_ptr();
         let mut p1 = w.as_device_ptr();
         let mut p2 = b_ptr;
@@ -2209,6 +2314,93 @@ impl<'a> GpuKernelLib<'a> {
         if db_out_ptr != 0 {
             let db_buf = unsafe { self.session.borrow_device_ptr(db_out_ptr, (c as usize) * 4) };
             self.fill_f32(&db_buf, 0.0, c)?;
+        }
+        // M46 fast path: vectorized 64-ch/pass 128B `b32` DWConv+LN Bwd with compact half `d_dw_h`!
+        if is_half && (c == 64 || c == 128) {
+            {
+                let mut p0 = x.as_device_ptr();
+                let mut p1 = w.as_device_ptr();
+                let mut p2 = b_ptr;
+                let mut p3 = dy.as_device_ptr();
+                let mut p4 = gamma.as_device_ptr();
+                let mut p5 = mean.as_device_ptr();
+                let mut p6 = rstd.as_device_ptr();
+                let mut p7 = d_dw_scratch.as_device_ptr();
+                let mut p8 = dgamma_out.as_device_ptr();
+                let mut p9 = dbeta_out.as_device_ptr();
+                let (mut pn, mut ph, mut pw, mut pc) = (n, h, w_dim, c);
+                let mut params: [*mut c_void; 14] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut p2 as *mut u64).cast(),
+                    (&mut p3 as *mut u64).cast(),
+                    (&mut p4 as *mut u64).cast(),
+                    (&mut p5 as *mut u64).cast(),
+                    (&mut p6 as *mut u64).cast(),
+                    (&mut p7 as *mut u64).cast(),
+                    (&mut p8 as *mut u64).cast(),
+                    (&mut p9 as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut ph as *mut u32).cast(),
+                    (&mut pw as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                ];
+                self.launch_vision(
+                    "strata_rt_convnext_dwconv7_ln_bwd_prep_h2",
+                    (w_dim.div_ceil(8), h.div_ceil(4), n),
+                    (256, 1, 1),
+                    &mut params,
+                )?;
+            }
+            {
+                let c_tiles = c / 64;
+                let mut p0 = d_dw_scratch.as_device_ptr();
+                let mut p1 = w.as_device_ptr();
+                let mut p2 = dx_out.as_device_ptr();
+                let (mut pn, mut ph, mut pw, mut pc, mut pct) = (n, h, w_dim, c, c_tiles);
+                let mut params: [*mut c_void; 8] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut p2 as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut ph as *mut u32).cast(),
+                    (&mut pw as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                    (&mut pct as *mut u32).cast(),
+                ];
+                self.launch_vision(
+                    "strata_rt_convnext_dwconv7_bwd_dx_h2",
+                    (w_dim.div_ceil(8), h.div_ceil(4), n * c_tiles),
+                    (256, 1, 1),
+                    &mut params,
+                )?;
+            }
+            {
+                let c_tiles = c / 64;
+                let mut p0 = x.as_device_ptr();
+                let mut p1 = d_dw_scratch.as_device_ptr();
+                let mut p2 = dw_out.as_device_ptr();
+                let mut p3 = db_out_ptr;
+                let (mut pn, mut ph, mut pw, mut pc) = (n, h, w_dim, c);
+                let mut params: [*mut c_void; 8] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut p2 as *mut u64).cast(),
+                    (&mut p3 as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut ph as *mut u32).cast(),
+                    (&mut pw as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                ];
+                let base_ctas = c_tiles.saturating_mul(n).max(1);
+                let h_splits = (160_u32.div_ceil(base_ctas)).clamp(1, h);
+                return self.launch_vision(
+                    "strata_rt_convnext_dwconv7_bwd_dw_h2",
+                    (c_tiles, n, h_splits),
+                    (256, 1, 1),
+                    &mut params,
+                );
+            }
         }
         // 1. Recompute 7x7 DWConv in SRAM + LN backward -> d_dw_scratch, dgamma, dbeta
         {
@@ -2324,6 +2516,81 @@ impl<'a> GpuKernelLib<'a> {
         if n == 0 || hw == 0 || c4 == 0 {
             return Ok(());
         }
+        // M46 fast path: vectorized `v2.b32` (4 halfs/lane = 256B/warp) HW-split GELU+GRN Fwd!
+        if is_half && c4.is_multiple_of(128) {
+            self.fill_f32(gx_out, 0.0, n * c4)?;
+            let c_tiles = c4 / 128;
+            let base_ctas = c_tiles.saturating_mul(n).max(1);
+            let hw_splits = (160_u32.div_ceil(base_ctas)).clamp(1, hw.div_ceil(256).max(1));
+            let hw_chunk = hw.div_ceil(hw_splits);
+            {
+                let mut p0 = x_pre.as_device_ptr();
+                let mut p1 = bias_ptr;
+                let mut p2 = gx_out.as_device_ptr();
+                let (mut pn, mut phw, mut pc, mut pchk) = (n, hw, c4, hw_chunk);
+                let mut params: [*mut c_void; 7] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut p2 as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut phw as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                    (&mut pchk as *mut u32).cast(),
+                ];
+                self.launch_vision(
+                    "strata_rt_convnext_gelu_grn_stats_h4",
+                    (c_tiles, n, hw_splits),
+                    (32, 8, 1),
+                    &mut params,
+                )?;
+            }
+            {
+                let mut p0 = gx_out.as_device_ptr();
+                let mut p1 = inv_mean_out.as_device_ptr();
+                let (mut pn, mut pc, mut peps) = (n, c4, eps);
+                let mut params: [*mut c_void; 5] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                    (&mut peps as *mut f32).cast(),
+                ];
+                self.launch_vision(
+                    "strata_rt_convnext_grn_sqrt_inv_mean",
+                    (n, 1, 1),
+                    (256, 1, 1),
+                    &mut params,
+                )?;
+            }
+            {
+                let mut p0 = x_pre.as_device_ptr();
+                let mut p1 = bias_ptr;
+                let mut p2 = gx_out.as_device_ptr();
+                let mut p3 = inv_mean_out.as_device_ptr();
+                let mut p4 = gamma.as_device_ptr();
+                let mut p5 = beta.as_device_ptr();
+                let mut p6 = y_out.as_device_ptr();
+                let (mut pn, mut phw, mut pc) = (n, hw, c4);
+                let mut params: [*mut c_void; 10] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut p2 as *mut u64).cast(),
+                    (&mut p3 as *mut u64).cast(),
+                    (&mut p4 as *mut u64).cast(),
+                    (&mut p5 as *mut u64).cast(),
+                    (&mut p6 as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut phw as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                ];
+                return self.launch_vision(
+                    "strata_rt_convnext_gelu_grn_apply_h4",
+                    (c_tiles, hw.div_ceil(256), n),
+                    (32, 8, 1),
+                    &mut params,
+                );
+            }
+        }
         // Pass 1: Gx[n, c] = sqrt(sum_hw GELU(x_pre + bias)^2 + eps)
         {
             let mut p0 = x_pre.as_device_ptr();
@@ -2432,6 +2699,100 @@ impl<'a> GpuKernelLib<'a> {
                     .borrow_device_ptr(dbias_out_ptr, (c4 as usize) * 4)
             };
             self.fill_f32(&db_buf, 0.0, c4)?;
+        }
+        // M46 fast path: vectorized `v2.b32` (4 halfs/lane = 256B/warp) HW-split GELU+GRN Bwd!
+        if is_half && c4.is_multiple_of(128) {
+            self.fill_f32(adot_scratch, 0.0, n * c4)?;
+            let c_tiles = c4 / 128;
+            let base_ctas = c_tiles.saturating_mul(n).max(1);
+            let hw_splits = (160_u32.div_ceil(base_ctas)).clamp(1, hw.div_ceil(256).max(1));
+            let hw_chunk = hw.div_ceil(hw_splits);
+            {
+                let mut p0 = dy.as_device_ptr();
+                let mut p1 = x_pre.as_device_ptr();
+                let mut p2 = bias_ptr;
+                let mut p3 = adot_scratch.as_device_ptr();
+                let mut p4 = dbeta_out.as_device_ptr();
+                let (mut pn, mut phw, mut pc, mut pchk) = (n, hw, c4, hw_chunk);
+                let mut params: [*mut c_void; 9] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut p2 as *mut u64).cast(),
+                    (&mut p3 as *mut u64).cast(),
+                    (&mut p4 as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut phw as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                    (&mut pchk as *mut u32).cast(),
+                ];
+                self.launch_vision(
+                    "strata_rt_convnext_gelu_grn_bwd_stats_h4",
+                    (c_tiles, n, hw_splits),
+                    (32, 8, 1),
+                    &mut params,
+                )?;
+            }
+            {
+                let mut p0 = adot_scratch.as_device_ptr();
+                let mut p1 = gx.as_device_ptr();
+                let mut p2 = inv_mean.as_device_ptr();
+                let mut p3 = gamma.as_device_ptr();
+                let mut p4 = dx_coeff_scratch.as_device_ptr();
+                let mut p5 = dgamma_out.as_device_ptr();
+                let (mut pn, mut pc) = (n, c4);
+                let mut params: [*mut c_void; 8] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut p2 as *mut u64).cast(),
+                    (&mut p3 as *mut u64).cast(),
+                    (&mut p4 as *mut u64).cast(),
+                    (&mut p5 as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                ];
+                self.launch_vision(
+                    "strata_rt_convnext_grn_bwd_coeff_dg",
+                    (n, 1, 1),
+                    (256, 1, 1),
+                    &mut params,
+                )?;
+            }
+            {
+                let mut p0 = dy.as_device_ptr();
+                let mut p1 = x_pre.as_device_ptr();
+                let mut p2 = bias_ptr;
+                let mut p3 = gx.as_device_ptr();
+                let mut p4 = inv_mean.as_device_ptr();
+                let mut p5 = gamma.as_device_ptr();
+                let mut p6 = beta.as_device_ptr();
+                let mut p7 = dx_coeff_scratch.as_device_ptr();
+                let mut p8 = dx_out.as_device_ptr();
+                let mut p9 = dbias_out_ptr;
+                let mut p10 = y_recomp_out_ptr;
+                let (mut pn, mut phw, mut pc) = (n, hw, c4);
+                let mut params: [*mut c_void; 14] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut p2 as *mut u64).cast(),
+                    (&mut p3 as *mut u64).cast(),
+                    (&mut p4 as *mut u64).cast(),
+                    (&mut p5 as *mut u64).cast(),
+                    (&mut p6 as *mut u64).cast(),
+                    (&mut p7 as *mut u64).cast(),
+                    (&mut p8 as *mut u64).cast(),
+                    (&mut p9 as *mut u64).cast(),
+                    (&mut p10 as *mut u64).cast(),
+                    (&mut pn as *mut u32).cast(),
+                    (&mut phw as *mut u32).cast(),
+                    (&mut pc as *mut u32).cast(),
+                ];
+                return self.launch_vision(
+                    "strata_rt_convnext_gelu_grn_bwd_dx_h4",
+                    (c_tiles, hw.div_ceil(256), n),
+                    (32, 8, 1),
+                    &mut params,
+                );
+            }
         }
         // Pass 1: a_dot[n, c], dgamma, dbeta
         {

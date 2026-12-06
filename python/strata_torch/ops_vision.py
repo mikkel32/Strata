@@ -2507,7 +2507,11 @@ class _ConvNeXtDwConv7LnFn(torch.autograd.Function):
             if (grad_out.dtype == xc.dtype and grad_out.is_contiguous())
             else grad_out.contiguous().to(xc.dtype)
         )
-        d_dw_scratch = torch.empty((n, h, w_dim, c), dtype=torch.float32, device=xc.device)
+        d_dw_scratch = torch.empty(
+            (n, h, w_dim, c),
+            dtype=xc.dtype if (ctx.is_half and c in (64, 128)) else torch.float32,
+            device=xc.device,
+        )
         dx = torch.empty_like(xc)
         dw = torch.empty((c, 49), dtype=torch.float32, device=xc.device)
         db = torch.empty((c,), dtype=torch.float32, device=xc.device) if bc is not None else None
@@ -2681,6 +2685,24 @@ def convnext_gelu_grn(
     return _ConvNeXtGeluGrnFn.apply(x_pre, bias, gamma, beta, float(eps))
 
 
+_L2_PERSIST_SUPPORTED: bool | None = None
+
+
+def _l2_persist_enabled() -> bool:
+    global _L2_PERSIST_SUPPORTED
+    if _L2_PERSIST_SUPPORTED is None:
+        try:
+            caps = l2_persist_caps()
+            _L2_PERSIST_SUPPORTED = bool(caps.get("supported", False))
+            if _L2_PERSIST_SUPPORTED:
+                rec = int(caps.get("recommended_budget_bytes", 0))
+                if rec > 0:
+                    set_persisting_l2_limit(rec)
+        except Exception:
+            _L2_PERSIST_SUPPORTED = False
+    return _L2_PERSIST_SUPPORTED
+
+
 class _ConvNeXtFusedMlpFn(torch.autograd.Function):
     """M41 Zero-Stored-GRN Pointwise Inverted Bottleneck (`1x1 FC1 -> GELU+GRN -> 1x1 FC2`).
 
@@ -2726,7 +2748,10 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
         gf = grn_gamma.contiguous().float()
         btf = grn_beta.contiguous().float()
 
+        l2_pin = _l2_persist_enabled()
         x_pre = torch.mm(xm.view(n * hw, c), w1m.t()).view(n, h, w_dim, c4)
+        if l2_pin:
+            pin_l2_window(x_pre, hit_ratio=1.0)
         gx = torch.empty((n, c4), dtype=torch.float32, device=dev)
         inv_mean = torch.empty((n,), dtype=torch.float32, device=dev)
         y_grn = torch.empty((n, h, w_dim, c4), dtype=work_dt, device=dev)
@@ -2749,6 +2774,8 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
             ),
             "strata_py_convnext_gelu_grn_fwd",
         )
+        if l2_pin:
+            clear_l2_window(dev)
         out = torch.mm(y_grn.view(n * hw, c4), w2m.t()).view(n, h, w_dim, c)
         del y_grn  # ZERO `[N, H, W, 4C]` GRN output saved!
 
@@ -2804,6 +2831,9 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
         dg = torch.empty((c4,), dtype=torch.float32, device=dev)
         dbt = torch.empty((c4,), dtype=torch.float32, device=dev)
 
+        l2_pin = _l2_persist_enabled()
+        if l2_pin:
+            pin_l2_window(x_pre, hit_ratio=1.0)
         lib = get_lib()
         lib.check(
             lib.cdll.strata_py_convnext_gelu_grn_bwd(
@@ -2829,6 +2859,8 @@ class _ConvNeXtFusedMlpFn(torch.autograd.Function):
             ),
             "strata_py_convnext_gelu_grn_bwd",
         )
+        if l2_pin:
+            clear_l2_window(dev)
         del d_ygrn, adot, dx_coeff
         dw2 = torch.mm(dy_2d.t(), y_recomp.view(n * hw, c4)) if y_recomp is not None else None
         del y_recomp

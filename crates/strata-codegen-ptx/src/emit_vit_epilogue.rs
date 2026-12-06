@@ -30,7 +30,11 @@ pub(crate) fn emit_vit_epilogue_kernels(target: PtxTarget, out: &mut String) {
     out.push('\n');
     emit_vit_layerscale_droppath_res_fwd(target, out);
     out.push('\n');
+    emit_vit_layerscale_droppath_res_fwd_h4(target, out);
+    out.push('\n');
     emit_vit_layerscale_droppath_res_bwd(target, out);
+    out.push('\n');
+    emit_vit_layerscale_droppath_res_bwd_h4(target, out);
     out.push('\n');
     emit_vit_gelu_bias_fwd(target, out);
     out.push('\n');
@@ -763,6 +767,373 @@ fn emit_vit_layerscale_droppath_res_bwd(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    add.u64 %rd10, %rd7, %rd11;");
     let _ = writeln!(out, "    red.global.add.f32 [%rd10], %f12;");
     let _ = writeln!(out, "L_VLSB_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
+/// Helper: unpack `.b32` holding 2 target halfs (`f16` on `sm_75`, `bf16` on `sm_80+`) into 2 `.f32` regs.
+fn emit_unpack_h2_epilogue(
+    target: PtxTarget,
+    src_b32: &str,
+    dst_lo: &str,
+    dst_hi: &str,
+    out: &mut String,
+) {
+    let _ = writeln!(out, "    mov.b32 {{%rh0, %rh1}}, {src_b32};");
+    if target.supports_cp_async() {
+        let _ = writeln!(out, "    cvt.f32.bf16 {dst_lo}, %rh0;");
+        let _ = writeln!(out, "    cvt.f32.bf16 {dst_hi}, %rh1;");
+    } else {
+        let _ = writeln!(out, "    cvt.f32.f16 {dst_lo}, %rh0;");
+        let _ = writeln!(out, "    cvt.f32.f16 {dst_hi}, %rh1;");
+    }
+}
+
+/// Helper: pack 2 `.f32` regs into `.b32` holding 2 target halfs (`f16` on `sm_75`, `bf16` on `sm_80+`).
+fn emit_pack_h2_epilogue(
+    target: PtxTarget,
+    dst_b32: &str,
+    src_lo: &str,
+    src_hi: &str,
+    out: &mut String,
+) {
+    if target.supports_cp_async() {
+        let _ = writeln!(out, "    cvt.rn.bf16x2.f32 {dst_b32}, {src_hi}, {src_lo};");
+    } else {
+        let _ = writeln!(out, "    cvt.rn.f16.f32 %rh0, {src_lo};");
+        let _ = writeln!(out, "    cvt.rn.f16.f32 %rh1, {src_hi};");
+        let _ = writeln!(out, "    mov.b32 {dst_b32}, {{%rh0, %rh1}};");
+    }
+}
+
+/// M46 Vectorized `v2.b32` (4 halfs/lane = 128 ch/warp, 256B/warp) Bias+LayerScale+DropPath+Res Fwd.
+///
+/// Requires `is_half && D % 128 == 0`.
+/// Grid: `(D / 128, y_splits, 1)`, Block: `(32, 8, 1)`.
+fn emit_vit_layerscale_droppath_res_fwd_h4(target: PtxTarget, out: &mut String) {
+    let zero_hex = ptx_f32_hex(0.0);
+    let one_hex = ptx_f32_hex(1.0);
+    let _ = writeln!(
+        out,
+        ".visible .entry strata_rt_vit_layerscale_droppath_res_fwd_h4("
+    );
+    let _ = writeln!(out, "    .param .u64 p_x,");
+    let _ = writeln!(out, "    .param .u64 p_residual,");
+    let _ = writeln!(out, "    .param .u64 p_bias,");
+    let _ = writeln!(out, "    .param .u64 p_gamma,");
+    let _ = writeln!(out, "    .param .u64 p_tok_to_sample,");
+    let _ = writeln!(out, "    .param .u64 p_out,");
+    let _ = writeln!(out, "    .param .u32 p_n_tokens,");
+    let _ = writeln!(out, "    .param .u32 p_d,");
+    let _ = writeln!(out, "    .param .f32 p_drop_prob,");
+    let _ = writeln!(out, "    .param .u32 p_seed_lo,");
+    let _ = writeln!(out, "    .param .u32 p_seed_hi,");
+    let _ = writeln!(out, "    .param .u32 p_tok_chunk");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<4>;");
+    let _ = writeln!(out, "    .reg .b16 %rh<2>;");
+    let _ = writeln!(out, "    .reg .b32 %rb<4>;");
+    let _ = writeln!(out, "    .reg .u32 %r<20>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<12>;");
+    let _ = writeln!(out, "    .reg .f32 %f<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fb<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fg<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fr<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fx<4>;");
+
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_x];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_residual];");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_bias];");
+    let _ = writeln!(out, "    ld.param.u64 %rd3, [p_gamma];");
+    let _ = writeln!(out, "    ld.param.u64 %rd4, [p_tok_to_sample];");
+    let _ = writeln!(out, "    ld.param.u64 %rd5, [p_out];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n_tokens];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_d];");
+    let _ = writeln!(out, "    ld.param.f32 %f0, [p_drop_prob];");
+    let _ = writeln!(out, "    ld.param.u32 %r2, [p_seed_lo];");
+    let _ = writeln!(out, "    ld.param.u32 %r3, [p_seed_hi];");
+    let _ = writeln!(out, "    ld.param.u32 %r16, [p_tok_chunk];");
+
+    let _ = writeln!(out, "    mov.u32 %r4, %ctaid.x;");
+    let _ = writeln!(out, "    mov.u32 %r5, %ctaid.y;");
+    let _ = writeln!(out, "    mov.u32 %r6, %tid.x;"); // lane 0..31
+    let _ = writeln!(out, "    mov.u32 %r7, %tid.y;"); // warp 0..7
+    let _ = writeln!(out, "    shl.b32 %r8, %r4, 7;");
+    let _ = writeln!(out, "    shl.b32 %r9, %r6, 2;");
+    let _ = writeln!(out, "    add.u32 %r8, %r8, %r9;"); // c = ctaid.x*128 + lane*4
+    let _ = writeln!(out, "    mul.wide.u32 %rd6, %r8, 4;"); // c * 4 bytes
+
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    mov.f32 %fb{k}, {zero_hex};");
+    }
+    let _ = writeln!(out, "    setp.ne.u64 %p0, %rd2, 0;");
+    let _ = writeln!(out, "    @!%p0 bra L_VLS4_NOB;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd2, %rd6;");
+    let _ = writeln!(
+        out,
+        "    ld.global.v4.f32 {{%fb0, %fb1, %fb2, %fb3}}, [%rd7];"
+    );
+    let _ = writeln!(out, "L_VLS4_NOB:");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd3, %rd6;");
+    let _ = writeln!(
+        out,
+        "    ld.global.v4.f32 {{%fg0, %fg1, %fg2, %fg3}}, [%rd7];"
+    );
+    let _ = writeln!(out, "    sub.f32 %f3, {one_hex}, %f0;");
+    let _ = writeln!(out, "    div.rn.f32 %f3, {one_hex}, %f3;"); // inv_keep
+    let _ = writeln!(out, "    setp.le.f32 %p1, %f0, {zero_hex};"); // no_drop
+
+    let _ = writeln!(out, "    mul.lo.u32 %r17, %r5, %r16;"); // t_start
+    let _ = writeln!(out, "    add.u32 %r18, %r17, %r16;");
+    let _ = writeln!(out, "    min.u32 %r18, %r18, %r0;"); // t_end
+    let _ = writeln!(out, "    add.u32 %r17, %r17, %r7;"); // tok = t_start + warp
+    let _ = writeln!(out, "    mul.wide.u32 %rd8, %r8, 2;"); // c * 2 bytes
+
+    let _ = writeln!(out, "L_VLS4_LOOP:");
+    let _ = writeln!(out, "    setp.lt.u32 %p0, %r17, %r18;");
+    let _ = writeln!(out, "    @!%p0 bra L_VLS4_EXIT;");
+    let _ = writeln!(out, "    mov.f32 %f1, {one_hex};");
+    let _ = writeln!(out, "    @%p1 bra L_VLS4_APPLY;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd7, %r17, 4;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd4, %rd7;");
+    let _ = writeln!(out, "    ld.global.u32 %r19, [%rd7];");
+    emit_philox_u01(
+        "%r2", "%r3", "%r19", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15", "%r6", "%f2",
+        out,
+    );
+    let _ = writeln!(out, "    setp.ge.f32 %p2, %f2, %f0;");
+    let _ = writeln!(out, "    selp.f32 %f1, %f3, {zero_hex}, %p2;");
+
+    let _ = writeln!(out, "L_VLS4_APPLY:");
+    let _ = writeln!(out, "    mul.wide.u32 %rd7, %r17, %r1;");
+    let _ = writeln!(out, "    shl.b64 %rd7, %rd7, 1;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd7, %rd8;"); // byte off = (tok*D + c)*2
+    let _ = writeln!(out, "    add.u64 %rd9, %rd1, %rd7;");
+    let _ = writeln!(out, "    ld.global.v2.b32 {{%rb0, %rb1}}, [%rd9];");
+    let _ = writeln!(out, "    setp.eq.f32 %p2, %f1, {zero_hex};");
+    let _ = writeln!(out, "    @%p2 bra L_VLS4_ST;");
+    emit_unpack_h2_epilogue(target, "%rb0", "%fr0", "%fr1", out);
+    emit_unpack_h2_epilogue(target, "%rb1", "%fr2", "%fr3", out);
+    let _ = writeln!(out, "    add.u64 %rd9, %rd0, %rd7;");
+    let _ = writeln!(out, "    ld.global.v2.b32 {{%rb2, %rb3}}, [%rd9];");
+    emit_unpack_h2_epilogue(target, "%rb2", "%fx0", "%fx1", out);
+    emit_unpack_h2_epilogue(target, "%rb3", "%fx2", "%fx3", out);
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    add.f32 %fx{k}, %fx{k}, %fb{k};");
+        let _ = writeln!(out, "    mul.f32 %f2, %fg{k}, %f1;");
+        let _ = writeln!(out, "    fma.rn.f32 %fr{k}, %fx{k}, %f2, %fr{k};");
+    }
+    emit_pack_h2_epilogue(target, "%rb0", "%fr0", "%fr1", out);
+    emit_pack_h2_epilogue(target, "%rb1", "%fr2", "%fr3", out);
+    let _ = writeln!(out, "L_VLS4_ST:");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd5, %rd7;");
+    let _ = writeln!(out, "    st.global.v2.b32 [%rd9], {{%rb0, %rb1}};");
+    let _ = writeln!(out, "    add.u32 %r17, %r17, 8;");
+    let _ = writeln!(out, "    bra L_VLS4_LOOP;");
+    let _ = writeln!(out, "L_VLS4_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
+/// M46 Vectorized `v2.b32` (4 halfs/lane = 128 ch/warp, 256B/warp) Bias+LayerScale+DropPath+Res Bwd.
+///
+/// Accumulates `dgamma` and `dbias` in registers per thread, reduces across 8 warps in SRAM,
+/// and issues ONE `red.global.add.f32` per channel per CTA!
+/// Requires `is_half && D % 128 == 0`.
+/// Grid: `(D / 128, y_splits, 1)`, Block: `(32, 8, 1)`.
+fn emit_vit_layerscale_droppath_res_bwd_h4(target: PtxTarget, out: &mut String) {
+    let zero_hex = ptx_f32_hex(0.0);
+    let one_hex = ptx_f32_hex(1.0);
+    let _ = writeln!(
+        out,
+        ".visible .entry strata_rt_vit_layerscale_droppath_res_bwd_h4("
+    );
+    let _ = writeln!(out, "    .param .u64 p_dout,");
+    let _ = writeln!(out, "    .param .u64 p_x,");
+    let _ = writeln!(out, "    .param .u64 p_bias,");
+    let _ = writeln!(out, "    .param .u64 p_gamma,");
+    let _ = writeln!(out, "    .param .u64 p_tok_to_sample,");
+    let _ = writeln!(out, "    .param .u64 p_dx,");
+    let _ = writeln!(out, "    .param .u64 p_dgamma,");
+    let _ = writeln!(out, "    .param .u64 p_dbias,");
+    let _ = writeln!(out, "    .param .u32 p_n_tokens,");
+    let _ = writeln!(out, "    .param .u32 p_d,");
+    let _ = writeln!(out, "    .param .f32 p_drop_prob,");
+    let _ = writeln!(out, "    .param .u32 p_seed_lo,");
+    let _ = writeln!(out, "    .param .u32 p_seed_hi,");
+    let _ = writeln!(out, "    .param .u32 p_tok_chunk");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<5>;");
+    let _ = writeln!(out, "    .reg .b16 %rh<2>;");
+    let _ = writeln!(out, "    .reg .b32 %rb<4>;");
+    let _ = writeln!(out, "    .reg .u32 %r<22>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<15>;");
+    let _ = writeln!(out, "    .reg .f32 %f<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fb<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fg<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fdo<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fx<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fdg<4>;");
+    let _ = writeln!(out, "    .reg .f32 %fdb<4>;");
+    let _ = writeln!(out, "    .shared .align 16 .b8 smem_dg[4096];"); // 8 warps * 128 ch * f32
+    let _ = writeln!(out, "    .shared .align 16 .b8 smem_db[4096];");
+
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_dout];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_x];");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_bias];");
+    let _ = writeln!(out, "    ld.param.u64 %rd3, [p_gamma];");
+    let _ = writeln!(out, "    ld.param.u64 %rd4, [p_tok_to_sample];");
+    let _ = writeln!(out, "    ld.param.u64 %rd5, [p_dx];");
+    let _ = writeln!(out, "    ld.param.u64 %rd6, [p_dgamma];");
+    let _ = writeln!(out, "    ld.param.u64 %rd7, [p_dbias];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n_tokens];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_d];");
+    let _ = writeln!(out, "    ld.param.f32 %f0, [p_drop_prob];");
+    let _ = writeln!(out, "    ld.param.u32 %r2, [p_seed_lo];");
+    let _ = writeln!(out, "    ld.param.u32 %r3, [p_seed_hi];");
+    let _ = writeln!(out, "    ld.param.u32 %r16, [p_tok_chunk];");
+
+    let _ = writeln!(out, "    mov.u32 %r4, %ctaid.x;");
+    let _ = writeln!(out, "    mov.u32 %r5, %ctaid.y;");
+    let _ = writeln!(out, "    mov.u32 %r6, %tid.x;"); // lane 0..31
+    let _ = writeln!(out, "    mov.u32 %r7, %tid.y;"); // warp 0..7
+    let _ = writeln!(out, "    shl.b32 %r8, %r4, 7;");
+    let _ = writeln!(out, "    shl.b32 %r20, %r6, 2;");
+    let _ = writeln!(out, "    add.u32 %r8, %r8, %r20;"); // c = ctaid.x*128 + lane*4
+    let _ = writeln!(out, "    mul.wide.u32 %rd8, %r8, 4;"); // c * 4 bytes
+
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    mov.f32 %fb{k}, {zero_hex};");
+        let _ = writeln!(out, "    mov.f32 %fdg{k}, {zero_hex};");
+        let _ = writeln!(out, "    mov.f32 %fdb{k}, {zero_hex};");
+    }
+    let _ = writeln!(out, "    setp.ne.u64 %p0, %rd2, 0;");
+    let _ = writeln!(out, "    @!%p0 bra L_VLSB4_NOB;");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd2, %rd8;");
+    let _ = writeln!(
+        out,
+        "    ld.global.v4.f32 {{%fb0, %fb1, %fb2, %fb3}}, [%rd9];"
+    );
+    let _ = writeln!(out, "L_VLSB4_NOB:");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd3, %rd8;");
+    let _ = writeln!(
+        out,
+        "    ld.global.v4.f32 {{%fg0, %fg1, %fg2, %fg3}}, [%rd9];"
+    );
+    let _ = writeln!(out, "    sub.f32 %f3, {one_hex}, %f0;");
+    let _ = writeln!(out, "    div.rn.f32 %f3, {one_hex}, %f3;");
+    let _ = writeln!(out, "    setp.le.f32 %p1, %f0, {zero_hex};"); // no_drop
+    let _ = writeln!(out, "    setp.ne.u64 %p3, %rd7, 0;"); // has_dbias
+
+    let _ = writeln!(out, "    mul.lo.u32 %r17, %r5, %r16;");
+    let _ = writeln!(out, "    add.u32 %r18, %r17, %r16;");
+    let _ = writeln!(out, "    min.u32 %r18, %r18, %r0;");
+    let _ = writeln!(out, "    add.u32 %r17, %r17, %r7;"); // tok = t_start + warp
+    let _ = writeln!(out, "    mul.wide.u32 %rd10, %r8, 2;"); // c * 2 bytes
+
+    let _ = writeln!(out, "L_VLSB4_LOOP:");
+    let _ = writeln!(out, "    setp.lt.u32 %p0, %r17, %r18;");
+    let _ = writeln!(out, "    @!%p0 bra L_VLSB4_RED;");
+    let _ = writeln!(out, "    mov.f32 %f1, {one_hex};");
+    let _ = writeln!(out, "    @%p1 bra L_VLSB4_APPLY;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd9, %r17, 4;");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd4, %rd9;");
+    let _ = writeln!(out, "    ld.global.u32 %r19, [%rd9];");
+    emit_philox_u01(
+        "%r2", "%r3", "%r19", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15", "%r21", "%f2",
+        out,
+    );
+    let _ = writeln!(out, "    setp.ge.f32 %p2, %f2, %f0;");
+    let _ = writeln!(out, "    selp.f32 %f1, %f3, {zero_hex}, %p2;");
+
+    let _ = writeln!(out, "L_VLSB4_APPLY:");
+    let _ = writeln!(out, "    mul.wide.u32 %rd9, %r17, %r1;");
+    let _ = writeln!(out, "    shl.b64 %rd9, %rd9, 1;");
+    let _ = writeln!(out, "    add.u64 %rd9, %rd9, %rd10;"); // byte off
+    let _ = writeln!(out, "    setp.eq.f32 %p2, %f1, {zero_hex};");
+    let _ = writeln!(out, "    @!%p2 bra L_VLSB4_KEEP;");
+    let _ = writeln!(out, "    mov.b32 %rb0, 0;");
+    let _ = writeln!(out, "    mov.b32 %rb1, 0;");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd5, %rd9;");
+    let _ = writeln!(out, "    st.global.v2.b32 [%rd11], {{%rb0, %rb1}};");
+    let _ = writeln!(out, "    bra L_VLSB4_NEXT;");
+
+    let _ = writeln!(out, "L_VLSB4_KEEP:");
+    let _ = writeln!(out, "    add.u64 %rd11, %rd0, %rd9;");
+    let _ = writeln!(out, "    ld.global.v2.b32 {{%rb0, %rb1}}, [%rd11];");
+    emit_unpack_h2_epilogue(target, "%rb0", "%fdo0", "%fdo1", out);
+    emit_unpack_h2_epilogue(target, "%rb1", "%fdo2", "%fdo3", out);
+    let _ = writeln!(out, "    add.u64 %rd11, %rd1, %rd9;");
+    let _ = writeln!(out, "    ld.global.v2.b32 {{%rb2, %rb3}}, [%rd11];");
+    emit_unpack_h2_epilogue(target, "%rb2", "%fx0", "%fx1", out);
+    emit_unpack_h2_epilogue(target, "%rb3", "%fx2", "%fx3", out);
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    mul.f32 %fdo{k}, %fdo{k}, %f1;"); // dout * drop_scale
+        let _ = writeln!(out, "    add.f32 %fx{k}, %fx{k}, %fb{k};"); // x + bias
+        let _ = writeln!(out, "    fma.rn.f32 %fdg{k}, %fdo{k}, %fx{k}, %fdg{k};");
+        let _ = writeln!(out, "    mul.f32 %fx{k}, %fdo{k}, %fg{k};"); // dx
+        let _ = writeln!(out, "    add.f32 %fdb{k}, %fdb{k}, %fx{k};");
+    }
+    emit_pack_h2_epilogue(target, "%rb0", "%fx0", "%fx1", out);
+    emit_pack_h2_epilogue(target, "%rb1", "%fx2", "%fx3", out);
+    let _ = writeln!(out, "    add.u64 %rd11, %rd5, %rd9;");
+    let _ = writeln!(out, "    st.global.v2.b32 [%rd11], {{%rb0, %rb1}};");
+
+    let _ = writeln!(out, "L_VLSB4_NEXT:");
+    let _ = writeln!(out, "    add.u32 %r17, %r17, 8;");
+    let _ = writeln!(out, "    bra L_VLSB4_LOOP;");
+
+    // Reduce across 8 warps in SRAM -> ONE global atomic per channel per CTA!
+    let _ = writeln!(out, "L_VLSB4_RED:");
+    let _ = writeln!(out, "    shl.b32 %r19, %r7, 7;");
+    let _ = writeln!(out, "    add.u32 %r19, %r19, %r20;"); // warp*128 + lane*4
+    let _ = writeln!(out, "    mul.wide.u32 %rd11, %r19, 4;");
+    let _ = writeln!(out, "    mov.u64 %rd12, smem_dg;");
+    let _ = writeln!(out, "    add.u64 %rd13, %rd12, %rd11;");
+    let _ = writeln!(
+        out,
+        "    st.shared.v4.f32 [%rd13], {{%fdg0, %fdg1, %fdg2, %fdg3}};"
+    );
+    let _ = writeln!(out, "    mov.u64 %rd14, smem_db;");
+    let _ = writeln!(out, "    add.u64 %rd13, %rd14, %rd11;");
+    let _ = writeln!(
+        out,
+        "    st.shared.v4.f32 [%rd13], {{%fdb0, %fdb1, %fdb2, %fdb3}};"
+    );
+    let _ = writeln!(out, "    bar.sync 0;");
+    let _ = writeln!(out, "    setp.eq.u32 %p0, %r7, 0;");
+    let _ = writeln!(out, "    @!%p0 bra L_VLSB4_EXIT;");
+    let _ = writeln!(out, "    add.u64 %rd12, %rd12, %rd11;"); // smem_dg + lane*16
+    let _ = writeln!(out, "    add.u64 %rd14, %rd14, %rd11;"); // smem_db + lane*16
+    for w in 1_u32..8 {
+        let off = w * 512;
+        let _ = writeln!(
+            out,
+            "    ld.shared.v4.f32 {{%fdo0, %fdo1, %fdo2, %fdo3}}, [%rd12+{off}];"
+        );
+        for k in 0_u32..4 {
+            let _ = writeln!(out, "    add.f32 %fdg{k}, %fdg{k}, %fdo{k};");
+        }
+        let _ = writeln!(
+            out,
+            "    ld.shared.v4.f32 {{%fx0, %fx1, %fx2, %fx3}}, [%rd14+{off}];"
+        );
+        for k in 0_u32..4 {
+            let _ = writeln!(out, "    add.f32 %fdb{k}, %fdb{k}, %fx{k};");
+        }
+    }
+    let _ = writeln!(out, "    add.u64 %rd12, %rd6, %rd8;");
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    red.global.add.f32 [%rd12+{}], %fdg{k};", k * 4);
+    }
+    let _ = writeln!(out, "    @!%p3 bra L_VLSB4_EXIT;");
+    let _ = writeln!(out, "    add.u64 %rd14, %rd7, %rd8;");
+    for k in 0_u32..4 {
+        let _ = writeln!(out, "    red.global.add.f32 [%rd14+{}], %fdb{k};", k * 4);
+    }
+    let _ = writeln!(out, "L_VLSB4_EXIT:");
     let _ = writeln!(out, "    ret;");
     let _ = writeln!(out, "}}");
 }

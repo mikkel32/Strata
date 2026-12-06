@@ -48,6 +48,8 @@ pub(crate) fn emit_convnext_kernels(target: PtxTarget, out: &mut String) {
     emit_grn_bwd_coeff(out);
     out.push('\n');
     emit_gelu_grn_bwd_dx(target, out);
+    out.push('\n');
+    crate::emit_convnext_vec::emit_convnext_vec_kernels(target, out);
 }
 
 struct ElemIo<'a> {
@@ -122,7 +124,7 @@ fn emit_store_elem_f32(
 
 /// Emit exact tanh-GELU `g = 0.5 * u * (1 + tanh(k * (u + c * u^3)))` and optional derivative
 /// `dg = 0.5 * (1 + th) + 0.5 * u * (1 - th^2) * k * (1 + 3*c*u^2)` into registers.
-fn emit_tanh_gelu_inline(
+pub(crate) fn emit_tanh_gelu_inline(
     u: &str,
     g_out: &str,
     dg_out: Option<&str>,
