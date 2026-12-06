@@ -651,6 +651,12 @@ impl CudaSession {
         target: PtxTarget,
         max_registers: Option<u32>,
     ) -> Result<(Vec<u8>, String), RuntimeError> {
+        // NVIDIA's in-driver `ptxas` inside `cuLink*` shares process-global diagnostic state;
+        // serializing linker invocations prevents concurrent threads from racing on `info_log`.
+        static CULINK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _culink_guard = CULINK_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let cu_target = match target {
             PtxTarget::Sm75 => CU_TARGET_COMPUTE_75,
             PtxTarget::Sm80 => CU_TARGET_COMPUTE_80,
