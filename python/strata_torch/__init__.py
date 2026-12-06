@@ -130,6 +130,12 @@ if TORCH_OPS_REGISTERED:
         vit_swiglu_ffn,
     )
     from .optim import StrataFusedAdamW, StrataMuon
+    from .profiler import (
+        ProfileRegionRecord,
+        RooflineProfiler,
+        compute_theoretical_occupancy,
+        profile,
+    )
     from .vision import (
         CompressedGramReport,
         StrataConvNeXtV2Backbone,
@@ -152,6 +158,8 @@ if TORCH_OPS_REGISTERED:
     __all__ += [
         "AccelerateReport",
         "CompressedGramReport",
+        "ProfileRegionRecord",
+        "RooflineProfiler",
         "StrataChunkedCrossEntropy",
         "StrataConvNeXtV2Backbone",
         "StrataConvNeXtV2Block",
@@ -180,6 +188,7 @@ if TORCH_OPS_REGISTERED:
         "build_varlen_tile_map",
         "chunked_cross_entropy",
         "compress_gram_teacher",
+        "compute_theoretical_occupancy",
         "convnext_dwconv7_ln",
         "convnext_fused_mlp",
         "convnext_gelu_grn",
@@ -202,6 +211,7 @@ if TORCH_OPS_REGISTERED:
         "nn",
         "ops_vision",
         "optim",
+        "profile",
         "sample_fixed_aug_and_masks",
         "t158_linear",
         "t158_linear_cached",

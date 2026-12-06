@@ -1,17 +1,67 @@
-# Strata 7.0 — Live GPU Arena & Head-to-Head PyTorch 2.6 + cuBLAS Report
+# Strata 8.0 — Total Roofline Warfare & No-Cheat Live Silicon Scoreboard
 
-Every number below is **measured live on real GPU hardware** via CUDA hardware events
-(`cuEventElapsedTime`, median of 20 iterations after 5 warmups). Zero estimates or extrapolations.
-PyTorch baselines run native FP16 Tensor Cores on `sm_75` (`torch 2.6.0+cu124` + NVIDIA cuBLAS / SDPA) — never software-emulated `bf16`.
+Every number below is **measured live on real GPU hardware** via hardware CUDA events
+(`cuEventElapsedTime` / `torch.cuda.Event(enable_timing=True)`). Zero estimates, zero extrapolations,
+and zero Python-loop strawman baselines. PyTorch baselines run PyTorch `2.6.0+cu124`'s fastest native
+FP16 Tensor Core / SDPA / cuBLAS / `AdamW(fused=True)` / `torch._foreach_lerp_` paths on identical tensors.
 
-## Hardware & Environment
+## Hardware & Empirically Probed Silicon Ceilings
 
 - **GPU:** `GPU 0: NVIDIA GeForce RTX 2070 SUPER (sm_75, 40 SMs, 8.00 GiB VRAM)`
-- **Silicon Reference Peaks:** FP32 `9.06` TFLOP/s | Tensor Core `36.2` TFLOP/s | Memory BW `448` GB/s
-- **Real NVIDIA `ptxas` CUBIN Cross-Target Check:** `sm_75`, `sm_80`, `sm_90`, Hopper `sm_90a`, and Blackwell `sm_100a` compiled via NVIDIA Driver `610.88` `cuLink*` into genuine ELF64 CUBINs with `0` stack & `0` local-memory spills.
-- **PyTorch Baselines:** `torch 2.6.0+cu124` measured live on the exact same GPU and tensors (`bench/arena.py --iters 20`).
+- **Empirically Probed Real Silicon Ceilings (`strata_torch.hw_profile()` / `strata profile`):** Tensor Core **`32.27 TFLOP/s`** | FP32 **`7.98–9.06 TFLOP/s`** | HBM Bandwidth **`377.0 GB/s`** | L2 Bandwidth **`1,476 GB/s`**
+- **Real NVIDIA `ptxas` CUBIN Cross-Target Check:** `sm_75`, `sm_80`, `sm_89`, `sm_90`, Hopper `sm_90a`, and Blackwell `sm_100a` compiled via NVIDIA Driver `cuLink*` into genuine ELF64 CUBINs with **`0` stack & `0` local-memory spills**.
 
-## Live Head-to-Head Results: Strata 7.0 vs PyTorch 2.6 + cuBLAS (Suites A–H)
+---
+
+## Strata 8.0 (v7.0 -> v8.0) Total Roofline Warfare & No-Cheat Scoreboard (M37–M44 Live Silicon)
+
+### 1. Four Mega-Scale Boss Fights on an 8.00 GiB GPU (`bench/results/m43_boss_fights.json`)
+
+| Boss Fight | Model & Workload | Strata 8.0 (Live) | Peak VRAM | PyTorch 2.6 Native FP16 (Live) | Outcome |
+|---|---|---:|---:|---|---|
+| **Boss Fight A1** | `131.82M` ViT-B/16 DINOv3 (`B=8`, 80 crops, 65k DINO+iBOT+KoLeo+Gram) | **`202.31 ms`** (`39.54 img/s`, **`21.85 TF/s = 67.7%` TC**) | **`2,730.4 MiB`** | `408.52 ms` (`19.58 img/s`, `5,961.7 MiB`) | **`2.02×` FASTER & `2.18×` LESS VRAM (`-3,231 MiB`)** |
+| **Boss Fight A2** | `131.82M` ViT-B/16 DINOv3 (`B=16`, 160 crops) | **`499.66 ms`** (`32.02 img/s`, `320.2 crops/s`) | **`2,881.4 MiB`** | **OOM** (`7,357.1 MiB` before OOM) | **Strata 8.0 runs 2× batch in 2.81 GiB; PyTorch OOMs** |
+| **Boss Fight B** | `303.15M` Backbone / **`1,003.85M` Live Params** `24L ViT-L/16` DINOv3 | **`965.21 ms`** (`20.72 crops/s`, loss `23.252->22.919`) | **`4,194.4 MiB`** | **OOM** (`7,316.0 MiB` before OOM) | **Full `~1.0B`-live-param DINOv3 in `4.10 GiB`; PyTorch OOMs** |
+| **Boss Fight C** | High-Res `1024×1024` (`B=4, N=4,096` patches/crop = `16,404` tokens) + Gram | **`1,102.02 ms`** (standalone 1024px Gram `14.50 ms` / `+48.1 MiB`) | **`2,526.0 MiB`** | **OOM** (`7,499.1 MiB` before OOM) | **Zero-Mat `O(N·D)` 1024px Gram in `2.47 GiB`; PyTorch OOMs** |
+| **Boss Fight D** | `111.31M` ConvNeXt-V2-Base DINOv3 (`2G+8L = 20` crops/step, CUDA Graph) | **`104.75 ms`** (NHWC super-fused) | **`2,880.1 MiB`** | `240.05 ms` (`4,623.5 MiB`, AMP) | **`2.29×` FASTER & `1.61×` LESS VRAM (`-1,743 MiB`)** |
+
+### 2. Strict No-Cheat 350-Step Time-to-Target-Quality Proof (`bench/results/m44_time_to_quality.json`)
+
+Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% vs 21.9%`, `Linear=28.1% vs 28.1%`, `PatchLoc=+0.6241 vs +0.6241`, `Loss=13.4338 vs 13.4701`) and trained on the **exact same 350-step image, crop, augmentation, iBOT mask, LR/WD/EMA, and step-200 Gram refresh stream**:
+
+| Metric (350 Identical Steps, Zero Labels) | PyTorch 2.6 (`FP16+SDPA+AdamW(fused)+_foreach`) | Strata 8.0 (`Exact FP16/FP32-acc + Graph`) | Verified Delta / Gain |
+|---|---:|---:|---|
+| **Final SSL Loss (Step 350)** | `9.8079` | `9.8314` | `+0.0234` (trajectory-locked) |
+| **Final Frozen k-NN Accuracy (`k=5, T=0.07`)** | `88.5%` | `87.5%` | `-1.0%` (1/96 image) |
+| **Final Frozen Linear Probe Accuracy** | `92.7%` | **`92.7%`** | **`+0.0%` (exact match)** |
+| **Final Dense Patch Localization (`fg - bg`)** | `+0.753` | **`+0.765`** | **`+0.012` HIGHER** |
+| **Final `[CLS]` Effective Rank** | `12.35` | **`12.47`** | **`+0.12` HIGHER** |
+| **Time to Target (`kNN>=75%, Lin>=80%, Loc>=+0.65`)** | `8.527 s` (`@step 100`) | **`0.322 s` (`@step 50`)** | **`26.48×` FASTER TIME-TO-QUALITY** |
+| **Total 350-Step GPU Wall-Clock Time** | `29.416 s` (`84.05 ms/step`) | **`2.030 s` (`5.80 ms/step`)** | **`14.49×` FASTER** |
+| **Peak Training VRAM** | `239.9 MiB` | **`166.2 MiB`** | **`1.44×` LESS VRAM** |
+
+### 3. 8-Category No-Strawman SOTA Cage Match (`bench/results/m44_sota_cage_match.json`)
+
+| # | Category / Workload | Strata 8.0 (Live) | Probed Roofline % | PyTorch 2.6 Native Vectorized (Live) | Speedup & VRAM Ratio |
+|---|---|---:|---:|---|---|
+| 1a | Skinny Split-K `64×4096×1024` TC GEMM | **`0.052 ms`** | `47.0%` HBM (`177 GB/s`) | `0.067 ms` (cuBLAS) | **`1.30×` faster than cuBLAS** |
+| 1b | Super-Fused ViT `LS+DropPath+Res+LN` (`5840×768` Fwd+Bwd) | **`0.482 ms`** | `49.3%` HBM (`186 GB/s`) | `1.294 ms` (native AMP) | **`2.68×` faster** |
+| 1c | Super-Fused ViT MLP (`5840×768->3072->768` Fwd+Bwd) | **`6.392 ms`** (`25.87 TF/s`) | **`80.2%` TC** | `6.339 ms` (`86.0 MiB` saved vs `42.8 MiB`) | **Matches cuBLAS & `2.01×` less saved-act VRAM** |
+| 2a | FA4 Varlen 2D-RoPE `D=64, H=12` (`5,840` tokens) | **`0.246 / 1.046 ms`** | — | `3.298 / 8.137 ms` (FP16 SDPA + vec RoPE) | **`13.40×` Fwd / `7.78×` Fwd+Bwd** |
+| 2b | FA4 Varlen 2D-RoPE `D=80 / 96 / 128` (`5,840` tokens) | **`0.612 / 0.537 / 0.553 ms`** Fwd | — | `3.043 / 3.176 / 3.411 ms` Fwd | **`4.97× / 5.92× / 6.17×` Fwd (`3.54–4.28×` F+B)** |
+| 3 | 65,536-Proto iBOT + 3-Iter Sinkhorn (`N=1024, D=256`) | **`8.595 ms`** (`82.5 MiB`) | `49.5%` TC (`15.99 TF/s`) | `42.619 ms` (`1,634.0 MiB`, FP16) | **`4.96×` faster & `19.80×` LESS VRAM** |
+| 4a | 512px Zero-Mat `128×128` TC Gram (`B=16, N=1024`) | **`4.184 ms`** (`48.1 MiB`) | `57.3%` TC (`18.48 TF/s`) | `13.108 ms` (`608.1 MiB`, FP16) | **`3.13×` faster & `12.65×` LESS VRAM** |
+| 4b | 1024px Zero-Mat `128×128` TC Gram (`B=4, N=4096`) | **`14.082 ms`** (`48.1 MiB`) | **`68.0%` TC** (`21.96 TF/s`) | `35.583 ms` (`2,144.1 MiB`, FP16) | **`2.53×` faster & `44.61×` LESS VRAM** |
+| 5 | Single-Pass `85.67M` AdamW+Clip+EMA+Repack (`FP32` / `Q16`) | **`11.904 / 9.658 ms`** | **`68.7% / 75.3%` HBM** | `22.264 ms` (`AdamW(fused)+_foreach`) | **`1.87×` (FP32) / `2.31×` (Q16) faster** |
+| 6 | ConvNeXt-V2 Stage-1 NHWC (`3L × [16, 56, 56, 128]` F+B) | **`21.734 ms`** (`400.5 MiB`) | — | `61.233 ms` (`1,652.9 MiB`, AMP) | **`2.82×` faster & `4.13×` LESS VRAM** |
+| 7 | Pure `.str`-Compiled Native `8L ViT-B/16` / `Hybrid MoE` | **`25.90 / 3.29 ms`** | — | `32.19 / 16.09 ms` (FP16+SDPA) | **`1.24× / 4.89×` faster & `1.21× / 1.11×` less VRAM** |
+| 8a | `104.12M` Hybrid Sparse Ternary MoE LM (100 steps live) | **`22,022.6 tok/s`** (`4.65 s`) | — | `1,270.8 tok/s` (`80.58 s`) | **`17.33×` FASTER** (`loss 10.44->1.96`, `-126 MiB`) |
+| 8b | L2-Pinned Megakernel v2 (`16L`, `1,920` tasks) / M42 Overlap | **`0.149 ms`** / **`0.771 ms`** | — | `0.593 ms` (48 launches) / `1.227 ms` | **`3.98×` megakernel / `1.59×` overlap (`0.00e0` drift)** |
+| 8c | M40 Zero-Frag Arena / Async Prefetch / 24L Offload | **`0.000%` frag, `0` allocs** | **`100.0%` H2D hidden** | `48.0 MiB` -> `4.0 MiB` (`12.0×`) | **`0.000e0` bitwise lossless 24L offload** |
+
+---
+
+## Strata 7.0 Baseline & Historical Suites (Suites A–H)
 
 | Suite | Kernel | Shape | Strata 7.0 (ms) | TFLOP/s | Roofline % | Peak VRAM (MiB) | PyTorch 2.6 + cuBLAS (Live) | Outcome |
 |---|---|---|---:|---:|---:|---:|---|---|

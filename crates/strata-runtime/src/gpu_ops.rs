@@ -93,6 +93,14 @@ impl<'a> GpuKernelLib<'a> {
                 f
             }
         };
+        let total_threads = u64::from(grid.0)
+            * u64::from(grid.1)
+            * u64::from(grid.2)
+            * u64::from(block.0)
+            * u64::from(block.1)
+            * u64::from(block.2);
+        self.session
+            .tag_next_launch(name, 0, total_threads.saturating_mul(12));
         // SAFETY: `func` belongs to `self.module` on `self.session` and `params` matches the kernel ABI.
         unsafe {
             self.session.launch_function_on_stream(
@@ -162,6 +170,14 @@ impl<'a> GpuKernelLib<'a> {
                 f
             }
         };
+        let total_threads = u64::from(grid.0)
+            * u64::from(grid.1)
+            * u64::from(grid.2)
+            * u64::from(block.0)
+            * u64::from(block.1)
+            * u64::from(block.2);
+        self.session
+            .tag_next_launch(name, 0, total_threads.saturating_mul(12));
         // SAFETY: `func` belongs to `self.vision_module` on `self.session` and matches the kernel ABI.
         unsafe {
             self.session.launch_function_on_stream(
@@ -195,6 +211,18 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pk as *mut u32).cast(),
             (&mut pn as *mut u32).cast(),
         ];
+        let (m64, k64, n64) = (u64::from(m), u64::from(k), u64::from(n));
+        self.session.tag_next_launch(
+            "strata_rt_gemm",
+            2_u64
+                .saturating_mul(m64)
+                .saturating_mul(k64)
+                .saturating_mul(n64),
+            m64.saturating_mul(k64)
+                .saturating_add(k64.saturating_mul(n64))
+                .saturating_add(m64.saturating_mul(n64))
+                .saturating_mul(4),
+        );
         self.launch(
             "strata_rt_gemm",
             (n.div_ceil(128), m.div_ceil(128), 1),
@@ -227,6 +255,18 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pk as *mut u32).cast(),
             (&mut pn as *mut u32).cast(),
         ];
+        let (m64, k64, n64) = (u64::from(m), u64::from(k), u64::from(n));
+        self.session.tag_next_launch(
+            "strata_rt_t158",
+            2_u64
+                .saturating_mul(m64)
+                .saturating_mul(k64)
+                .saturating_mul(n64),
+            m64.saturating_mul(k64)
+                .saturating_mul(4)
+                .saturating_add(k64.saturating_mul(n64) / 4)
+                .saturating_add(m64.saturating_mul(n64).saturating_mul(4)),
+        );
         self.launch(
             "strata_rt_t158",
             (n.div_ceil(64), m.div_ceil(64), 1),

@@ -452,6 +452,13 @@ pub(crate) fn launch_elem_cluster(
     }
 
     if n > 0 {
+        let est_flops = (n as u64).saturating_mul(cluster.nodes.len().max(1) as u64);
+        let est_bytes = (n as u64)
+            .saturating_mul((cluster.inputs.len() + cluster.outputs.len()) as u64)
+            .saturating_mul(4);
+        kernels
+            .session
+            .tag_next_launch(&cluster.symbol, est_flops, est_bytes);
         if use_2d {
             let cols = *out_shape.last().unwrap_or(&1).max(&1);
             let rows = n / cols;
@@ -549,6 +556,14 @@ pub(crate) fn launch_row_reduce_cluster(
     params.push((&mut cols_u32 as *mut u32).cast());
 
     if rows > 0 {
+        let elems = u64::from(rows).saturating_mul(u64::from(cols));
+        let est_flops = elems.saturating_mul(4);
+        let est_bytes = elems
+            .saturating_mul((pre_ptrs.len() + post_ptrs.len() + 1) as u64)
+            .saturating_mul(4);
+        kernels
+            .session
+            .tag_next_launch(&cluster.symbol, est_flops, est_bytes);
         // SAFETY: `func` belongs to `fused.loaded` and `params` matches `emit_fused_row_reduce_cluster`'s ABI.
         unsafe {
             kernels.session.launch_function_on_stream(
@@ -614,6 +629,29 @@ pub(crate) fn launch_tc_gemm_cluster(
     params.push((&mut pn as *mut u32).cast());
 
     if m > 0 && n > 0 {
+        let m64 = u64::from(m);
+        let k64 = u64::from(k);
+        let n64 = u64::from(n);
+        let est_flops = 2_u64
+            .saturating_mul(m64)
+            .saturating_mul(k64)
+            .saturating_mul(n64)
+            .saturating_add(
+                m64.saturating_mul(n64)
+                    .saturating_mul(cluster.epilogue_nodes.len() as u64),
+            );
+        // Fused TC GEMM loads A (m*k) & B (k*n) in f32/half and writes outputs (m*n each) + epilogue inputs
+        let est_bytes = m64
+            .saturating_mul(k64)
+            .saturating_add(k64.saturating_mul(n64))
+            .saturating_add(
+                m64.saturating_mul(n64)
+                    .saturating_mul((out_bufs.len() + epi_ptrs.len()) as u64),
+            )
+            .saturating_mul(4);
+        kernels
+            .session
+            .tag_next_launch(&cluster.symbol, est_flops, est_bytes);
         let grid_m = m.div_ceil(tile_m);
         let grid_n = n.div_ceil(tile_n);
         let grid = (grid_m.saturating_mul(8), grid_n.div_ceil(8), 1);

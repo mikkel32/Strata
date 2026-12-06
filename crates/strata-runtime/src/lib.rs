@@ -19,6 +19,7 @@ pub mod hw_probe;
 pub mod nccl;
 pub mod offload;
 pub mod pretrain;
+pub mod profiler;
 pub mod safetensors;
 pub mod sampler;
 pub mod shard;
@@ -32,7 +33,7 @@ pub use executor_fused::{CompiledFusedModule, GpuExecMode};
 pub use ffi::{CuDevicePtr, CuFunction, CuStream};
 pub use nccl::{Fsdp2Zero2Engine, MultiRankGpuGroup, OverlappedCommContext};
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fmt;
 use std::ptr;
@@ -254,6 +255,9 @@ impl Drop for SessionInner {
 pub struct CudaSession {
     pub(crate) inner: Rc<SessionInner>,
     pub device: CudaDeviceInfo,
+    pub(crate) profiler_active: Cell<bool>,
+    pub(crate) profiler_pending: RefCell<Option<(String, u64, u64)>>,
+    pub(crate) profiler_traces: RefCell<Vec<profiler::RawLaunchTrace>>,
 }
 
 impl CudaSession {
@@ -285,6 +289,9 @@ impl CudaSession {
                 alloc_calls: Cell::new(0),
             }),
             device,
+            profiler_active: Cell::new(false),
+            profiler_pending: RefCell::new(None),
+            profiler_traces: RefCell::new(Vec::new()),
         })
     }
 
@@ -314,6 +321,9 @@ impl CudaSession {
                     alloc_calls: Cell::new(0),
                 }),
                 device,
+                profiler_active: Cell::new(false),
+                profiler_pending: RefCell::new(None),
+                profiler_traces: RefCell::new(Vec::new()),
             });
         }
 
@@ -338,6 +348,9 @@ impl CudaSession {
                 alloc_calls: Cell::new(0),
             }),
             device,
+            profiler_active: Cell::new(false),
+            profiler_pending: RefCell::new(None),
+            profiler_traces: RefCell::new(Vec::new()),
         })
     }
 
@@ -915,6 +928,21 @@ impl CudaSession {
         Ok(())
     }
 
+    /// Record optional kernel metadata for the next `launch_function_on_stream` when profiling is active.
+    /// Zero allocation and zero overhead when `profiler_active` is false.
+    pub(crate) fn tag_next_launch(&self, name: &str, flops: u64, bytes: u64) {
+        if self.profiler_active.get() {
+            let mut slot = self.profiler_pending.borrow_mut();
+            if let Some((_, prev_flops, prev_bytes)) = slot.as_ref() {
+                let f = if *prev_flops > 0 { *prev_flops } else { flops };
+                let b = if *prev_bytes > 0 { *prev_bytes } else { bytes };
+                *slot = Some((name.to_owned(), f, b));
+            } else {
+                *slot = Some((name.to_owned(), flops, bytes));
+            }
+        }
+    }
+
     /// Launch a resolved `CUfunction` asynchronously onto `stream` (zero host sync,
     /// zero event creation — compatible with `cuStreamBeginCapture` CUDA Graph capture!).
     ///
@@ -931,6 +959,27 @@ impl CudaSession {
         stream: CuStream,
         kernel_params: &mut [*mut c_void],
     ) -> Result<(), RuntimeError> {
+        if !self.profiler_active.get() {
+            return check_cu("cuLaunchKernel", unsafe {
+                (self.inner.api.cu_launch_kernel)(
+                    func,
+                    grid.0,
+                    grid.1,
+                    grid.2,
+                    block.0,
+                    block.1,
+                    block.2,
+                    shared_mem_bytes,
+                    stream,
+                    kernel_params.as_mut_ptr(),
+                    ptr::null_mut(),
+                )
+            });
+        }
+        let start_ev = CudaEvent::new_timed(self)?;
+        let end_ev = CudaEvent::new_timed(self)?;
+        // SAFETY: `stream` is null or a valid `CUstream` on this session's CUDA context.
+        unsafe { start_ev.record_on_raw_stream(stream)? };
         check_cu("cuLaunchKernel", unsafe {
             (self.inner.api.cu_launch_kernel)(
                 func,
@@ -945,7 +994,27 @@ impl CudaSession {
                 kernel_params.as_mut_ptr(),
                 ptr::null_mut(),
             )
-        })
+        })?;
+        // SAFETY: `stream` is null or a valid `CUstream` on this session's CUDA context.
+        unsafe { end_ev.record_on_raw_stream(stream)? };
+        let (name, flops, bytes) = self
+            .profiler_pending
+            .borrow_mut()
+            .take()
+            .unwrap_or_else(|| ("unknown_kernel".to_owned(), 0, 0));
+        self.profiler_traces
+            .borrow_mut()
+            .push(profiler::RawLaunchTrace {
+                name,
+                grid,
+                block,
+                shared_mem_bytes,
+                flops,
+                bytes,
+                start_ev,
+                end_ev,
+            });
+        Ok(())
     }
 
     /// Launch a named kernel asynchronously onto `stream` (zero host sync).

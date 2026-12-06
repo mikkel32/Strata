@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Milestone 31 / 36 — Strata 7.0 Turnkey Headless Linux A100 / H100 / B200 Cloud Execution Engine.
+"""Milestone 31 / 36 / 44 — Strata 8.0 Turnkey Headless Linux A100 / H100 / B200 Cloud Execution Engine.
 
-Single-command runner for headless datacenter GPUs (`sm_80` A100, `sm_90`/`sm_90a` H100,
+Single-command runner for headless datacenter GPUs (`sm_80` A100, `sm_89` L40S/4090, `sm_90`/`sm_90a` H100,
 `sm_100a` B200) — and local RTX workstations — that:
-1. Auto-detects GPU architecture, VRAM, Rust toolchain, CUDA/ptxas, PyTorch, and optional Triton.
+1. Auto-detects GPU architecture, VRAM, Rust toolchain, CUDA/ptxas, PyTorch, `torch.compile`, Triton, and FlashAttention.
 2. Builds release `strata`, `strata-lsp`, and `libstrata_py.so` (`strata_py.dll` on Windows).
-3. Packages and verifies the platform `strata_torch-0.7.0-*.whl` wheel.
-4. Runs live native-silicon CUBIN & numerical parity tests (`m21`, `m27`, `m28`, `m29`, `m32`–`m35`).
-5. Runs the full Strata 7.0 LLM + Vision SSL PyTorch 2.6 Arena:
+3. Packages and verifies the platform `strata_torch-0.8.0-*.whl` wheel.
+4. Runs live native-silicon CUBIN & numerical parity tests (`m21`, `m27`–`m29`, `m32`–`m35`, `m38`–`m44`).
+5. Runs the full Strata 8.0 Total Roofline Warfare Arena (LLM + Vision SSL + ConvNeXt-V2 + FP8 + NCCL):
    - M32 Live Silicon Introspection + Evolutionary TC Superoptimizer + VRAM Budget Planner
-   - FlashAttention-2 TC (`D=64` & `D=128`, GQA, Causal, 5x MMA Bwd)
-   - Sub-1.58-Bit `BitcosSparse` MoE + Chunked TC Gated Recurrence + `gradcheck`
-   - Split-K / L2-Swizzled `128x128` TC GEMM + Fused SwiGLU + Full Hybrid Block Arena
+   - M38 FlashAttn-4 Universal `D=64..128` + Cross-Op Super-Fused ViT Blocks
+   - M39 Pure `.str`-Compiled Native ViT-B/16 & Hybrid MoE Blocks + 300-Seed TC Fuzzer
+   - M40 Zero-Fragmentation VRAM Arena + Async Pinned Prefetcher & Activation Offloader
+   - M41 ConvNeXt-V2 NHWC Super-Fused Stage + Delayed-Scaling FP8 (`e4m3`/`e5m2`)
+   - M42 L2-Pinned Persistent Megakernel v2 + Native Multi-GPU NCCL FSDP2/ZeRO-2 Overlap
+   - M43 Mega-Scale Boss Fights (131.82M ViT-B/16 B=8/16, 1.0B-live ViT-L/16, 1024px Gram, 111.3M ConvNeXt-V2-Base)
+   - M44 Built-In Roofline Profiler (`strata profile`), 350-Step Time-to-Quality Proof & 8-Category SOTA Cage Match
    - Scaled Hybrid Sparse Ternary MoE LM Training Race (`104M` -> `406M` params)
-   - M33–M35 Vision Pipeline + 65k Proto/Sinkhorn + 512px Gram + KoLeo + Fused AdamW+EMA Graph
-   - M36 Full-Scale DINOv3 Vision Arena (`ViT-B/16 B=8` on 8 GiB, `ViT-B/16 B=32` on 40 GiB A100,
-     `ViT-L/16 B=32` on 80 GiB H100/A100/B200) + 400-Step Label-Free SSL Learning Proof!
 6. Emits `bench/results/cloud_results.json` and `bench/CLOUD_ARENA_REPORT.md`.
 
 Usage:
@@ -53,6 +54,8 @@ class GpuProbe:
     has_torch: bool
     torch_version: str
     has_triton: bool
+    has_flash_attn: bool
+    has_torch_compile: bool
     has_rustc: bool
     has_ptxas: bool
     platform_os: str
@@ -115,14 +118,17 @@ def probe_environment(python_exe: str) -> GpuProbe:
     has_torch = False
     torch_ver = "not-installed"
     has_triton = False
+    has_flash_attn = False
+    has_torch_compile = False
 
     probe_code = (
         "import json\n"
-        "d = {'torch': False, 'ver': 'none', 'triton': False, 'sm': 'cpu', 'name': '', 'vram': 0.0, 'n': 0}\n"
+        "d = {'torch': False, 'ver': 'none', 'triton': False, 'flash_attn': False, 'compile': False, 'sm': 'cpu', 'name': '', 'vram': 0.0, 'n': 0}\n"
         "try:\n"
         "  import torch\n"
         "  d['torch'] = True\n"
         "  d['ver'] = torch.__version__\n"
+        "  d['compile'] = hasattr(torch, 'compile')\n"
         "  if torch.cuda.is_available():\n"
         "    maj, minr = torch.cuda.get_device_capability(0)\n"
         "    d['sm'] = f'sm_{maj}{minr}'\n"
@@ -133,6 +139,10 @@ def probe_environment(python_exe: str) -> GpuProbe:
         "try:\n"
         "  import triton\n"
         "  d['triton'] = True\n"
+        "except Exception: pass\n"
+        "try:\n"
+        "  import flash_attn\n"
+        "  d['flash_attn'] = True\n"
         "except Exception: pass\n"
         "print(json.dumps(d))\n"
     )
@@ -145,6 +155,8 @@ def probe_environment(python_exe: str) -> GpuProbe:
             has_torch = bool(info["torch"])
             torch_ver = str(info["ver"])
             has_triton = bool(info["triton"])
+            has_flash_attn = bool(info["flash_attn"])
+            has_torch_compile = bool(info["compile"]) and has_triton
             if info["sm"] != "cpu":
                 sm_arch = str(info["sm"])
                 gpu_name = str(info["name"]) or gpu_name
@@ -161,6 +173,8 @@ def probe_environment(python_exe: str) -> GpuProbe:
         has_torch=has_torch,
         torch_version=torch_ver,
         has_triton=has_triton,
+        has_flash_attn=has_flash_attn,
+        has_torch_compile=has_torch_compile,
         has_rustc=shutil.which("rustc") is not None and shutil.which("cargo") is not None,
         has_ptxas=shutil.which("ptxas") is not None,
         platform_os=f"{platform.system()}-{platform.machine()}",
@@ -281,7 +295,7 @@ def build_execution_plan(
         plan.append(
             {
                 "id": "package_wheel",
-                "desc": "Package platform strata_torch-0.7.0 wheel & release artifacts",
+                "desc": "Package platform strata_torch-0.8.0 wheel & release artifacts",
                 "cmd": [python_exe, "tools/package_release.py", "--no-build"],
             }
         )
@@ -296,8 +310,13 @@ def build_execution_plan(
         ("m33_vision_pipeline", "M33 Zero-HBM Multi-Crop Patchify, Varlen 2D-RoPE Attn & ViT Epilogues"),
         ("m34_dinov3_losses", "M34 Zero-Mat 65k Proto/Sinkhorn, 64x64 TC Gram Anchoring & KoLeo"),
         ("m35_adamw_ema_and_graph", "M35 Single-Pass Multi-Tensor AdamW+GradClip+EMA CUBIN & Parity"),
+        ("m38_fa4_fused_blocks", "M38 FA4 Universal D=64..128 & Super-Fused ViT Epilogue/SwiGLU CUBINs"),
+        ("m39_tc_fuzzer", "M39 300-Seed Adversarial TC Fusion Fuzzer & Native .str Compiler Check"),
+        ("m40_memory_engine", "M40 Zero-Fragmentation VRAM Arena, Async Prefetcher & Activation Offloader"),
         ("m41_convnext_fp8_turbo", "M41 ConvNeXt-V2, Delayed-Scaling FP8 (sm_89..sm_100a) & Fused Repack"),
         ("m42_megakernel_distributed", "M42 L2-Pinned Persistent Megakernel v2 & FSDP2/ZeRO-2 Overlap"),
+        ("m43_q16_adamw_and_boss_fights", "M43 Q16 AdamW+EMA, Pinned Offload & Boss Fight CUBIN Parity"),
+        ("m44_profiler_and_release", "M44 Built-In Roofline & Stall Profiler (strata profile) CUBIN Stats"),
     ]:
         plan.append(
             {
@@ -317,7 +336,7 @@ def build_execution_plan(
             }
         )
 
-    # Live PyTorch 2.6 + cuBLAS + optional Triton/torch.compile Arena suites (LLM + Vision SSL)
+    # Live PyTorch 2.6 + cuBLAS + optional Triton/torch.compile/FlashAttn Arena suites (LLM + Vision SSL)
     for step_id, desc, script in [
         ("race_flash_attn_tc", "Live Strata TC FlashAttn-2 vs PyTorch SDPA race", "bench/suites/race_flash_attn_tc.py"),
         ("race_m28_bitcos_recurrence", "Live BitcosSparse MoE & Chunked TC Recurrence race + gradcheck", "bench/suites/race_m28_bitcos_and_recurrence.py"),
@@ -326,7 +345,11 @@ def build_execution_plan(
         ("race_m33_vision_pipeline", "Live M33 Multi-Crop Patchify + Varlen 2D-RoPE Attn + Epilogues", "bench/suites/race_m33_vision_pipeline.py"),
         ("race_m34_dinov3_losses", "Live M34 65k Proto/Sinkhorn + 512px TC Gram + KoLeo race", "bench/suites/race_m34_dinov3_losses.py"),
         ("race_m35_dinov3_graph", "Live M35 Multi-Tensor AdamW+EMA + 50-Step CUDA Graph DINOv3", "bench/suites/race_m35_dinov3_graph.py"),
+        ("race_m38_fa4_vit", "Live M38 FA4 Universal D=64..128 & 12L ViT-B/16 Super-Fused Race", "bench/suites/race_m38_fa4_and_vit_blocks.py"),
+        ("race_m39_native_str", "Live M39 Pure .str Native 8L ViT-B/16 & Hybrid MoE Block Race", "bench/suites/race_m39_native_str_blocks.py"),
+        ("race_m40_memory_engine", "Live M40 Zero-Frag VRAM Arena + Async Prefetcher + 24L Offload", "bench/suites/race_m40_memory_engine.py"),
         ("race_m41_convnext_fp8", "Live M41 ConvNeXt-V2 NHWC Fused Block Race & Delayed-Scaling FP8", "bench/suites/race_m41_convnext_and_fp8.py"),
+        ("race_m43_boss_fights", "Live M43 Mega-Scale Boss Fights (ViT-B/L, 1024px Gram, ConvNeXt-V2-Base)", "bench/suites/race_m43_boss_fights.py"),
     ]:
         plan.append({"id": step_id, "desc": desc, "cmd": [python_exe, script]})
 
@@ -414,6 +437,20 @@ def build_execution_plan(
             "cmd": [python_exe, "examples/train_dinov3_vision.py"],
         }
     )
+    plan.append(
+        {
+            "id": "proof_m44_time_to_quality",
+            "desc": "Live M44 Strict Identical-Weight 350-Step Time-to-Target-Quality DINOv3 Proof",
+            "cmd": [python_exe, "bench/time_to_quality_dinov3.py"],
+        }
+    )
+    plan.append(
+        {
+            "id": "cage_m44_sota_match",
+            "desc": "Live M44 8-Category No-Strawman SOTA Cage Match + Roofline Profiler",
+            "cmd": [python_exe, "bench/sota_cage_match.py"],
+        }
+    )
     return plan
 
 
@@ -426,10 +463,10 @@ def render_cloud_report(
     """Render structured `bench/CLOUD_ARENA_REPORT.md` from collected JSON artifacts."""
     v_preset = vision_preset or select_vision_preset(probe.vram_gib, probe.sm_arch)
     lines = [
-        f"# Strata 7.0 — Cloud Silicon Arena Report ({probe.gpu_name})",
+        f"# Strata 8.0 — Cloud Silicon Arena Report ({probe.gpu_name})",
         "",
         f"- **GPU:** `{probe.gpu_name}` (`{probe.sm_arch}`, `{probe.vram_gib:.2f} GiB`, `{probe.gpu_count}x`)",
-        f"- **Host OS:** `{probe.platform_os}` | **PyTorch:** `{probe.torch_version}` | **Triton:** `{probe.has_triton}`",
+        f"- **Host OS:** `{probe.platform_os}` | **PyTorch:** `{probe.torch_version}` | **Triton:** `{probe.has_triton}` | **torch.compile:** `{probe.has_torch_compile}` | **FlashAttn:** `{probe.has_flash_attn}`",
         f"- **Hybrid LM Preset:** `{preset.name}` (`~{preset.est_params_m:.1f}M` params, `B={preset.batch}, T={preset.seq}, steps={preset.steps}`)",
         f"- **DINOv3 Vision Preset:** `{v_preset.name}` (`~{v_preset.est_params_m:.1f}M` params, `ViT-{v_preset.depth}L D={v_preset.embed_dim}, B={v_preset.batch} x 10 crops`)",
         "",
@@ -502,8 +539,16 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
         "bench/suites/race_m33_vision_pipeline.py",
         "bench/suites/race_m34_dinov3_losses.py",
         "bench/suites/race_m35_dinov3_graph.py",
+        "bench/suites/race_m38_fa4_and_vit_blocks.py",
+        "bench/suites/race_m39_native_str_blocks.py",
+        "bench/suites/race_m40_memory_engine.py",
+        "bench/suites/race_m41_convnext_and_fp8.py",
+        "bench/suites/race_m42_nccl_overlap.py",
+        "bench/suites/race_m43_boss_fights.py",
         "bench/train_pytorch_vs_strata.py",
         "bench/train_dinov3_vs_pytorch.py",
+        "bench/time_to_quality_dinov3.py",
+        "bench/sota_cage_match.py",
         "examples/train_dinov3_vision.py",
         "crates/strata-cli/tests/m21_hopper_blackwell.rs",
         "crates/strata-cli/tests/m27_flash_attn_tc.rs",
@@ -513,6 +558,13 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
         "crates/strata-cli/tests/m33_vision_pipeline.rs",
         "crates/strata-cli/tests/m34_dinov3_losses.rs",
         "crates/strata-cli/tests/m35_adamw_ema_and_graph.rs",
+        "crates/strata-cli/tests/m38_fa4_fused_blocks.rs",
+        "crates/strata-cli/tests/m39_tc_fuzzer.rs",
+        "crates/strata-cli/tests/m40_memory_engine.rs",
+        "crates/strata-cli/tests/m41_convnext_fp8_turbo.rs",
+        "crates/strata-cli/tests/m42_megakernel_distributed.rs",
+        "crates/strata-cli/tests/m43_q16_adamw_and_boss_fights.rs",
+        "crates/strata-cli/tests/m44_profiler_and_release.rs",
     ]
     missing = [rel for rel in required_files if not (ROOT / rel).is_file()]
     if missing:
@@ -535,7 +587,7 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
     assert v80.name == "dinov3-vit-l16-b32-80gb"
 
     plan = build_execution_plan(probe, python_exe, p80, v80)
-    assert len(plan) >= 18, f"expected >= 18 cloud steps, got {len(plan)}"
+    assert len(plan) >= 30, f"expected >= 30 cloud steps, got {len(plan)}"
 
     sample_md = render_cloud_report(
         probe,
@@ -543,7 +595,7 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
         [{"id": s["id"], "desc": s["desc"], "status": "DRY_RUN", "elapsed_s": 0.0} for s in plan],
         vision_preset=v80,
     )
-    assert "# Strata 7.0 — Cloud Silicon Arena Report" in sample_md
+    assert "# Strata 8.0 — Cloud Silicon Arena Report" in sample_md
     print(
         f"OK: headless_cloud --local-check verified ({len(required_files)} assets, "
         f"3 LM + 3 DINOv3 presets [{v8.name}, {v40.name}, {v80.name}], {len(plan)} steps, probe={probe.gpu_name}/{probe.sm_arch})",
@@ -553,7 +605,7 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Strata 7.0 Turnkey Headless Linux A100/H100/B200 Cloud Engine")
+    ap = argparse.ArgumentParser(description="Strata 8.0 Turnkey Headless Linux A100/H100/B200 Cloud Engine")
     ap.add_argument("--dry-run", action="store_true", help="Print detected GPU + full execution plan and exit")
     ap.add_argument("--local-check", action="store_true", help="Validate scripts, presets, and renderer locally")
     ap.add_argument("--skip-build", action="store_true", help="Reuse already-built release binaries")
@@ -588,7 +640,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     print(
-        f"=== Strata 7.0 Headless Cloud Run: {probe.gpu_name} ({probe.sm_arch}, {probe.vram_gib:.1f} GiB) | "
+        f"=== Strata 8.0 Headless Cloud Run: {probe.gpu_name} ({probe.sm_arch}, {probe.vram_gib:.1f} GiB) | "
         f"lm={preset.name} | vision={vision_preset.name} ===",
         flush=True,
     )

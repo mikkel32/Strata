@@ -6,20 +6,20 @@
       "strata": {
         "status": "ok",
         "params_m": 131.82,
-        "step_ms": 202.31,
-        "images_per_sec": 39.54,
-        "crops_per_sec": 395.4,
-        "peak_vram_mib": 2730.4,
-        "achieved_tflops": 21.85,
-        "pct_probed_tc_ceiling": 67.7,
+        "step_ms": 201.69,
+        "images_per_sec": 39.66,
+        "crops_per_sec": 396.6,
+        "peak_vram_mib": 2731.4,
+        "achieved_tflops": 21.91,
+        "pct_probed_tc_ceiling": 67.9,
         "last_loss": 22.9824
       },
       "pytorch": {
         "status": "ok",
         "params_m": 131.82,
-        "step_ms": 408.52,
-        "images_per_sec": 19.58,
-        "crops_per_sec": 195.8,
+        "step_ms": 407.31,
+        "images_per_sec": 19.64,
+        "crops_per_sec": 196.4,
         "peak_vram_mib": 5961.7,
         "last_loss": 23.8442
       },
@@ -30,9 +30,9 @@
       "strata": {
         "status": "ok",
         "params_m": 131.82,
-        "step_ms": 499.66,
-        "images_per_sec": 32.02,
-        "crops_per_sec": 320.2,
+        "step_ms": 492.57,
+        "images_per_sec": 32.48,
+        "crops_per_sec": 324.8,
         "peak_vram_mib": 2881.4,
         "last_loss": 23.1237
       },
@@ -58,16 +58,16 @@
       "losses": [
         23.252,
         23.1383,
-        23.0515,
-        22.9834,
-        22.9187
+        23.0516,
+        22.9835,
+        22.9189
       ],
       "grad_norms": [
         9.2538,
-        5.3749,
-        3.3413,
-        2.585,
-        2.15
+        5.3733,
+        3.3497,
+        2.584,
+        2.1512
       ],
       "loss_decreased": true
     },
@@ -84,12 +84,12 @@
       "resolution": "1024x1024",
       "patches_per_crop": 4096,
       "total_tokens": 16404,
-      "step_ms": 1102.02,
-      "crops_per_sec": 3.63,
+      "step_ms": 1096.94,
+      "crops_per_sec": 3.65,
       "peak_vram_mib": 2526.0,
       "last_loss": 0.000354,
-      "last_grad_norm": 0.000237,
-      "standalone_1024px_gram_ms": 14.5,
+      "last_grad_norm": 0.000238,
+      "standalone_1024px_gram_ms": 14.42,
       "standalone_1024px_gram_extra_vram_mib": 48.1
     },
     "pytorch": {
@@ -101,16 +101,16 @@
   "boss_fight_d_convnext_v2_base": {
     "params_m": 111.31,
     "strata": {
-      "step_ms": 104.75,
+      "step_ms": 108.47,
       "peak_vram_mib": 2880.1,
-      "last_loss": 11.0766
+      "last_loss": 11.0774
     },
     "pytorch": {
-      "step_ms": 240.05,
+      "step_ms": 249.65,
       "peak_vram_mib": 4623.5,
       "last_loss": 11.1423
     },
-    "speedup": 2.29,
+    "speedup": 2.3,
     "vram_reduction_x": 1.61
   }
 }

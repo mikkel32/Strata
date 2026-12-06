@@ -1,6 +1,7 @@
 mod arena;
 mod bench;
 mod commands;
+mod profile_cmd;
 mod run_cmd;
 mod sample_cmd;
 mod train_cmd;
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
         "tune" => tune_cmd::cmd_tune(&args[1..]),
         "hw-probe" => tune_cmd::cmd_hw_probe(&args[1..]),
         "superopt" => tune_cmd::cmd_superopt(&args[1..]),
+        "profile" => profile_cmd::cmd_profile(&args[1..], use_color()),
         other => {
             eprintln!("error: unknown subcommand `{other}`\n");
             print_usage();
@@ -53,7 +55,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.5.0 (Strata 5.0 — Pretraining Engine, Distributed NCCL Collectives, TC Autotuner, PyTorch Bridge)
+strata 0.8.0 (Strata 8.0 — Total Roofline Warfare & Universal Super-Compiler)
 
 USAGE:
     strata check <file.str>                                           Parse, check, and verify TensorIR
@@ -74,6 +76,8 @@ USAGE:
     strata tune <file.str> [--kind fp32|tc|t158|jagged_moe] [--dims M=...,K=...,N=...] [--iters N] [--cache <path>]
     strata hw-probe [--force] [--json] [--cache <path>]               Probe live GPU silicon ceilings & VRAM
     strata superopt <kernel> --dims M=...,K=...,N=... [--budget-ms N] [--iters N] [--force]
+    strata profile <file.str> [--fn <name>] [--dims ...] [--iters N] [--json]
+                                                                      Live hardware roofline & stall profiler (<45% diagnostics)
     strata --help                                                     Show this help message"
     );
 }
