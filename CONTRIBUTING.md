@@ -31,12 +31,12 @@ cargo test --workspace --exclude strata-cli
 cargo test -p strata-cli --lib --test suite --test m5_stdlib_sched --test m6_fmt_bench --test m7_tiny_lm
 ```
 
-### On an NVIDIA CUDA Host (Full 61-Step Silicon Gate)
+### On an NVIDIA CUDA Host (Full 77-Step Silicon Gate)
 ```bash
 python tools/gate.py
 ```
 
-`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_90`, `sm_90a`, `sm_100a`), `strata_torch` PyTorch `torch.autograd.gradcheck`, Python AST checks, VS Code extension integrity, and release packaging.
+`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_90a`, `sm_100a`), `strata_torch` PyTorch `torch.autograd.gradcheck`, 300-seed TC differential fuzzing, Python AST checks, VS Code extension integrity, and release packaging.
 
 ### Building Release Artifacts
 ```bash

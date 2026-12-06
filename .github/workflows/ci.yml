@@ -39,7 +39,7 @@ jobs:
       - name: Zero-stub & unsafe_code lint audit
         shell: bash
         run: |
-          python3 - <<'PY'
+          python - <<'PY'
           import pathlib, re, sys
           root = pathlib.Path(".")
           pattern = re.compile(r"\b(todo|unimplemented)!\s*\(")
@@ -72,8 +72,8 @@ jobs:
       - name: Python AST syntax & VS Code extension audit
         shell: bash
         run: |
-          python3 - <<'PY'
-          import ast, json, pathlib, sys
+          python - <<'PY'
+          import ast, json, pathlib
           root = pathlib.Path(".")
           py_files = (
               sorted((root / "python").rglob("*.py"))
@@ -135,6 +135,7 @@ jobs:
           --test m16_gpu_sample
           --test m18_fusion_cuda_graph_megakernel
           --test m20_chunked_ce_and_autotune
+          --test m41_convnext_fp8_turbo
 
       - name: Build CLI, LSP & C-ABI cdylib
         run: cargo build -p strata-cli -p strata-lsp -p strata-py
@@ -149,14 +150,18 @@ jobs:
           fi
 
           "$STRATA" check examples/matmul.str
+          "$STRATA" check examples/dinov3_block_native.str
+          "$STRATA" check examples/hybrid_moe_block_native.str
           "$STRATA" ir examples/matmul.str > /dev/null
           "$STRATA" run examples/matmul.str --device cpu > /dev/null
           "$STRATA" grad examples/autodiff_mlp.str --fn mlp_loss --vram-cap 300 > /dev/null
           "$STRATA" roofline examples/matmul.str --fn matmul_silu_bf16 --target a100 --dims M=4096,K=4096,N=4096 > /dev/null
+          "$STRATA" roofline examples/moe_ep_distributed.str --fn ep_moe_distributed_loss --target h100 --world-size 4 --nvlink > /dev/null
           "$STRATA" opt examples/matmul.str --tile --target h100 --dims M=4096,K=4096,N=4096 > /dev/null
           "$STRATA" run examples/moe_jagged.str --device cpu > /dev/null
           "$STRATA" grad examples/moe_jagged.str --fn moe_loss > /dev/null
           "$STRATA" emit-ptx examples/matmul.str --target sm_80 --dims M=4096,K=4096,N=4096 > /dev/null
+          "$STRATA" emit-ptx examples/matmul.str --target sm_89 --dims M=2048,K=2048,N=2048 > /dev/null
           "$STRATA" emit-ptx examples/matmul.str --target sm_90a --dims M=2048,K=2048,N=2048 > /dev/null
           "$STRATA" emit-ptx examples/matmul.str --target sm_100a --dims M=2048,K=2048,N=2048 > /dev/null
           "$STRATA" emit-ptx examples/moe_jagged.str --target sm_90 > /dev/null

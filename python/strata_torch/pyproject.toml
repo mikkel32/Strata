@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "strata-torch"
-version = "0.7.0"
+version = "0.8.0"
 description = "Zero-copy CUDA & PyTorch torch.library.custom_op bridge for the Strata pure-Rust GPU compiler"
 readme = "../../README.md"
 requires-python = ">=3.10"

@@ -13,7 +13,7 @@ Official self-contained Visual Studio Code extension for **Strata (`.str`)** pro
    ```
 2. Install the packaged extension in VS Code:
    ```bash
-   code --install-extension dist/strata-lang-0.7.0.vsix
+   code --install-extension dist/strata-lang-0.8.0.vsix
    ```
 
 ## Settings
