@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "strata-torch"
-version = "0.9.0"
-description = "Zero-copy CUDA & PyTorch torch.library.custom_op bridge for the Strata pure-Rust GPU compiler"
+version = "1.0.0"
+description = "Zero-copy CUDA, PyTorch custom_op & torch.compile(backend='strata') bridge for Strata v1.0.0 (Project OMNISCIENCE)"
 readme = "../../README.md"
 requires-python = ">=3.10"
 license = { text = "MIT OR Apache-2.0" }

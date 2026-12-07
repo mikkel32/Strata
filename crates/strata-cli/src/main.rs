@@ -33,6 +33,10 @@ fn main() -> ExitCode {
             print_usage();
             ExitCode::SUCCESS
         }
+        "-V" | "--version" | "version" => {
+            println!("strata 1.0.0 (Strata 10.0 — Project OMNISCIENCE)");
+            ExitCode::SUCCESS
+        }
         "check" => cmd_check(&args[1..]),
         "fmt" => commands::cmd_fmt(&args[1..], use_color()),
         "ir" => cmd_ir(&args[1..]),
@@ -65,7 +69,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 0.9.0 (Strata 9.0 — Project HYPERION)
+strata 1.0.0 (Strata 10.0 — Project OMNISCIENCE)
 
 USAGE:
     strata check <file.str>                                           Parse, check, and verify TensorIR

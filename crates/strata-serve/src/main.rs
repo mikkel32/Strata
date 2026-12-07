@@ -29,7 +29,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--version" => {
-                println!("strata-serve 0.9.0 (Strata 9.0 — Project HYPERION)");
+                println!("strata-serve 1.0.0 (Strata 10.0 — Project OMNISCIENCE)");
                 return ExitCode::SUCCESS;
             }
             "--model" => {
@@ -258,7 +258,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata-serve 0.9.0 (Strata — Pure-Rust OpenAI + Anthropic + Hybrid Prefix Cache Server)
+strata-serve 1.0.0 (Strata 10.0 — Project OMNISCIENCE Universal Inference Server)
 
 USAGE:
     strata-serve --model <model.stpk> [--host 127.0.0.1] [--port 8080]

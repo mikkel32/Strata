@@ -8,27 +8,27 @@
     {
       "seq_len": 16384,
       "n_heads": 64,
-      "pytorch_uncompressed_ms": 2.1552,
-      "strata_flash_mla_fp16_ms": 0.2682,
-      "strata_flash_mla_fp8_ms": 0.3049,
-      "speedup_fp16": 8.04,
-      "speedup_fp8": 7.07,
+      "pytorch_uncompressed_ms": 2.229,
+      "strata_flash_mla_fp16_ms": 0.284,
+      "strata_flash_mla_fp8_ms": 0.3232,
+      "speedup_fp16": 7.85,
+      "speedup_fp8": 6.9,
       "kv_cache_cut_fp16": 35.56,
       "kv_cache_cut_fp8": 63.6
     },
     {
       "seq_len": 32768,
       "n_heads": 64,
-      "pytorch_uncompressed_ms": 4.2727,
-      "strata_flash_mla_fp16_ms": 0.5142,
-      "strata_flash_mla_fp8_ms": 0.5905,
-      "speedup_fp16": 8.31,
-      "speedup_fp8": 7.24,
+      "pytorch_uncompressed_ms": 4.4652,
+      "strata_flash_mla_fp16_ms": 0.5297,
+      "strata_flash_mla_fp8_ms": 0.5928,
+      "speedup_fp16": 8.43,
+      "speedup_fp8": 7.53,
       "kv_cache_cut_fp16": 35.56,
       "kv_cache_cut_fp8": 63.6
     }
   ],
-  "context_128k_live_ms": 2.0,
+  "context_128k_live_ms": 2.009,
   "context_128k_kv_mib": 144.0,
   "hard_gate_m57a_passed": true
 }

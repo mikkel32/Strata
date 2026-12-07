@@ -52,7 +52,7 @@
       "patterns": [
         {
           "name": "entity.name.tag.decorator.strata",
-          "match": "@(?:step|megakernel|grad)\\b"
+          "match": "@(?:step|megakernel|target|grad)\\b"
         }
       ]
     },
@@ -75,7 +75,7 @@
       "patterns": [
         {
           "name": "keyword.control.strata",
-          "match": "\\b(?:fn|let|return|for|in|step|init|yield|use|pipe|top_k|vram_cap|stages)\\b"
+          "match": "\\b(?:fn|let|return|for|in|step|init|yield|static_assert|use|pipe|top_k|vram_cap|stages)\\b"
         }
       ]
     },

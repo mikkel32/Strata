@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 120
+TOTAL_STEPS = 121
 
 
 def check_no_stubs() -> bool:
@@ -1098,6 +1098,10 @@ def main() -> int:
             f"[114/{TOTAL_STEPS}] M65 THE UNIVERSAL SINGULARITY CRUCIBLE (All 6 Live Silicon Pillars -> universal_crucible_v1.json)",
             [torch_python, "bench/universal_crucible_v1.py"],
         ),
+        (
+            f"[115/{TOTAL_STEPS}] M66 Unified Cloud & Metal 4 Arena (`tools/strata_cloud_arena.py --local-check --dry-run`)",
+            [sys.executable, "tools/strata_cloud_arena.py", "--local-check", "--dry-run"],
+        ),
     ]
 
     for label, cmd in steps:
@@ -1227,7 +1231,7 @@ def check_v2_release_binaries() -> bool:
 
 def check_m26_release_package() -> bool:
     """Verify packaged Strata release artifacts in dist/ (binaries, PEP 427 wheel, OPC VSIX)."""
-    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26/M31/M36/M44/M54 Strata release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
+    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26/M31/M36/M44/M54/M66 Strata v1.0.0 release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
     print(f"\n==> {label}", flush=True)
     dist_dir = ROOT / "dist"
     if not dist_dir.is_dir():

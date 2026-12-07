@@ -18,13 +18,13 @@
       128
     ],
     "depth": 3,
-    "pytorch_fp32_ms": 65.093,
+    "pytorch_fp32_ms": 68.046,
     "pytorch_fp32_act_vram_mib": 1612.5,
-    "pytorch_amp_ms": 59.772,
+    "pytorch_amp_ms": 61.101,
     "pytorch_amp_act_vram_mib": 1639.7,
-    "strata_ms": 13.769,
+    "strata_ms": 14.388,
     "strata_act_vram_mib": 388.2,
-    "speedup_vs_amp": 4.34,
+    "speedup_vs_amp": 4.25,
     "vram_ratio_vs_amp": 4.22
   },
   "fp8_delayed_scaling": {

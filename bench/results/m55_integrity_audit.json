@@ -11,25 +11,25 @@
   "adaptive_spec_gate_m55a": {
     "distinct_16l_vram_bytes": 34603008,
     "step_latencies_ms": {
-      "1": 0.4486,
-      "2": 0.444,
-      "4": 0.4524,
-      "8": 0.4717,
-      "16": 0.8336
+      "1": 0.5129,
+      "2": 0.4641,
+      "4": 0.458,
+      "8": 0.4768,
+      "16": 0.8771
     },
     "regimes": [
       {
         "regime": "prose_15pct",
         "p_accept": 0.15,
-        "raw_w1_tps": 2229.1,
-        "fixed_w8_tps": 2542.9,
-        "adaptive_tps": 2585.2,
-        "adaptive_vs_raw": 1.16,
-        "fixed_w8_vs_raw": 1.141,
+        "raw_w1_tps": 1949.7,
+        "fixed_w8_tps": 2500.6,
+        "adaptive_tps": 2579.8,
+        "adaptive_vs_raw": 1.323,
+        "fixed_w8_vs_raw": 1.283,
         "width_histogram": {
           "1": 0,
-          "2": 332,
-          "4": 358,
+          "2": 0,
+          "4": 676,
           "8": 1,
           "16": 0
         },
@@ -38,11 +38,11 @@
       {
         "regime": "chat_50pct",
         "p_accept": 0.5,
-        "raw_w1_tps": 2229.1,
-        "fixed_w8_tps": 4107.8,
-        "adaptive_tps": 6309.9,
-        "adaptive_vs_raw": 2.831,
-        "fixed_w8_vs_raw": 1.843,
+        "raw_w1_tps": 1949.7,
+        "fixed_w8_tps": 4063.7,
+        "adaptive_tps": 6203.8,
+        "adaptive_vs_raw": 3.182,
+        "fixed_w8_vs_raw": 2.084,
         "width_histogram": {
           "1": 0,
           "2": 0,
@@ -55,11 +55,11 @@
       {
         "regime": "code_json_85pct",
         "p_accept": 0.85,
-        "raw_w1_tps": 2229.1,
-        "fixed_w8_tps": 9784.3,
-        "adaptive_tps": 10599.1,
-        "adaptive_vs_raw": 4.755,
-        "fixed_w8_vs_raw": 4.389,
+        "raw_w1_tps": 1949.7,
+        "fixed_w8_tps": 9679.3,
+        "adaptive_tps": 10290.0,
+        "adaptive_vs_raw": 5.278,
+        "fixed_w8_vs_raw": 4.965,
         "width_histogram": {
           "1": 0,
           "2": 0,
@@ -73,9 +73,9 @@
     "passed": true
   },
   "gpu_grammar_gate_m55b": {
-    "standalone_mask_248k_us": 3.36,
-    "fused_w4_lm_head_unmasked_248k_us": 870.77,
-    "fused_w4_lm_head_grammar_248k_us": 159.46,
+    "standalone_mask_248k_us": 3.33,
+    "fused_w4_lm_head_unmasked_248k_us": 901.08,
+    "fused_w4_lm_head_grammar_248k_us": 168.57,
     "nested_json_schemas_valid": "50/50",
     "spec_m8_composition_valid": true,
     "passed": true

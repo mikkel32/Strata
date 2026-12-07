@@ -1079,3 +1079,13 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   4. **Self-Evolving Compiler (`strata evolve --generations 6`):** Cold Gen-0 `221.50 us` -> Evolved `30.72 us` (`7.21×`), `0 B` spills, `0.00e0` FP64 parity.
   5. **Universal 4-Backend Compilation & `strata doctor`:** 4/4 backends (PTX, Metal 4, SPIR-V 1.6, SIMD-CPU), 6/6 live zero-spill ELF64 CUBIN architectures (`sm_75..sm_100a`), same `.str` -> MSL 4.0 + binary SPIR-V 1.6.
   6. **Zero-Quality-Sacrifice Audit Ledger:** `strata-zip v2` `0.00e0`, DeltaNet rollback `0.00e0`, FWHT group-32 outlier W4 `KL = 0.00790 < 0.01`.
+
+
+## 67. Milestone 66 — Unified Cloud + macOS Metal 4 Arena & `Strata v1.0.0` Production Graduation
+
+- **Unified Multi-Hardware Arena (`tools/strata_cloud_arena.py`):**
+  - Single turnkey runner supporting NVIDIA (`rtx2070s`, `l4`, `a100`, `h100`, `b200`, `rtx5090`) and Apple Silicon (`m6-metal4`) profiles with `--local-check --dry-run` gated across all platforms.
+- **Strata `v1.0.0` Production Release Packaging (`tools/package_release.py` -> `dist/`):**
+  - Workspace bumped cleanly to `version = "1.0.0"` across all 15 Rust crates, `strata --version`, `strata-serve --version`, `strata-lsp`, `python/strata_torch/pyproject.toml`, and `editors/vscode-strata/package.json` (TextMate grammar updated with `@target` & `static_assert`).
+  - Verified SHA-256 `dist/` release artifacts: `strata.exe`, `strata-lsp.exe`, `strata-serve.exe`, `strata_py.dll`, `strata_torch-1.0.0-py3-none-win_amd64.whl` (bundling all 16 Python modules + `strata_py.dll` with verified PEP 427 `RECORD`), `strata-lang-1.0.0.vsix`, and `SHA256SUMS.txt`.
+  - Live `pip install --force-reinstall --no-deps dist/strata_torch-1.0.0-py3-none-win_amd64.whl` verified end-to-end with `torch.compile(..., backend="strata")` and `dist/strata.exe doctor`.

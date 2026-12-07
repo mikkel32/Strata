@@ -53,7 +53,7 @@ impl LspServer {
                         "serverInfo",
                         JsonValue::obj(vec![
                             ("name", JsonValue::Str("strata-lsp".to_owned())),
-                            ("version", JsonValue::Str("0.1.0".to_owned())),
+                            ("version", JsonValue::Str("1.0.0".to_owned())),
                         ]),
                     ),
                 ]);
