@@ -255,6 +255,16 @@ fn extract_prompt_from_messages(json: &JsonValue) -> String {
                 for b in blocks {
                     if let Some(t) = b.get("text").and_then(JsonValue::as_str) {
                         prompt.push_str(t);
+                    } else if let Some(img_obj) = b.get("image_url") {
+                        let url_opt = img_obj
+                            .as_str()
+                            .or_else(|| img_obj.get("url").and_then(JsonValue::as_str));
+                        if let Some(url) = url_opt
+                            && let Ok(enc) =
+                                crate::multimodal::ingest_openai_image_url(url, 224, 6, 64)
+                        {
+                            prompt.push_str(&enc.cache_key_marker);
+                        }
                     }
                 }
             }

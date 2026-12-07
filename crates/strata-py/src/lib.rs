@@ -3007,3 +3007,358 @@ pub unsafe extern "C" fn strata_py_ep_alltoall_dispatch(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// Milestone 60: FP32 AdaLN-Zero Forward (`LayerNorm(x) * (1 + scale) + shift`).
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dit_adaln_mod_f32(
+    x: u64,
+    shift: u64,
+    scale: u64,
+    y: u64,
+    mean: u64,
+    rstd: u64,
+    b: u32,
+    n: u32,
+    d: u32,
+    eps: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .dit_adaln_mod_f32_async(strata_runtime::qwen4_ops::DitAdaLnModArgs {
+                x,
+                shift,
+                scale,
+                y,
+                mean,
+                rstd,
+                b,
+                n,
+                d,
+                eps,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 60: FP32 AdaLN-Zero Analytical Backward.
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dit_adaln_mod_bwd_f32(
+    dy: u64,
+    x: u64,
+    scale: u64,
+    mean: u64,
+    rstd: u64,
+    dx: u64,
+    dshift: u64,
+    dscale: u64,
+    b: u32,
+    n: u32,
+    d: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res =
+            st.kernels
+                .dit_adaln_mod_bwd_f32_async(strata_runtime::qwen4_ops::DitAdaLnModBwdArgs {
+                    dy,
+                    x,
+                    scale,
+                    mean,
+                    rstd,
+                    dx,
+                    dshift,
+                    dscale,
+                    b,
+                    n,
+                    d,
+                });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 60: FP32 Gated Residual Forward (`x + gate * y`).
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dit_gated_res_f32(
+    x: u64,
+    y: u64,
+    gate: u64,
+    out: u64,
+    b: u32,
+    n: u32,
+    d: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .dit_gated_res_f32_async(strata_runtime::qwen4_ops::DitGatedResArgs {
+                x_or_dout: x,
+                y,
+                gate,
+                out_or_dx: out,
+                dy: 0,
+                dgate: 0,
+                b,
+                n,
+                d,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 60: FP32 Gated Residual Backward.
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dit_gated_res_bwd_f32(
+    dout: u64,
+    y: u64,
+    gate: u64,
+    dx: u64,
+    dy: u64,
+    dgate: u64,
+    b: u32,
+    n: u32,
+    d: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res =
+            st.kernels
+                .dit_gated_res_bwd_f32_async(strata_runtime::qwen4_ops::DitGatedResArgs {
+                    x_or_dout: dout,
+                    y,
+                    gate,
+                    out_or_dx: dx,
+                    dy,
+                    dgate,
+                    b,
+                    n,
+                    d,
+                });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 60: Single-Pass FP16 AdaLN-Zero Forward.
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dit_adaln_mod_f16(
+    x: u64,
+    shift: u64,
+    scale: u64,
+    y: u64,
+    b: u32,
+    n: u32,
+    d: u32,
+    eps: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .dit_adaln_mod_f16_async(strata_runtime::qwen4_ops::DitAdaLnModArgs {
+                x,
+                shift,
+                scale,
+                y,
+                mean: 0,
+                rstd: 0,
+                b,
+                n,
+                d,
+                eps,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 60: Super-Fused FP16 `x_next = x + gate*y` + `out_mod = AdaLN(x_next, shift2, scale2)`.
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dit_gated_res_adaln_f16(
+    x: u64,
+    y: u64,
+    gate: u64,
+    shift2: u64,
+    scale2: u64,
+    x_next: u64,
+    out_mod: u64,
+    b: u32,
+    n: u32,
+    d: u32,
+    eps: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dit_gated_res_adaln_f16_async(
+            strata_runtime::qwen4_ops::DitGatedResAdaLnF16Args {
+                x,
+                y,
+                gate,
+                shift2,
+                scale2,
+                x_next,
+                out_mod,
+                b,
+                n,
+                d,
+                eps,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 60: Fused 3D Spatio-Temporal Axial RoPE (`is_f16 != 0` -> FP16, `0` -> FP32).
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dit_rope3d(
+    q: u64,
+    k: u64,
+    cos3d: u64,
+    sin3d: u64,
+    bh: u32,
+    n: u32,
+    dh: u32,
+    is_f16: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dit_rope3d_async(
+            strata_runtime::qwen4_ops::DitRope3dArgs {
+                q,
+                k,
+                cos3d,
+                sin3d,
+                bh,
+                n,
+                dh,
+            },
+            is_f16 != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 60: Fused Flow-Matching CFG + Euler Step (`is_f16 != 0` -> FP16, `0` -> FP32).
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dit_flow_cfg_euler(
+    x: u64,
+    v_uncond: u64,
+    v_cond: u64,
+    x_out: u64,
+    n_elems: u32,
+    cfg: f32,
+    dt: f32,
+    is_f16: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dit_flow_cfg_euler_async(
+            strata_runtime::qwen4_ops::DitFlowCfgEulerArgs {
+                x,
+                v_uncond,
+                v_cond,
+                x_out,
+                n_elems,
+                cfg,
+                dt,
+            },
+            is_f16 != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 60: Tensor Core Block-Sparse / Sliding-3D Video FlashAttention (`D_h = 64` FP16).
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_dit_video_flash_attn_f16(
+    q: u64,
+    k: u64,
+    v: u64,
+    out: u64,
+    bh: u32,
+    n: u32,
+    tokens_per_frame: u32,
+    frame_window: u32,
+    scale: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.dit_video_flash_attn_f16_async(
+            strata_runtime::qwen4_ops::DitVideoFlashAttnArgs {
+                q,
+                k,
+                v,
+                out,
+                bh,
+                n,
+                tokens_per_frame,
+                frame_window,
+                scale,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

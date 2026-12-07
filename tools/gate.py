@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 108
+TOTAL_STEPS = 110
 
 
 def check_no_stubs() -> bool:
@@ -1002,6 +1002,23 @@ def main() -> int:
         (
             f"[102/{TOTAL_STEPS}] M59 Live RTX 2070 SUPER P2P AllReduce (<20us One-Shot, Two-Shot, >=1.5x Fused AR+RMSNorm) & Async EP Overlap Race",
             [torch_python, "bench/suites/race_m59_p2p_allreduce_and_ep.py"],
+        ),
+        (
+            f"[103/{TOTAL_STEPS}] M60 Any-Res VLM HTTP/SSE + Image-Prefix Radix Cache & 11-Kernel Video-DiT 6-Arch 0-Spill CUBINs",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m60_multimodal_dit",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[104/{TOTAL_STEPS}] M60 Live RTX 2070 SUPER Video-DiT / Flux Race (3/3 gradcheck, 3.4x TC Video FA, 5.8x 12L DiT, 2.8x Less VRAM)",
+            [torch_python, "bench/suites/race_m60_dit_and_vlm.py"],
         ),
     ]
 

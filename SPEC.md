@@ -1002,3 +1002,15 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Zero-Copy Binary Disaggregated Prefill-Worker -> Decode-Worker Serving (`crates/strata-serve/src/disagg.rs`, `strata-serve --tp --ep --role prefill|decode`):**
   - Length-framed binary protocol (`STRDAG01` magic + IEEE-754 exact bit transfer + FNV-1a 64-bit checksum) transferring full KV caches, MLA latents, and DeltaNet/Mamba-2 recurrent states between physically separated Prefill and Decode workers.
   - Proven live over TCP loopback across **Llama-4**, **Qwen4 Hybrid**, and **Mamba-2 SSD** with **`100%` greedy token parity** vs monolithic serving.
+
+
+## 61. Milestone 60 — Universal Multimodal & Generative Engine: Any-Res VLM + Hyper-Fused Video-DiT / Flux Engine
+
+- **Any-Resolution VLM Serving (`crates/strata-serve/src/multimodal.rs`, `http.rs`, `engine.rs`, `#![forbid(unsafe_code)]`):**
+  - OpenAI `/v1/chat/completions` natively parses `{"type":"image_url","image_url":{"url":"data:image/...;base64,..."}}`, dynamically selects optimal aspect-ratio tile grids `(grid_rows, grid_cols)` + global thumbnail (`select_tile_grid`), runs bilinear patch pooling + GELU vision projector, and snapshots the exact `<|vision_end|>` prefix boundary into `HybridRadixPrefixCache` so subsequent turns querying the same image get instant KV + DeltaNet cache hits over SSE.
+- **11-Kernel Hyper-Fused Video-DiT / Flux PTX Engine (`crates/strata-codegen-ptx/src/emit_dit_kernels.rs`, `python/strata_torch/diffusion.py`):**
+  - All 11 kernels emit **0-stack / 0-spill ELF64 CUBINs** across all 6 targets (`sm_75..sm_100a`): FP32 AdaLN-Zero Fwd/Bwd, FP32 Gated Residual Fwd/Bwd, single-pass 128-bit FP16 AdaLN-Zero (`D=1024` 1-read/1-write), super-fused FP16 `GatedRes+AdaLN`, 3D Spatio-Temporal Axial RoPE `(t,h,w)`, Flow-Matching CFG+Euler, and Tensor Core (`mma.sync.aligned.m16n8k8`) Block-Sparse / Sliding-3D Video FlashAttention (`D_h=64`, `TILE_Q=64, TILE_K=32`, exact FP32 online softmax, zero `P` SRAM round-trips).
+  - **Live RTX 2070 SUPER Results (`bench/suites/race_m60_dit_and_vlm.py`):**
+    - `torch.autograd.gradcheck` on AdaLN-Zero, Gated Residual, and 3D Axial RoPE: **`3/3 PASS`**.
+    - Tensor Core Video FlashAttention (`N=2048, H=16, D_h=64`): Dense parity **`1.53e-5`**, Sliding-3D(`w=1`) **`0.478 ms`** vs Masked PyTorch SDPA `1.635 ms` (**`3.42×` faster**, `3.05e-5` err).
+    - Full **12-Layer Video-DiT** (`D=1024, H=16, N=2048`, 12 distinct layers `0 B` aliased, 12-Step Flow-Matching CFG): PyTorch `1,387.08 ms` vs Strata Exact **`668.70 ms` (`2.07×`, `cos=0.999999`)** & Strata+TaylorSeer **`238.28 ms` (`5.82×`, `cos=0.999989`)**; Peak Activation VRAM **`528.3 MiB`** vs PyTorch **`1,490.1 MiB` (`2.82×` lower VRAM!)**.

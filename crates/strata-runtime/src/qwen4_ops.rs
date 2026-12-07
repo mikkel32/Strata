@@ -397,6 +397,105 @@ pub struct EpAllToAllDispatchArgs {
     pub d_model: u32,
 }
 
+/// Arguments for M60 `dit_adaln_mod_f32_async` & `dit_adaln_mod_f16_async`.
+#[derive(Debug, Clone, Copy)]
+pub struct DitAdaLnModArgs {
+    pub x: CuDevicePtr,
+    pub shift: CuDevicePtr,
+    pub scale: CuDevicePtr,
+    pub y: CuDevicePtr,
+    pub mean: CuDevicePtr,
+    pub rstd: CuDevicePtr,
+    pub b: u32,
+    pub n: u32,
+    pub d: u32,
+    pub eps: f32,
+}
+
+/// Arguments for M60 `dit_adaln_mod_bwd_f32_async`.
+#[derive(Debug, Clone, Copy)]
+pub struct DitAdaLnModBwdArgs {
+    pub dy: CuDevicePtr,
+    pub x: CuDevicePtr,
+    pub scale: CuDevicePtr,
+    pub mean: CuDevicePtr,
+    pub rstd: CuDevicePtr,
+    pub dx: CuDevicePtr,
+    pub dshift: CuDevicePtr,
+    pub dscale: CuDevicePtr,
+    pub b: u32,
+    pub n: u32,
+    pub d: u32,
+}
+
+/// Arguments for M60 `dit_gated_res_f32_async` & `dit_gated_res_bwd_f32_async`.
+#[derive(Debug, Clone, Copy)]
+pub struct DitGatedResArgs {
+    pub x_or_dout: CuDevicePtr,
+    pub y: CuDevicePtr,
+    pub gate: CuDevicePtr,
+    pub out_or_dx: CuDevicePtr,
+    pub dy: CuDevicePtr,
+    pub dgate: CuDevicePtr,
+    pub b: u32,
+    pub n: u32,
+    pub d: u32,
+}
+
+/// Arguments for M60 Super-Fused `dit_gated_res_adaln_f16_async`.
+#[derive(Debug, Clone, Copy)]
+pub struct DitGatedResAdaLnF16Args {
+    pub x: CuDevicePtr,
+    pub y: CuDevicePtr,
+    pub gate: CuDevicePtr,
+    pub shift2: CuDevicePtr,
+    pub scale2: CuDevicePtr,
+    pub x_next: CuDevicePtr,
+    pub out_mod: CuDevicePtr,
+    pub b: u32,
+    pub n: u32,
+    pub d: u32,
+    pub eps: f32,
+}
+
+/// Arguments for M60 3D Spatio-Temporal Axial RoPE (`f16` / `f32`).
+#[derive(Debug, Clone, Copy)]
+pub struct DitRope3dArgs {
+    pub q: CuDevicePtr,
+    pub k: CuDevicePtr,
+    pub cos3d: CuDevicePtr,
+    pub sin3d: CuDevicePtr,
+    pub bh: u32,
+    pub n: u32,
+    pub dh: u32,
+}
+
+/// Arguments for M60 Flow-Matching CFG + Euler step (`f32` / `f16`).
+#[derive(Debug, Clone, Copy)]
+pub struct DitFlowCfgEulerArgs {
+    pub x: CuDevicePtr,
+    pub v_uncond: CuDevicePtr,
+    pub v_cond: CuDevicePtr,
+    pub x_out: CuDevicePtr,
+    pub n_elems: u32,
+    pub cfg: f32,
+    pub dt: f32,
+}
+
+/// Arguments for M60 Tensor Core Block-Sparse / Sliding-3D Video FlashAttention (`D_h = 64` FP16).
+#[derive(Debug, Clone, Copy)]
+pub struct DitVideoFlashAttnArgs {
+    pub q: CuDevicePtr,
+    pub k: CuDevicePtr,
+    pub v: CuDevicePtr,
+    pub out: CuDevicePtr,
+    pub bh: u32,
+    pub n: u32,
+    pub tokens_per_frame: u32,
+    pub frame_window: u32,
+    pub scale: f32,
+}
+
 /// Arguments for `qwen4_dflash2_fuse_taps_embed_async` (M51).
 #[derive(Debug, Clone, Copy)]
 pub struct Qwen4DFlash2TapsArgs {
@@ -1792,6 +1891,254 @@ impl<'a> GpuKernelLib<'a> {
             "strata_rt_ep_alltoall_dispatch_f32",
             (a.num_tokens, 1, 1),
             (256, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M60 FP32 AdaLN-Zero Forward (`LayerNorm(x) * (1 + scale) + shift`).
+    pub fn dit_adaln_mod_f32_async(&self, mut a: DitAdaLnModArgs) -> Result<(), RuntimeError> {
+        if a.b == 0 || a.n == 0 || a.d == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "dit_adaln_mod_f32 requires non-zero b, n, d".to_owned(),
+            ));
+        }
+        let mut p: [*mut c_void; 10] = [
+            (&raw mut a.x).cast(),
+            (&raw mut a.shift).cast(),
+            (&raw mut a.scale).cast(),
+            (&raw mut a.y).cast(),
+            (&raw mut a.mean).cast(),
+            (&raw mut a.rstd).cast(),
+            (&raw mut a.b).cast(),
+            (&raw mut a.n).cast(),
+            (&raw mut a.d).cast(),
+            (&raw mut a.eps).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dit_adaln_mod_f32",
+            (a.b * a.n, 1, 1),
+            (256, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M60 FP32 AdaLN-Zero Analytical Backward (`dx`, atomic `dshift`, `dscale`).
+    pub fn dit_adaln_mod_bwd_f32_async(
+        &self,
+        mut a: DitAdaLnModBwdArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.b == 0 || a.n == 0 || a.d == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "dit_adaln_mod_bwd_f32 requires non-zero b, n, d".to_owned(),
+            ));
+        }
+        let mut p: [*mut c_void; 11] = [
+            (&raw mut a.dy).cast(),
+            (&raw mut a.x).cast(),
+            (&raw mut a.scale).cast(),
+            (&raw mut a.mean).cast(),
+            (&raw mut a.rstd).cast(),
+            (&raw mut a.dx).cast(),
+            (&raw mut a.dshift).cast(),
+            (&raw mut a.dscale).cast(),
+            (&raw mut a.b).cast(),
+            (&raw mut a.n).cast(),
+            (&raw mut a.d).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dit_adaln_mod_bwd_f32",
+            (a.b * a.n, 1, 1),
+            (256, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M60 FP32 Gated Residual Forward (`x + gate * y`).
+    pub fn dit_gated_res_f32_async(&self, mut a: DitGatedResArgs) -> Result<(), RuntimeError> {
+        let tot = a.b * a.n * a.d;
+        if tot == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "dit_gated_res_f32 requires non-zero dims".to_owned(),
+            ));
+        }
+        let mut p: [*mut c_void; 7] = [
+            (&raw mut a.x_or_dout).cast(),
+            (&raw mut a.y).cast(),
+            (&raw mut a.gate).cast(),
+            (&raw mut a.out_or_dx).cast(),
+            (&raw mut a.b).cast(),
+            (&raw mut a.n).cast(),
+            (&raw mut a.d).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dit_gated_res_f32",
+            (tot.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M60 FP32 Gated Residual Backward (`dx`, `dy`, atomic `dgate`).
+    pub fn dit_gated_res_bwd_f32_async(&self, mut a: DitGatedResArgs) -> Result<(), RuntimeError> {
+        let tot = a.b * a.n * a.d;
+        if tot == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "dit_gated_res_bwd_f32 requires non-zero dims".to_owned(),
+            ));
+        }
+        let mut p: [*mut c_void; 9] = [
+            (&raw mut a.x_or_dout).cast(),
+            (&raw mut a.y).cast(),
+            (&raw mut a.gate).cast(),
+            (&raw mut a.out_or_dx).cast(),
+            (&raw mut a.dy).cast(),
+            (&raw mut a.dgate).cast(),
+            (&raw mut a.b).cast(),
+            (&raw mut a.n).cast(),
+            (&raw mut a.d).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dit_gated_res_bwd_f32",
+            (tot.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M60 Single-Pass FP16 AdaLN-Zero Forward (`D=1024` 128-bit single-pass fast path!).
+    pub fn dit_adaln_mod_f16_async(&self, mut a: DitAdaLnModArgs) -> Result<(), RuntimeError> {
+        if a.b == 0 || a.n == 0 || a.d == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "dit_adaln_mod_f16 requires non-zero dims".to_owned(),
+            ));
+        }
+        let mut p: [*mut c_void; 8] = [
+            (&raw mut a.x).cast(),
+            (&raw mut a.shift).cast(),
+            (&raw mut a.scale).cast(),
+            (&raw mut a.y).cast(),
+            (&raw mut a.b).cast(),
+            (&raw mut a.n).cast(),
+            (&raw mut a.d).cast(),
+            (&raw mut a.eps).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dit_adaln_mod_f16",
+            (a.b * a.n, 1, 1),
+            (128, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M60 Super-Fused FP16 `x_next = x + gate*y` + `out_mod = AdaLN(x_next, shift2, scale2)`.
+    pub fn dit_gated_res_adaln_f16_async(
+        &self,
+        mut a: DitGatedResAdaLnF16Args,
+    ) -> Result<(), RuntimeError> {
+        if a.b == 0 || a.n == 0 || a.d == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "dit_gated_res_adaln_f16 requires non-zero dims".to_owned(),
+            ));
+        }
+        let mut p: [*mut c_void; 11] = [
+            (&raw mut a.x).cast(),
+            (&raw mut a.y).cast(),
+            (&raw mut a.gate).cast(),
+            (&raw mut a.shift2).cast(),
+            (&raw mut a.scale2).cast(),
+            (&raw mut a.x_next).cast(),
+            (&raw mut a.out_mod).cast(),
+            (&raw mut a.b).cast(),
+            (&raw mut a.n).cast(),
+            (&raw mut a.d).cast(),
+            (&raw mut a.eps).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dit_gated_res_adaln_f16",
+            (a.b * a.n, 1, 1),
+            (128, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M60 3D Spatio-Temporal Axial RoPE (`is_f16 == true` for FP16, `false` for FP32).
+    pub fn dit_rope3d_async(&self, mut a: DitRope3dArgs, is_f16: bool) -> Result<(), RuntimeError> {
+        if a.bh == 0 || a.n == 0 || a.dh == 0 || !a.dh.is_multiple_of(2) {
+            return Err(RuntimeError::InvalidArgument(
+                "dit_rope3d requires non-zero bh, n and even dh".to_owned(),
+            ));
+        }
+        let tot = a.bh * a.n * (a.dh / 2);
+        let mut p: [*mut c_void; 7] = [
+            (&raw mut a.q).cast(),
+            (&raw mut a.k).cast(),
+            (&raw mut a.cos3d).cast(),
+            (&raw mut a.sin3d).cast(),
+            (&raw mut a.bh).cast(),
+            (&raw mut a.n).cast(),
+            (&raw mut a.dh).cast(),
+        ];
+        let name = if is_f16 {
+            "strata_rt_dit_rope3d_f16"
+        } else {
+            "strata_rt_dit_rope3d_f32"
+        };
+        self.launch_qwen4(name, (tot.div_ceil(256), 1, 1), (256, 1, 1), &mut p)
+    }
+
+    /// Launch M60 Fused Flow-Matching CFG + Euler step (`is_f16 == true` for FP16, `false` for FP32).
+    pub fn dit_flow_cfg_euler_async(
+        &self,
+        mut a: DitFlowCfgEulerArgs,
+        is_f16: bool,
+    ) -> Result<(), RuntimeError> {
+        if a.n_elems == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "dit_flow_cfg_euler requires n_elems > 0".to_owned(),
+            ));
+        }
+        let mut p: [*mut c_void; 7] = [
+            (&raw mut a.x).cast(),
+            (&raw mut a.v_uncond).cast(),
+            (&raw mut a.v_cond).cast(),
+            (&raw mut a.x_out).cast(),
+            (&raw mut a.n_elems).cast(),
+            (&raw mut a.cfg).cast(),
+            (&raw mut a.dt).cast(),
+        ];
+        let name = if is_f16 {
+            "strata_rt_dit_flow_cfg_euler_f16"
+        } else {
+            "strata_rt_dit_flow_cfg_euler_f32"
+        };
+        self.launch_qwen4(name, (a.n_elems.div_ceil(256), 1, 1), (256, 1, 1), &mut p)
+    }
+
+    /// Launch M60 Tensor Core Block-Sparse / Sliding-3D Video FlashAttention (`D_h = 64` FP16).
+    pub fn dit_video_flash_attn_f16_async(
+        &self,
+        mut a: DitVideoFlashAttnArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.bh == 0 || a.n == 0 || a.tokens_per_frame == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "dit_video_flash_attn_f16 requires non-zero bh, n, tokens_per_frame".to_owned(),
+            ));
+        }
+        let mut p: [*mut c_void; 9] = [
+            (&raw mut a.q).cast(),
+            (&raw mut a.k).cast(),
+            (&raw mut a.v).cast(),
+            (&raw mut a.out).cast(),
+            (&raw mut a.bh).cast(),
+            (&raw mut a.n).cast(),
+            (&raw mut a.tokens_per_frame).cast(),
+            (&raw mut a.frame_window).cast(),
+            (&raw mut a.scale).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dit_video_flash_attn_f16",
+            (a.n.div_ceil(64), a.bh, 1),
+            (128, 1, 1),
             &mut p,
         )
     }

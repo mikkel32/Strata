@@ -100,6 +100,19 @@ if TORCH_OPS_REGISTERED:
         strata_zip_gemv,
     )
     from .reversible import ReversibleCouplingBlock, ReversibleStack
+    from . import diffusion
+    from .diffusion import (
+        StrataVideoDiT,
+        StrataVideoDiTBlock,
+        TaylorSeerFeatureCache,
+        build_3d_axial_rope_tables,
+        dit_adaln_mod,
+        dit_flow_cfg_euler,
+        dit_gated_res,
+        dit_gated_res_adaln_f16,
+        dit_rope3d,
+        dit_video_flash_attn_f16,
+    )
     from .qwen4 import (
         AdaptiveSpecController,
         apply_grammar_bitmask,
@@ -284,6 +297,17 @@ if TORCH_OPS_REGISTERED:
         "StrataZipTensor",
         "ReversibleCouplingBlock",
         "ReversibleStack",
+        "StrataVideoDiT",
+        "StrataVideoDiTBlock",
+        "TaylorSeerFeatureCache",
+        "build_3d_axial_rope_tables",
+        "diffusion",
+        "dit_adaln_mod",
+        "dit_flow_cfg_euler",
+        "dit_gated_res",
+        "dit_gated_res_adaln_f16",
+        "dit_rope3d",
+        "dit_video_flash_attn_f16",
         "basis_moe_factorize",
         "fp8_quant_1x128",
         "fp8_quant_128x128",

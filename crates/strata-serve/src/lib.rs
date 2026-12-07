@@ -16,5 +16,6 @@ pub mod engine;
 pub mod grammar;
 pub mod http;
 pub mod lora;
+pub mod multimodal;
 pub mod prefix_cache;
 pub mod scheduler;

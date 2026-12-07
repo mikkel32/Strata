@@ -711,6 +711,13 @@ impl StrataServeEngine {
             .cached_prefix_tokens_total
             .fetch_add(matched_len as u64, Ordering::Relaxed);
 
+        // Determine optional Any-Res vision prefix boundary (`<|vision_end|>`) so multi-turn
+        // queries sharing the same image hit HybridRadixPrefixCache automatically!
+        let vision_prefix_len = req.prompt.find("<|vision_end|>").map(|pos| {
+            let end_byte = pos + "<|vision_end|>".len();
+            self.tokenizer.encode(&req.prompt[..end_byte]).len()
+        });
+
         // 2. Prefill ONLY the uncached suffix tokens!
         for (offset, &tok) in prompt_ids[matched_len..].iter().enumerate() {
             let pos = matched_len + offset;
@@ -719,6 +726,25 @@ impl StrataServeEngine {
             let blk = (pos / 16) as u32;
             if slot.kv_block_ids.last().copied() != Some(blk) {
                 slot.kv_block_ids.push(blk);
+            }
+            if let Some(vlen) = vision_prefix_len
+                && pos + 1 == vlen
+                && vlen < prompt_len
+                && let Ok(mut cache) = self.prefix_cache.lock()
+            {
+                cache.insert(
+                    &prompt_ids[..vlen],
+                    HybridStateSnapshot {
+                        prefix_len: vlen,
+                        kv_block_ids: slot.kv_block_ids.clone(),
+                        kv_k: slot.kv_k.clone(),
+                        kv_v: slot.kv_v.clone(),
+                        deltanet_state: slot.deltanet_state.clone(),
+                        conv_state: slot.conv_state.clone(),
+                        ring_slot,
+                        last_hidden: slot.hidden.clone(),
+                    },
+                );
             }
         }
 

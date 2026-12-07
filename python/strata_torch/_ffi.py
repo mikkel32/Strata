@@ -1132,6 +1132,55 @@ class StrataLib:
         ]
         c.strata_py_ep_alltoall_dispatch.restype = _C_I32
 
+        # Milestone 60: Hyper-Fused Video-DiT / Flux Kernels (AdaLN-Zero Fwd/Bwd, GatedRes, 3D RoPE, Flow CFG+Euler, TC Video FlashAttn)
+        c.strata_py_dit_adaln_mod_f32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_dit_adaln_mod_f32.restype = _C_I32
+
+        c.strata_py_dit_adaln_mod_bwd_f32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dit_adaln_mod_bwd_f32.restype = _C_I32
+
+        c.strata_py_dit_gated_res_f32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dit_gated_res_f32.restype = _C_I32
+
+        c.strata_py_dit_gated_res_bwd_f32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dit_gated_res_bwd_f32.restype = _C_I32
+
+        c.strata_py_dit_adaln_mod_f16.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_dit_adaln_mod_f16.restype = _C_I32
+
+        c.strata_py_dit_gated_res_adaln_f16.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_dit_gated_res_adaln_f16.restype = _C_I32
+
+        c.strata_py_dit_rope3d.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dit_rope3d.restype = _C_I32
+
+        c.strata_py_dit_flow_cfg_euler.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_F32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_dit_flow_cfg_euler.restype = _C_I32
+
+        c.strata_py_dit_video_flash_attn_f16.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_dit_video_flash_attn_f16.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)
