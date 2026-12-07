@@ -388,28 +388,34 @@ fn m50_w4a16_w5_roofline_bandwidth_and_expert_union_coalescing() {
         Ok(())
     })
     .unwrap();
-    // Warm up >= 180ms so Windows WDDM transitions GDDR6 out of P8 idle (405 MHz) into P0 boost (7000 MHz)
-    // even in unoptimized debug test runs where the preceding CPU oracle step leaves the GPU idle for >5s.
+    // Burst-launch continuous GPU work (>= 250 ms without per-launch host sync bubbles) so Windows
+    // WDDM transitions GDDR6 cleanly out of P2/P8 into full P0 boost (7000 MHz).
     let t_warm = std::time::Instant::now();
     loop {
-        graph.launch(&stream).unwrap();
+        for _ in 0..16 {
+            graph.launch(&stream).unwrap();
+        }
         stream.synchronize().unwrap();
-        if t_warm.elapsed().as_millis() >= 180 {
+        if t_warm.elapsed().as_millis() >= 250 {
             break;
         }
     }
     let ev0 = CudaEvent::new_timed(&session).unwrap();
     let ev1 = CudaEvent::new_timed(&session).unwrap();
     let reps = 10usize;
-    ev0.record(&stream).unwrap();
-    for _ in 0..reps {
-        graph.launch(&stream).unwrap();
+    let mut trial_ms = [0.0f64; 5];
+    for slot in &mut trial_ms {
+        ev0.record(&stream).unwrap();
+        for _ in 0..reps {
+            graph.launch(&stream).unwrap();
+        }
+        ev1.record(&stream).unwrap();
+        stream.synchronize().unwrap();
+        *slot = f64::from(ev0.elapsed_ms(&ev1).unwrap()) / ((reps * n_sets) as f64);
     }
-    ev1.record(&stream).unwrap();
-    stream.synchronize().unwrap();
     lib.set_active_stream(std::ptr::null_mut());
-
-    let ms_per_layer = f64::from(ev0.elapsed_ms(&ev1).unwrap()) / ((reps * n_sets) as f64);
+    trial_ms.sort_by(|a, b| a.total_cmp(b));
+    let ms_per_layer = trial_ms[2];
     let bytes_per_layer = (9
         * (2 * i_dim * (d / 2)
             + 2 * i_dim * (d / 128) * 2

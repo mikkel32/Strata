@@ -1,23 +1,11 @@
 #!/usr/bin/env python3
-"""Milestone 31 / 36 / 44 — Strata 8.0 Turnkey Headless Linux A100 / H100 / B200 Cloud Execution Engine.
+"""Milestone 31 / 36 / 44 / 54 — Strata 9.0 Project HYPERION Headless Cloud Execution Engine.
 
-Single-command runner for headless datacenter GPUs (`sm_80` A100, `sm_89` L40S/4090, `sm_90`/`sm_90a` H100,
-`sm_100a` B200) — and local RTX workstations — that:
-1. Auto-detects GPU architecture, VRAM, Rust toolchain, CUDA/ptxas, PyTorch, `torch.compile`, Triton, and FlashAttention.
-2. Builds release `strata`, `strata-lsp`, and `libstrata_py.so` (`strata_py.dll` on Windows).
-3. Packages and verifies the platform `strata_torch-0.8.0-*.whl` wheel.
-4. Runs live native-silicon CUBIN & numerical parity tests (`m21`, `m27`–`m29`, `m32`–`m35`, `m38`–`m44`).
-5. Runs the full Strata 8.0 Total Roofline Warfare Arena (LLM + Vision SSL + ConvNeXt-V2 + FP8 + NCCL):
-   - M32 Live Silicon Introspection + Evolutionary TC Superoptimizer + VRAM Budget Planner
-   - M38 FlashAttn-4 Universal `D=64..128` + Cross-Op Super-Fused ViT Blocks
-   - M39 Pure `.str`-Compiled Native ViT-B/16 & Hybrid MoE Blocks + 300-Seed TC Fuzzer
-   - M40 Zero-Fragmentation VRAM Arena + Async Pinned Prefetcher & Activation Offloader
-   - M41 ConvNeXt-V2 NHWC Super-Fused Stage + Delayed-Scaling FP8 (`e4m3`/`e5m2`)
-   - M42 L2-Pinned Persistent Megakernel v2 + Native Multi-GPU NCCL FSDP2/ZeRO-2 Overlap
-   - M43 Mega-Scale Boss Fights (131.82M ViT-B/16 B=8/16, 1.0B-live ViT-L/16, 1024px Gram, 111.3M ConvNeXt-V2-Base)
-   - M44 Built-In Roofline Profiler (`strata profile`), 350-Step Time-to-Quality Proof & 8-Category SOTA Cage Match
-   - Scaled Hybrid Sparse Ternary MoE LM Training Race (`104M` -> `406M` params)
-6. Emits `bench/results/cloud_results.json` and `bench/CLOUD_ARENA_REPORT.md`.
+Single-command runner for headless datacenter GPUs (`sm_89` L4 24GB / L40S / 4090, `sm_80` A100,
+`sm_90`/`sm_90a` H100, `sm_100a` B200) — and local RTX workstations — including the full
+**L4 (`sm_89`) 3× Domination Arena** (48 MiB L2 persistence, native 242 TF/s block-scaled FP8
+`m16n8k32`, FA4, ConvNeXt-V2 `h2/h4`, FWHT + `strata-zip` + `BasisMoE`, Reversible + 8-Bit AdamW,
+and Qwen4-35B-A3B M49–M53 live suites).
 
 Usage:
   python3 tools/headless_cloud.py                 # Full turnkey build + verify + arena run
@@ -213,6 +201,21 @@ def select_train_preset(vram_gib: float, sm_arch: str, override_steps: int | Non
             steps=override_steps or 100,
             est_params_m=290.0,
         )
+    if vram_gib >= 20.0:
+        return TrainPreset(
+            name="cloud-288m-l4-24gb-sm89",
+            vocab=32768,
+            d_model=768,
+            num_layers=6,
+            heads_q=12,
+            heads_kv=4,
+            num_experts=16,
+            d_expert=1536,
+            batch=4,
+            seq=512,
+            steps=override_steps or 100,
+            est_params_m=288.7,
+        )
     return TrainPreset(
         name="workstation-104m",
         vocab=32768,
@@ -253,6 +256,17 @@ def select_vision_preset(vram_gib: float, sm_arch: str) -> VisionPreset:
             steps=10,
             est_params_m=131.8,
         )
+    if vram_gib >= 20.0:
+        return VisionPreset(
+            name="dinov3-vit-b16-b16-l4-24gb",
+            depth=12,
+            embed_dim=768,
+            num_heads=12,
+            num_prototypes=65536,
+            batch=16,
+            steps=10,
+            est_params_m=131.8,
+        )
     return VisionPreset(
         name="dinov3-vit-b16-b8-workstation",
         depth=12,
@@ -278,7 +292,7 @@ def build_execution_plan(
         plan.append(
             {
                 "id": "build_release",
-                "desc": "Build release strata CLI, strata-lsp, and strata-py native library",
+                "desc": "Build release strata CLI, strata-lsp, strata-serve, and strata-py native library",
                 "cmd": [
                     "cargo",
                     "build",
@@ -288,6 +302,8 @@ def build_execution_plan(
                     "-p",
                     "strata-lsp",
                     "-p",
+                    "strata-serve",
+                    "-p",
                     "strata-py",
                 ],
             }
@@ -295,7 +311,7 @@ def build_execution_plan(
         plan.append(
             {
                 "id": "package_wheel",
-                "desc": "Package platform strata_torch-0.8.0 wheel & release artifacts",
+                "desc": "Package platform strata_torch-0.9.0 wheel & release artifacts",
                 "cmd": [python_exe, "tools/package_release.py", "--no-build"],
             }
         )
@@ -317,6 +333,14 @@ def build_execution_plan(
         ("m42_megakernel_distributed", "M42 L2-Pinned Persistent Megakernel v2 & FSDP2/ZeRO-2 Overlap"),
         ("m43_q16_adamw_and_boss_fights", "M43 Q16 AdamW+EMA, Pinned Offload & Boss Fight CUBIN Parity"),
         ("m44_profiler_and_release", "M44 Built-In Roofline & Stall Profiler (strata profile) CUBIN Stats"),
+        ("m45_l2_fp8_superopt", "M45 L2 Cache Persistence (48 MiB L4), Native sm_89 242 TF/s Block-Scaled FP8 & Superopt v2"),
+        ("m46_fa4_convnext_superblock", "M46 Dense Causal FA4 (2-Stage cp.async + Atomic-Free Bwd) & ConvNeXt h2/h4"),
+        ("m47_fwht_zip_basismoe", "M47 Op::Fwht, strata-zip Lossless rANS & <1.1 bpw Strata-BasisMoE"),
+        ("m48_reversible_and_8bit_optim", "M48 Bit-Reversible Coupling AD (O(1) VRAM) & 8-Bit Philox-SR Optimizers"),
+        ("m49_qwen4_core_kernels", "M49 Qwen4-35B-A3B Core Kernels (DeltaNet Rollback, 1M QSA, 0-VRAM Engram)"),
+        ("m50_w4a16_sampler_hetero", "M50 Roofline W4/W5 Decode-MoE, 248K Sampler & Zero-Swap Hetero GPU+AVX2"),
+        ("m51_dflash2_spec_megakernel", "M51 DFlash 2/Tree/Lookup Spec Engine, PDL & Persistent Decode Megakernel"),
+        ("m52_loader_pack_serve", "M52 Real GGUF/SafeTensors Loaders, strata pack & strata-serve 64-Stream SSE"),
     ]:
         plan.append(
             {
@@ -350,6 +374,17 @@ def build_execution_plan(
         ("race_m40_memory_engine", "Live M40 Zero-Frag VRAM Arena + Async Prefetcher + 24L Offload", "bench/suites/race_m40_memory_engine.py"),
         ("race_m41_convnext_fp8", "Live M41 ConvNeXt-V2 NHWC Fused Block Race & Delayed-Scaling FP8", "bench/suites/race_m41_convnext_and_fp8.py"),
         ("race_m43_boss_fights", "Live M43 Mega-Scale Boss Fights (ViT-B/L, 1024px Gram, ConvNeXt-V2-Base)", "bench/suites/race_m43_boss_fights.py"),
+        ("race_m45_l4_fp8_l2", "Live M45 L4 48MiB L2 Persistence + Native sm_89 242 TF/s Block-Scaled FP8", "bench/suites/race_m45_fp8_l2.py"),
+        ("race_m46_fa4_convnext", "Live M46 Dense Causal FA4 & Vectorized ConvNeXt-V2 Super-Block Race", "bench/suites/race_m46_fa4_convnext.py"),
+        ("race_m47_novel_math", "Live M47 FWHT Outlier MSE + strata-zip 0.00e0 + BasisMoE Gradcheck", "bench/suites/race_m47_novel_math.py"),
+        ("race_m48_reversible_500m", "Live M48 Reversible O(1) VRAM + 8-Bit AdamW + 566.5M Training Proof", "bench/suites/race_m48_reversible_and_500m.py"),
+        ("race_m49_qwen4_kernels", "Live M49 Qwen4 GatedResid+Router, DeltaNet 133x & 1M QSA O(1) Race", "bench/suites/race_m49_qwen4_kernels.py"),
+        ("race_m50_decode_moe_sampler", "Live M50 W4A16 Decode-MoE (>80% HBM) & 248K LM Head+Sampler Race", "bench/suites/race_m50_decode_moe_sampler.py"),
+        ("race_m51_spec_decode", "Live M51 DFlash 2 TC, 40L SpecDecode (>500 TPS), Megakernel & Pure .str", "bench/suites/race_m51_spec_decode.py"),
+        ("race_m52_serve_e2e", "Live M52 InferenceEngine 100% Parity, Hybrid Prefix Cache & strata-serve SSE", "bench/suites/race_m52_serve_e2e.py"),
+        ("race_m53_qwen4_crucible", "Live M53 Crucibles 53-A/B: 40L Qwen4-35B-A3B (>=500 TPS) & Roofline Ledger", "bench/suites/race_m53_qwen4_crucible.py"),
+        ("race_m53_training_crucible", "Live M53 Crucible 53-C: Upgraded Strata 9.0 Hybrid LM Training Proof", "bench/suites/race_m53_training_crucible.py"),
+        ("audit_m53_qwen4_quality", "Live M53 Crucible 53-D: Qwen4 Zero-Quality-Sacrifice Audit (5/5)", "bench/qwen4_quality_audit.py"),
     ]:
         plan.append({"id": step_id, "desc": desc, "cmd": [python_exe, script]})
 
@@ -477,7 +512,7 @@ def render_cloud_report(
     """Render structured `bench/CLOUD_ARENA_REPORT.md` from collected JSON artifacts."""
     v_preset = vision_preset or select_vision_preset(probe.vram_gib, probe.sm_arch)
     lines = [
-        f"# Strata 8.0 — Cloud Silicon Arena Report ({probe.gpu_name})",
+        f"# Strata 9.0 — Project HYPERION Cloud Silicon Arena Report ({probe.gpu_name})",
         "",
         f"- **GPU:** `{probe.gpu_name}` (`{probe.sm_arch}`, `{probe.vram_gib:.2f} GiB`, `{probe.gpu_count}x`)",
         f"- **Host OS:** `{probe.platform_os}` | **PyTorch:** `{probe.torch_version}` | **Triton:** `{probe.has_triton}` | **torch.compile:** `{probe.has_torch_compile}` | **FlashAttn:** `{probe.has_flash_attn}`",
@@ -559,6 +594,18 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
         "bench/suites/race_m41_convnext_and_fp8.py",
         "bench/suites/race_m42_nccl_overlap.py",
         "bench/suites/race_m43_boss_fights.py",
+        "bench/suites/race_m45_fp8_l2.py",
+        "bench/suites/race_m46_fa4_convnext.py",
+        "bench/suites/race_m47_novel_math.py",
+        "bench/suites/race_m48_reversible_and_500m.py",
+        "bench/suites/race_m49_qwen4_kernels.py",
+        "bench/suites/race_m50_decode_moe_sampler.py",
+        "bench/suites/race_m51_spec_decode.py",
+        "bench/suites/race_m52_serve_e2e.py",
+        "bench/suites/race_m53_qwen4_crucible.py",
+        "bench/suites/race_m53_training_crucible.py",
+        "bench/qwen4_quality_audit.py",
+        "tools/bench_qwen4_cloud.py",
         "bench/train_pytorch_vs_strata.py",
         "bench/train_dinov3_vs_pytorch.py",
         "bench/time_to_quality_dinov3.py",
@@ -581,47 +628,59 @@ def run_local_check(probe: GpuProbe, python_exe: str) -> int:
         "crates/strata-cli/tests/m42_megakernel_distributed.rs",
         "crates/strata-cli/tests/m43_q16_adamw_and_boss_fights.rs",
         "crates/strata-cli/tests/m44_profiler_and_release.rs",
+        "crates/strata-cli/tests/m45_l2_fp8_superopt.rs",
+        "crates/strata-cli/tests/m46_fa4_convnext_superblock.rs",
+        "crates/strata-cli/tests/m47_fwht_zip_basismoe.rs",
+        "crates/strata-cli/tests/m48_reversible_and_8bit_optim.rs",
+        "crates/strata-cli/tests/m49_qwen4_core_kernels.rs",
+        "crates/strata-cli/tests/m50_w4a16_sampler_hetero.rs",
+        "crates/strata-cli/tests/m51_dflash2_spec_megakernel.rs",
+        "crates/strata-cli/tests/m52_loader_pack_serve.rs",
     ]
     missing = [rel for rel in required_files if not (ROOT / rel).is_file()]
     if missing:
         print(f"FAIL: headless_cloud --local-check missing required files: {missing}", flush=True)
         return 1
 
-    # Verify all 3 VRAM scaling tiers cleanly for both Hybrid LM and DINOv3 Vision!
+    # Verify all 4 VRAM scaling tiers cleanly (8GB RTX, 24GB L4 sm_89, 40GB A100, 80GB H100/B200)!
     p8 = select_train_preset(8.0, "sm_75")
+    p24 = select_train_preset(24.0, "sm_89")
     p40 = select_train_preset(40.0, "sm_80")
     p80 = select_train_preset(80.0, "sm_90")
     assert p8.name == "workstation-104m"
+    assert p24.name == "cloud-288m-l4-24gb-sm89"
     assert p40.name == "cloud-290m-a100-40gb"
     assert p80.name == "cloud-406m-h100-a100-80gb"
 
     v8 = select_vision_preset(8.0, "sm_75")
+    v24 = select_vision_preset(24.0, "sm_89")
     v40 = select_vision_preset(40.0, "sm_80")
     v80 = select_vision_preset(80.0, "sm_90")
     assert v8.name == "dinov3-vit-b16-b8-workstation"
+    assert v24.name == "dinov3-vit-b16-b16-l4-24gb"
     assert v40.name == "dinov3-vit-b16-b32-40gb"
     assert v80.name == "dinov3-vit-l16-b32-80gb"
 
-    plan = build_execution_plan(probe, python_exe, p80, v80)
-    assert len(plan) >= 30, f"expected >= 30 cloud steps, got {len(plan)}"
+    plan = build_execution_plan(probe, python_exe, p24, v24)
+    assert len(plan) >= 50, f"expected >= 50 Strata 9.0 cloud steps, got {len(plan)}"
 
     sample_md = render_cloud_report(
         probe,
-        p80,
+        p24,
         [{"id": s["id"], "desc": s["desc"], "status": "DRY_RUN", "elapsed_s": 0.0} for s in plan],
-        vision_preset=v80,
+        vision_preset=v24,
     )
-    assert "# Strata 8.0 — Cloud Silicon Arena Report" in sample_md
+    assert "# Strata 9.0 — Project HYPERION Cloud Silicon Arena Report" in sample_md
     print(
         f"OK: headless_cloud --local-check verified ({len(required_files)} assets, "
-        f"3 LM + 3 DINOv3 presets [{v8.name}, {v40.name}, {v80.name}], {len(plan)} steps, probe={probe.gpu_name}/{probe.sm_arch})",
+        f"4 LM + 4 DINOv3 presets [{v8.name}, {v24.name}, {v40.name}, {v80.name}], {len(plan)} steps, probe={probe.gpu_name}/{probe.sm_arch})",
         flush=True,
     )
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Strata 8.0 Turnkey Headless Linux A100/H100/B200 Cloud Engine")
+    ap = argparse.ArgumentParser(description="Strata 9.0 Project HYPERION Turnkey Cloud Engine (L4 sm_89 / A100 / H100 / B200)")
     ap.add_argument("--dry-run", action="store_true", help="Print detected GPU + full execution plan and exit")
     ap.add_argument("--local-check", action="store_true", help="Validate scripts, presets, and renderer locally")
     ap.add_argument("--skip-build", action="store_true", help="Reuse already-built release binaries")
@@ -656,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     print(
-        f"=== Strata 8.0 Headless Cloud Run: {probe.gpu_name} ({probe.sm_arch}, {probe.vram_gib:.1f} GiB) | "
+        f"=== Strata 9.0 Headless Cloud Run: {probe.gpu_name} ({probe.sm_arch}, {probe.vram_gib:.1f} GiB) | "
         f"lm={preset.name} | vision={vision_preset.name} ===",
         flush=True,
     )

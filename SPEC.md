@@ -915,3 +915,15 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Upgraded Strata 9.0 `~98.6M` Hybrid LM combining M46 FA4 + M47 FWHT + M47 `Strata-BasisMoE` + M48 Bit-Reversible Coupling + M48 8-Bit Philox-SR AdamW + Chunked CE hits **`10,472.7 tok/s` (`757.2 MiB` peak VRAM, loss `4.1596 -> 0.2535`)** vs PyTorch 2.6 `6,320.4 tok/s` (`1,654.3 MiB`) = **`1.66×` faster & `2.18×` lower peak VRAM (`-897.1 MiB`)**, paired with the verified `566.49M` 8 GB single-GPU training envelope (`5.327 GiB` peak VRAM, `1,660.2 tok/s`).
 - **Crucible 53-D (`bench/qwen4_quality_audit.py` -> `bench/results/m53_quality_audit.json`):**
   - `5/5 (100%)` Zero-Quality-Sacrifice Audit PASS: `0` bit diffs (`0.00e0`) `strata-zip` (`1.304×`, GEMV `5.96e-7`), `0.00e0` 32-cycle DeltaNet rollback, `64/64 (100%)` greedy parity across MTP/DFlash2/Tree/Prompt-Lookup, calibrated **`KL = 0.001528 < 0.015`** vs BF16 (`1.60×` lower KL than naive W4 `0.002443` via FWHT + 5-bit `down_proj`), and **`8/8 (100%)`** deep needle retrieval across `128K–1,048,576` paged NVFP4 QSA context (`262,144` blocks).
+
+---
+
+## 55. Strata 9.0 Extensions — Milestone 54 (L4 3× Cloud Arena, `bench_qwen4_cloud.py`, Apple M6 Metal-4 Roofline & Strata `v0.9.0` Release)
+
+- **Apple M6 Metal-4 Roofline Target (`TargetArch::AppleM6Metal4` / `strata roofline --target m6-32gb`):**
+  - Registered `GpuTarget::AppleM6Metal4` (aliased as `TargetArch`) in `crates/strata-roofline/src/hardware.rs` modeling Apple M6 (`12`-core GPU with Metal 4 Neural Accelerators, `170.0 GB/s` unified memory, `24 MiB` SLC/L2 @ `680 GB/s`, `32 KiB` SRAM/core, native `8.4` FP32 / `33.6` BF16 / `67.2` FP8 / `134.4` FP4 TFLOP/s TensorOps). Exhaustively matched across all compiler crates with unit and CLI roofline gate checks.
+- **L4 (`sm_89`) 3× Domination Cloud Engine & Turnkey Qwen4 Cloud Runner (`tools/headless_cloud.py`, `tools/bench_qwen4_cloud.py`):**
+  - Upgraded `tools/headless_cloud.py` to 56 cloud steps spanning 4 VRAM tiers (`8 GB RTX`, `24 GB L4 sm_89`, `40 GB A100`, `80 GB H100/B200`) covering M45–M53 L2 persistence, 242 TF/s block-scaled FP8, FA4, ConvNeXt-V2, novel math, Reversible+8-Bit AdamW, and Qwen4 serving/crucibles.
+  - Shipped `tools/bench_qwen4_cloud.py` (`--local-check` and `--dry-run` verified in `tools/gate.py`) auto-selecting optimal Qwen4-35B-A3B residency across 8 GB / L4 24 GB / RTX 5090 32 GB / A100-H100 80 GB GPUs.
+- **Strata `v0.9.0` Release Package (`tools/package_release.py` -> `dist/`):**
+  - Stages and SHA-256 verifies `strata.exe`, `strata-lsp.exe`, `strata-serve.exe` (`#![forbid(unsafe_code)]`), `strata_py.dll`, `strata_torch-0.9.0-py3-none-win_amd64.whl` (bundling all 14 Python modules including `basis_moe.py`, `reversible.py`, `qwen4.py`, `serve.py`, live-installed in `.venv-torch`), `strata-lang-0.9.0.vsix`, and `SHA256SUMS.txt`.

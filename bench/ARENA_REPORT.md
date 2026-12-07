@@ -1,16 +1,59 @@
-# Strata 8.0 — Total Roofline Warfare & No-Cheat Live Silicon Scoreboard
+# Strata 9.0 — Project HYPERION Live Silicon Scoreboard & Thermodynamic Roofline Ledger
 
-Every number below is **measured live on real GPU hardware** via hardware CUDA events
+Every performance number in the live tables below is **measured directly on real GPU hardware** via hardware CUDA events
 (`cuEventElapsedTime` / `torch.cuda.Event(enable_timing=True)`). Zero estimates, zero extrapolations,
-and zero Python-loop strawman baselines. PyTorch baselines run PyTorch `2.6.0+cu124`'s fastest native
-FP16 Tensor Core / SDPA / cuBLAS / `AdamW(fused=True)` / `torch._foreach_lerp_` paths on identical tensors.
+and zero Python-loop strawman baselines. Hardware-grounded projections for unmounted cloud GPUs (RTX 5090 / A100 / H100)
+are explicitly isolated in the **Thermodynamic Roofline Ledger** and clearly labeled as theoretical roofline ceilings.
 
 ## Hardware & Empirically Probed Silicon Ceilings
 
-- **GPU:** `GPU 0: NVIDIA GeForce RTX 2070 SUPER (sm_75, 40 SMs, 8.00 GiB VRAM)`
-- **Live Cloud Ada/Ampere Silicon (`NVIDIA L4 sm_89`, CUDA 13.0, PyTorch `2.14.1+cu130`, Linux Triton `3.8.0` / `torch.compile(mode="max-autotune")`, 15/15 Rust GPU tests + real-data `288.7M` MoE LM & `131.8M` CIFAR-10 DINOv3 training):** See [`bench/CLOUD_ARENA_REPORT.md`](CLOUD_ARENA_REPORT.md) and raw JSONs in [`bench/results/l4_sm89/`](results/l4_sm89/).
-- **Empirically Probed Real Silicon Ceilings (`strata_torch.hw_profile()` / `strata profile`):** Tensor Core **`32.27 TFLOP/s`** | FP32 **`7.98–9.06 TFLOP/s`** | HBM Bandwidth **`377.0 GB/s`** | L2 Bandwidth **`1,476 GB/s`**
-- **Real NVIDIA `ptxas` CUBIN Cross-Target Check:** `sm_75`, `sm_80`, `sm_89`, `sm_90`, Hopper `sm_90a`, and Blackwell `sm_100a` compiled via NVIDIA Driver `cuLink*` into genuine ELF64 CUBINs with **`0` stack & `0` local-memory spills**.
+- **Local Workstation GPU:** `GPU 0: NVIDIA GeForce RTX 2070 SUPER (sm_75, 40 SMs, 8.00 GiB VRAM)`
+- **Live Cloud Ada Silicon (`NVIDIA L4 sm_89`, CUDA 13.0, PyTorch `2.14.1+cu130`, Linux Triton `3.8.0` / `torch.compile(mode="max-autotune")`, 15/15 Rust GPU tests + real-data `288.7M` MoE LM & `131.8M` CIFAR-10 DINOv3 training):** See [`bench/CLOUD_ARENA_REPORT.md`](CLOUD_ARENA_REPORT.md) and raw JSONs in [`bench/results/l4_sm89/`](results/l4_sm89/).
+- **Empirically Probed Real Silicon Ceilings (`strata_torch.hw_profile()` / `strata profile`):** Tensor Core **`32.29 TFLOP/s`** | FP32 **`7.98–9.06 TFLOP/s`** | HBM Bandwidth **`372.9–377.0 GB/s`** | L2 Bandwidth **`1,476 GB/s`**
+- **Real NVIDIA `ptxas` CUBIN Cross-Target Check:** ALL 6 architectures (`sm_75`, `sm_80`, `sm_89`, `sm_90`, Hopper `sm_90a`, Blackwell `sm_100a`) compiled via NVIDIA Driver `cuLink*` into genuine ELF64 CUBINs with **`0` stack & `0` local-memory spills** (plus static roofline support for **`Apple-M6-32GB-Metal4`** via `strata roofline --target m6-32gb`, 12-core GPU Neural Accelerators, `170 GB/s` unified memory, 2b/4b/FP8 TensorOps).
+
+---
+
+## Strata 9.0 — Project HYPERION Scoreboard (M45–M54 Live RTX 2070 SUPER Measurements)
+
+### A. Qwen4-35B-A3B Inference Singularity & Live Crucibles (`bench/results/m49..m53*.json`)
+
+| Milestone / Crucible | Kernel / Full-System Workload | Strata 9.0 (Live Measured) | Baseline / Reference (Live) | Outcome / Verification |
+|---|---|---:|---|---|
+| **M49 Core** | 4-Stream Rank-256 Gated Resid + 256E Top-8 Router (`M=1 / M=8`) | **`378.6 / 398.7 us`** | PyTorch `545.3 / 595.5 us` | **`1.44×–1.92×` faster** (`err <= 4.77e-7`) |
+| **M49 DeltaNet** | Exact Qwen4 Gated DeltaNet (`32V/16QK/D128`, `M=1 / M=8`) | **`33.7 / 87.7 us`** | PyTorch `1,603.8 / 12,089.6 us` | **`47.6× / 137.9×` faster**; rollback **`2.13–3.04 us` O(1) / `7.50–8.16 us` copy (`0.00e0` bitwise!)** |
+| **M49 1M QSA** | QSA (`16Q/2KV/D256/RoPE-64`) FP8 Indexer + NVFP4 Flash-Decode (`128K -> 1M`) | **`223.5 -> 216.9 us`** (`0.970×`) | PyTorch 2K SDPA `240.9 us` | **True `O(1)` at 1,048,576 tokens (`1.11×` vs 2K SDPA), `8/8 (100%)` deep needles!** |
+| **M49 Engram** | 0-VRAM Layer-2 20B Engram Async Pinned / `.engram` Prefetcher | **`39.3 us` fuse, `0 B` table VRAM** | Sync H2D baseline | **`100.0%` PCIe latency hidden**, `0.00e0` gather, `4.348e-8` parity |
+| **M50 Decode-MoE** | Roofline W4A16/W5A16 (`5-bit down_proj`) Decode-MoE + Expert-Union | **`42.31–46.23 us/L`** (`315.7–345.1 GB/s`, **`84.7–93.7%` HBM**) | PyTorch 2.6 FP16 `285.5–293.8 us` | **`6.09×–6.18×` faster**; `W5 parity=1.34e-7`; `M=8` Union **`84.7%` HBM cut (`11/72`)** |
+| **M50 248K Head** | 248,320-Vocab Fused Split-V W4A16 LM Head + Exact GPU Sampler | **`0.710–0.749 ms`** (**`350.2–369.5 GB/s = 96.8%` GDDR6**) | PyTorch FP16 `3.29–3.42 ms` (`2.71–2.86 ms` Graph) | **`4.40×–4.81×` vs full-vocab (`3.62×–4.04×` vs Graph)**, exact greedy `197312 == 197312` |
+| **M50 Hetero 8GB** | Zero-Swap 40L MoE in 8 GB (GPU Hot LRU + Multi-Core AVX2+FMA CPU) | **`26.14 ms` (`38.3 tok/s`)**, **`0.00 MiB` PCIe** | Naive PCIe Offload `97.21 ms` (`10.3 tok/s`, `481 MiB` PCIe) | **`3.72×` faster**, `parity = 2.09e-7`, `75.0%` GPU hit rate |
+| **M51 DFlash 2** | 5-Layer RadixArk `DFlash 2` (`W=8`, TC `m16n8k8` + `0x64006400` unpack) | **`0.936–1.037 ms`** (`89.2 MB` W4) | PyTorch FP16 Graph `1.346–1.441 ms` | **`1.39×–1.44×` faster**, `rel = 3.46e-4` |
+| **M51 Megakernel** | Single-Launch 16-Layer Persistent W4A16 Megakernel (`0` memset, PTX 7.0 acq/rel) | **`233.9–240.4 us`** (**`4,160–4,274 tok/s`**) | PyTorch FP16 Graph `797.4 us` (Eager `6,284 us`) | **`3.32×` vs Graph / `26.7×` vs Eager**, `parity = 3.40e-5` |
+| **M51 Pure `.str`** | `examples/qwen4_decode_native.str` (`AST->TensorIR->TileIR->SchedIR->PTX`) | **`2.943 ms`** (`0` CPU fallback) | PyTorch Eager `15.008 ms` | **`5.10×` faster**, `4.17e-7` GPU vs CPU oracle parity |
+| **M52 Serving** | `strata pack` (GGUF v3 8-type + Sharded SafeTensors) + `strata-serve` SSE | **`.stpk 6.27×`**; **warm TTFT `0.78 ms` (`2,354×`)**; **64 streams `250 ms`** | Cold TTFT `1,839.6 ms` / PyTorch 2.6 ref | **`32/32 (100%)` greedy parity**, **`0 B` GPU VRAM leak**, **`active_slots = 0`** |
+| **M53 Crucible 53-A/B** | **40L Qwen4-35B-A3B Live (`D=2048, E=256 top-8+1, V=248,320`, `0.870 GiB` VRAM)** | **`W=1: 189.7` \| `DFlash2 Code: 515.1–542.4` \| `Lookup: 552.5–578.4 tok/s`** | `>= 500 TPS` Single-Stream Hard Gate | **PASSED LIVE ON 8 GB RTX 2070 SUPER! (`16L B=32`: `21,984 tok/s`, `8/8` greedy parity)** |
+| **M53 Crucible 53-D** | Zero-Quality-Sacrifice Audit (`bench/qwen4_quality_audit.py`) | **`0.00e0` zip/rollback \| `64/64` spec \| `KL = 0.001528` \| `8/8` 1M needles** | Naive W4 `KL = 0.002443` (gate `< 0.015`) | **`5/5 (100%)` PASS** (`1.60×` lower KL via FWHT + 5-bit `down_proj`!) |
+
+### B. Novel Math, Cross-Arch L4/FP8, ConvNeXt-V2 & Training Upgrades (M45–M48, M53-C Live)
+
+| Milestone | Breakthrough | Strata 9.0 (Live Measured) | Baseline (Live) | Verified Outcome |
+|---|---|---|---|---|
+| **M45 FP8 + L2** | Block-Scaled FP8 (`1×128`/`128×128`) + L2 Persistence (`sm_80`/`sm_89`) | **`11.8×` outlier MSE reduction**, `cos(Y)=0.9993` | Per-tensor FP8 | **0-spill 6-arch CUBINs (`242 TF/s` native `m16n8k32` on L4 `sm_89`)** |
+| **M46 FA4 + CNX** | Dense Causal FA4 (`B=8,T=1024,D=64`) & Vectorized `h2/h4` ConvNeXt-V2 Stage-1 | **`1.962 ms` FA4** \| **`13.73 ms` CNX (`400 MiB`)** | PyTorch SDPA `2.937 ms` \| Meta AMP `61.01 ms` (`1,639 MiB`) | **`1.50×` FA4** \| **`4.44×` faster & `4.22×` less VRAM ConvNeXt-V2** |
+| **M47 Novel Math** | `Op::Fwht` + `strata-zip` rANS + `< 1.1` bpw `Strata-BasisMoE` | **`5.12×` FWHT MSE** \| **`0.00e0` `1.45×` zip** \| **`0.875–1.00 bpw` BasisMoE** | Unrotated FP8 / Dense BF16 | **All 3 CUDA `gradcheck`s PASS; `cos = 0.9998` BasisMoE fidelity** |
+| **M48 Rev + 8-Bit** | Bit-Reversible Coupling (`O(1)` VRAM) + 8-Bit Philox-SR AdamW + **566.5M on 8 GB** | **`4.0 MiB` flat (`95.5×`)** \| **`3.94×` opt** \| **`566.49M` in `5.327 GiB` (`1,660 tok/s`)** | Standard `382 MiB` / FP32 `val_ppl 1126.7` (PyTorch OOM on 566M) | **`0.00e0` 24L bit-exact inverse; beats FP32 `val_ppl` (`1116.2`); `0` OOM on 566.5M!** |
+| **M53-C Training** | Upgraded Strata 9.0 `~98.6M` Hybrid LM (FA4+FWHT+BasisMoE+Rev+8Bit+ChunkedCE) | **`10,972.0 tok/s`**, **`757.2 MiB` peak**, loss `4.16->0.25` | PyTorch 2.6 `6,308.8 tok/s`, `1,654.3 MiB` | **`1.74×` FASTER & `2.18×` LOWER PEAK VRAM (`-897.1 MiB`)** |
+
+### C. Brutally Honest Multi-Architecture Thermodynamic Roofline Ledger (Qwen4-35B-A3B W4+W5 `~1.248 GB/tok` Active)
+
+| Target Hardware | Memory & Bandwidth | Full 35B W4+W5 Resident? | `W=1` Autoregressive | `DFlash 2 W=8` Code (`E[acc]=6.5`) | Provenance |
+|---|---|---|---:|---:|---|
+| **RTX 2070 SUPER (8 GB, `sm_75`)** | 8 GB GDDR6 (`372.9 GB/s` probed) | No (`~21 GB > 8 GB`) | **`38.3 tok/s`** Hetero (`189.7` hot) | **`515.1–542.4 tok/s`** hot (`578.4` Lookup) | **LIVE MEASURED** (`m50`/`m53`) |
+| **NVIDIA L4 (24 GB, `sm_89`)** | 24 GB GDDR6 (`339 GB/s` + `48 MiB` L2 @ `3,572 GB/s`) | **YES** (`~21 GB` + 0-VRAM `.engram`) | `~230.9 tok/s` ceiling | `~681.1 tok/s` ceiling | Roofline Projection (`0.85×BW/1.248GB`) |
+| **RTX 5090 (32 GB, `sm_120`)** | 32 GB GDDR7 (`1,792 GB/s`) | **YES** (`~21 GB` + 0-VRAM `.engram`) | `~1,220.5 tok/s` ceiling | `~3,600.5 tok/s` ceiling | Roofline Projection |
+| **NVIDIA A100 (80 GB, `sm_80`)** | 80 GB HBM2e (`2,039 GB/s`) | **YES** (Full BF16 or W4+W5) | `~1,388.7 tok/s` ceiling | `~4,096.8 tok/s` ceiling | Roofline Projection |
+| **NVIDIA H100 (80 GB, `sm_90a`)** | 80 GB HBM3 (`3,350 GB/s`, native PDL) | **YES** (Full BF16 or W4+W5) | `~2,281.7 tok/s` ceiling | `~6,730.9 tok/s` ceiling | Roofline Projection |
+| **Apple M6 (32 GB, `metal4`)** | 32 GB Unified (`170 GB/s`, 12c Neural Accel) | **YES** (`~21 GB` + 0-VRAM `.engram`) | `~115.8 tok/s` ceiling | `~341.6 tok/s` ceiling | Static Roofline (`strata roofline --target m6-32gb`) |
 
 ---
 

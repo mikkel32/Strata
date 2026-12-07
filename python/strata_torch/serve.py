@@ -583,16 +583,21 @@ class InferenceEngine:
 
 
 def find_strata_serve_binary() -> Path | None:
-    """Locate a built `strata-serve` binary in `dist/`, `target/release/`, or `target/debug/`."""
+    """Locate a built `strata-serve` binary in `target/release/`, `target/debug/`, `dist/`, or `PATH`."""
     exe = "strata-serve.exe" if shutil.which("cmd") else "strata-serve"
-    repo_root = Path(__file__).resolve().parents[2]
-    for candidate in [
-        repo_root / "target" / "release" / exe,
-        repo_root / "target" / "debug" / exe,
-        repo_root / "dist" / exe,
-    ]:
-        if candidate.is_file():
-            return candidate
+    roots = [Path.cwd(), *Path.cwd().parents, Path(__file__).resolve().parents[2]]
+    seen: set[Path] = set()
+    for root in roots:
+        if root in seen:
+            continue
+        seen.add(root)
+        for candidate in (
+            root / "target" / "release" / exe,
+            root / "target" / "debug" / exe,
+            root / "dist" / exe,
+        ):
+            if candidate.is_file():
+                return candidate
     found = shutil.which("strata-serve")
     return Path(found) if found else None
 

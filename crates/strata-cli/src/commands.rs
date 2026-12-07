@@ -44,14 +44,14 @@ pub fn cmd_roofline(rest: &[String], color: bool) -> ExitCode {
             }
             "--target" => {
                 let Some(t) = rest.get(idx + 1) else {
-                    eprintln!("error: `--target` requires `a100`, `h100`, or `b200`");
+                    eprintln!("error: `--target` requires `a100`, `h100`, `b200`, or `m6-32gb`");
                     return ExitCode::from(2);
                 };
                 match GpuTarget::parse_name(t) {
                     Some(parsed) => target = parsed,
                     None => {
                         eprintln!(
-                            "error: unknown GPU target `{t}` (expected `a100`, `h100`, or `b200`)"
+                            "error: unknown GPU target `{t}` (expected `a100`, `h100`, `b200`, or `m6-32gb`)"
                         );
                         return ExitCode::from(2);
                     }

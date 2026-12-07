@@ -2,13 +2,19 @@ use std::fmt;
 
 use strata_types::DType;
 
-/// Target NVIDIA GPU architecture profile for static roofline modeling and tile auto-search.
+/// Target GPU / accelerator architecture profile for static roofline modeling and tile auto-search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GpuTarget {
     A100,
     H100,
     B200,
+    /// Apple M6 (32 GB Unified Memory @ 170 GB/s, 12-core GPU with Metal 4 Neural Accelerators
+    /// supporting native 2-bit/4-bit/FP8 TensorOps).
+    AppleM6Metal4,
 }
+
+/// Canonical architecture target alias used across roofline & multi-backend tooling.
+pub type TargetArch = GpuTarget;
 
 impl GpuTarget {
     #[must_use]
@@ -17,6 +23,9 @@ impl GpuTarget {
             "a100" | "sm_80" => Some(Self::A100),
             "h100" | "sm_90" | "sm_90a" => Some(Self::H100),
             "b200" | "sm_100" | "sm_100a" | "blackwell" => Some(Self::B200),
+            "m6-32gb" | "m6" | "apple-m6" | "apple-m6-metal4" | "metal4" => {
+                Some(Self::AppleM6Metal4)
+            }
             _ => None,
         }
     }
@@ -27,6 +36,7 @@ impl GpuTarget {
             Self::A100 => "A100-80GB-SXM",
             Self::H100 => "H100-SXM5",
             Self::B200 => "B200-SXM6",
+            Self::AppleM6Metal4 => "Apple-M6-32GB-Metal4",
         }
     }
 
@@ -36,6 +46,7 @@ impl GpuTarget {
             Self::A100 => "sm_80",
             Self::H100 => "sm_90a",
             Self::B200 => "sm_100a",
+            Self::AppleM6Metal4 => "metal4",
         }
     }
 
@@ -90,6 +101,24 @@ impl GpuTarget {
                 nvlink_bw_gb_s: 1800.0,
                 sram_per_sm_bytes: 228 * 1024,
                 tmem_per_sm_bytes: 256 * 1024,
+                regs_per_sm: 65_536,
+                max_regs_per_thread: 255,
+            },
+            // Apple M6 32 GB Unified Memory (12-core GPU with Metal 4 Neural Accelerators,
+            // 170 GB/s unified LPDDR5X bandwidth, native 2-bit/4-bit/FP8 TensorOps)
+            Self::AppleM6Metal4 => HardwareProfile {
+                target: Self::AppleM6Metal4,
+                sm_count: 12,
+                fp32_tflops: 8.4,
+                bf16_tc_tflops: 33.6,
+                fp8_int8_tc_tops: 67.2,
+                fp4_tc_tflops: 134.4,
+                hbm_bw_gb_s: 170.0,
+                l2_cache_bytes: 24 * 1024 * 1024,
+                l2_bw_gb_s: 680.0,
+                nvlink_bw_gb_s: 0.0,
+                sram_per_sm_bytes: 32 * 1024,
+                tmem_per_sm_bytes: 0,
                 regs_per_sm: 65_536,
                 max_regs_per_thread: 255,
             },

@@ -6,7 +6,7 @@ pub use analyze::{
     analyze_distributed_overlap, analyze_function, analyze_function_with_profile,
     evaluate_tile_schedule,
 };
-pub use hardware::{GpuTarget, HardwareProfile};
+pub use hardware::{GpuTarget, HardwareProfile, TargetArch};
 
 #[cfg(test)]
 mod tests {
@@ -31,6 +31,18 @@ mod tests {
         assert!((a100.ridge_point(DType::Bf16) - 153.016).abs() < 0.2);
         assert!((h100.ridge_point(DType::Bf16) - 295.223).abs() < 0.2);
         assert!((b200.ridge_point(DType::Bf16) - 281.25).abs() < 0.1);
+
+        // Apple M6 Metal 4 (12-core GPU Neural Accelerators, 170 GB/s unified memory, 2b/4b/FP8 TensorOps)
+        assert_eq!(
+            GpuTarget::parse_name("m6-32gb"),
+            Some(GpuTarget::AppleM6Metal4)
+        );
+        let m6 = GpuTarget::AppleM6Metal4.profile();
+        assert_eq!(m6.sm_count, 12);
+        assert!((m6.hbm_bw_gb_s - 170.0).abs() < 1e-6);
+        assert_eq!(GpuTarget::AppleM6Metal4.sm_arch(), "metal4");
+        assert!((m6.ridge_point(DType::Fp8E4m3) - (67_200.0 / 170.0)).abs() < 0.1);
+        assert!((m6.ridge_point(DType::Fp4) - (134_400.0 / 170.0)).abs() < 0.1);
     }
 
     #[test]

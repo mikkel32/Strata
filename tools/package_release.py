@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Milestone 26 / 31 / 36 / 44 — Strata 8.0 Release Packaging Tool (`tools/package_release.py`).
+"""Milestone 26 / 31 / 36 / 44 / 54 — Strata 9.0 Project HYPERION Release Packaging Tool (`tools/package_release.py`).
 
-Stages release binaries (`strata`, `strata-lsp`, `strata_py.dll`/`.so`), builds an installable
-PEP 427 Python wheel (`dist/strata_torch-0.8.0-*.whl`) with verified SHA-256 `RECORD` digests
-and bundled native library (`nn.py`, `optim.py`, `ops.py`, `ops_vision.py`, `vision.py`, `memory.py`,
-`profiler.py`, `_ffi.py`), and packages the self-contained zero-dependency VS Code extension
-(`dist/strata-lang-0.8.0.vsix` including executable `extension/out/extension.js`) as a valid Open
-Packaging Conventions (OPC) archive.
+Stages release binaries (`strata`, `strata-lsp`, `strata-serve`, `strata_py.dll`/`.so`), builds an
+installable PEP 427 Python wheel (`dist/strata_torch-0.9.0-*.whl`) with verified SHA-256 `RECORD`
+digests and bundled native library (all 14 Python modules including `basis_moe.py`, `reversible.py`,
+`qwen4.py`, `serve.py`), packages the self-contained VS Code extension (`dist/strata-lang-0.9.0.vsix`),
+and writes `dist/SHA256SUMS.txt`.
 
 Usage:
   python tools/package_release.py           # Build release artifacts + package dist/
@@ -29,7 +28,7 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
 
 def platform_tag() -> str:
@@ -42,12 +41,12 @@ def platform_tag() -> str:
     return f"manylinux_2_17_{arch}"
 
 
-def binary_names() -> tuple[str, str, str]:
+def binary_names() -> tuple[str, str, str, str]:
     if sys.platform == "win32":
-        return ("strata.exe", "strata-lsp.exe", "strata_py.dll")
+        return ("strata.exe", "strata-lsp.exe", "strata-serve.exe", "strata_py.dll")
     if sys.platform == "darwin":
-        return ("strata", "strata-lsp", "libstrata_py.dylib")
-    return ("strata", "strata-lsp", "libstrata_py.so")
+        return ("strata", "strata-lsp", "strata-serve", "libstrata_py.dylib")
+    return ("strata", "strata-lsp", "strata-serve", "libstrata_py.so")
 
 
 def sha256_b64_nopad(data: bytes) -> str:
@@ -56,8 +55,8 @@ def sha256_b64_nopad(data: bytes) -> str:
 
 
 def build_release_binaries() -> None:
-    print("==> Building release binaries (strata-cli, strata-lsp, strata-py)...", flush=True)
-    cmd = ["cargo", "build", "--release", "-p", "strata-cli", "-p", "strata-lsp", "-p", "strata-py"]
+    print("==> Building release binaries (strata-cli, strata-lsp, strata-serve, strata-py)...", flush=True)
+    cmd = ["cargo", "build", "--release", "-p", "strata-cli", "-p", "strata-lsp", "-p", "strata-serve", "-p", "strata-py"]
     proc = subprocess.run(cmd, cwd=ROOT)
     if proc.returncode != 0:
         raise RuntimeError(f"cargo build --release failed (exit code {proc.returncode})")
@@ -74,6 +73,10 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         "_ffi.py",
         "ops.py",
         "ops_vision.py",
+        "basis_moe.py",
+        "reversible.py",
+        "qwen4.py",
+        "serve.py",
         "nn.py",
         "optim.py",
         "vision.py",
@@ -86,14 +89,14 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         f"Metadata-Version: 2.1\n"
         f"Name: strata-torch\n"
         f"Version: {VERSION}\n"
-        f"Summary: Zero-copy PyTorch custom_op bridge for the Strata 8.0 pure-Rust GPU super-compiler & DINOv3/MoE engine\n"
+        f"Summary: Zero-copy PyTorch custom_op bridge for Strata 9.0 Project HYPERION pure-Rust GPU super-compiler & Qwen4/DINOv3 engine\n"
         f"License: MIT\n"
         f"Requires-Python: >=3.9\n"
         f"\n"
-        f"Drop-in zero-copy CUDA kernels from Strata 8.0 (universal D=64..128 FA4 varlen 2D-RoPE,\n"
-        f"zero-materialization 65k iBOT + 1024px TC Gram, Q16/FP32 fused AdamW+EMA, ConvNeXt-V2,\n"
-        f"delayed-scaling FP8, zero-frag VRAM arena, BitcosSparse MoE, built-in roofline profiler,\n"
-        f"and JIT-compiled `.str` graphs).\n"
+        f"Drop-in zero-copy CUDA kernels from Strata 9.0 (Qwen4-35B-A3B DeltaNet + 1M QSA + W4/W5 Decode-MoE +\n"
+        f"248K Fused Sampler + DFlash 2 TC + Persistent Decode Megakernel + Hybrid Prefix Cache InferenceEngine,\n"
+        f"L4 L2 Persistence + 242 TF/s Block-Scaled FP8, FWHT + strata-zip + <1.1 bpw BasisMoE, Bit-Reversible\n"
+        f"O(1) AD + 8-Bit Philox-SR AdamW/Muon, FA4, ConvNeXt-V2, DINOv3 SSL, and JIT-compiled `.str` graphs).\n"
     ).encode("utf-8")
 
     wheel_meta = (
@@ -188,15 +191,42 @@ def build_vscode_vsix() -> pathlib.Path:
     return vsix_path
 
 
+def write_sha256sums() -> pathlib.Path:
+    sums_path = DIST / "SHA256SUMS.txt"
+    lines: list[str] = []
+    for p in sorted(DIST.iterdir()):
+        if not p.is_file() or p.name == "SHA256SUMS.txt":
+            continue
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()
+        lines.append(f"{digest}  {p.name}")
+    sums_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return sums_path
+
+
 def verify_dist() -> bool:
-    cli_name, lsp_name, py_lib_name = binary_names()
+    cli_name, lsp_name, serve_name, py_lib_name = binary_names()
     tag = platform_tag()
     whl_path = DIST / f"strata_torch-{VERSION}-py3-none-{tag}.whl"
     vsix_path = DIST / f"strata-lang-{VERSION}.vsix"
+    sums_path = DIST / "SHA256SUMS.txt"
 
-    for p in [DIST / cli_name, DIST / lsp_name, DIST / py_lib_name, whl_path, vsix_path]:
+    for p in [DIST / cli_name, DIST / lsp_name, DIST / serve_name, DIST / py_lib_name, whl_path, vsix_path, sums_path]:
         if not p.is_file() or p.stat().st_size == 0:
             print(f"FAIL: missing or empty release artifact {p}", flush=True)
+            return False
+
+    # Verify SHA256SUMS.txt covers every packaged file cleanly
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        expected_hex, fname = line.split(None, 1)
+        fp = DIST / fname.strip()
+        if not fp.is_file():
+            print(f"FAIL: SHA256SUMS references missing file {fname}", flush=True)
+            return False
+        actual_hex = hashlib.sha256(fp.read_bytes()).hexdigest()
+        if actual_hex != expected_hex:
+            print(f"FAIL: SHA256SUMS mismatch for {fname}", flush=True)
             return False
 
     # Verify every SHA-256 entry in the wheel's RECORD
@@ -222,6 +252,10 @@ def verify_dist() -> bool:
             "strata_torch/optim.py",
             "strata_torch/ops.py",
             "strata_torch/ops_vision.py",
+            "strata_torch/basis_moe.py",
+            "strata_torch/reversible.py",
+            "strata_torch/qwen4.py",
+            "strata_torch/serve.py",
             "strata_torch/vision.py",
             "strata_torch/memory.py",
             "strata_torch/profiler.py",
@@ -257,7 +291,7 @@ def verify_dist() -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Package & verify Strata 8.0 release artifacts")
+    ap = argparse.ArgumentParser(description="Package & verify Strata 9.0 release artifacts")
     ap.add_argument("--no-build", action="store_true", help="Skip cargo build --release")
     ap.add_argument("--check", action="store_true", help="Only verify existing dist/ artifacts")
     args = ap.parse_args()
@@ -274,8 +308,8 @@ def main() -> int:
     for old in list(DIST.glob(f"strata_torch-*-{cur_plat}.whl")) + list(DIST.glob("strata-lang-*.vsix")):
         old.unlink(missing_ok=True)
     rel_dir = ROOT / "target" / "release"
-    cli_name, lsp_name, py_lib_name = binary_names()
-    for bname in (cli_name, lsp_name, py_lib_name):
+    cli_name, lsp_name, serve_name, py_lib_name = binary_names()
+    for bname in (cli_name, lsp_name, serve_name, py_lib_name):
         src = rel_dir / bname
         if not src.is_file():
             raise FileNotFoundError(f"Missing release binary: {src}")
@@ -283,6 +317,7 @@ def main() -> int:
 
     build_python_wheel(rel_dir / py_lib_name, py_lib_name)
     build_vscode_vsix()
+    write_sha256sums()
     return 0 if verify_dist() else 1
 
 

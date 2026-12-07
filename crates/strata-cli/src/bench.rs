@@ -136,7 +136,7 @@ pub fn cmd_bench(rest: &[String], color: bool) -> ExitCode {
         .and_then(|d| CudaSession::new(d.ordinal).ok());
 
     let ptx_static_target = match target {
-        GpuTarget::A100 => PtxTarget::Sm80,
+        GpuTarget::A100 | GpuTarget::AppleM6Metal4 => PtxTarget::Sm80,
         GpuTarget::H100 | GpuTarget::B200 => PtxTarget::Sm90,
     };
 

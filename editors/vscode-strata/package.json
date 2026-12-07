@@ -2,7 +2,7 @@
   "name": "strata-lang",
   "displayName": "Strata Language Support",
   "description": "Syntax highlighting, live diagnostics, hover roofline info, go-to-definition, and formatting for Strata (.str) via self-contained strata-lsp stdio client.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "strata-lang",
   "license": "MIT",
   "repository": {

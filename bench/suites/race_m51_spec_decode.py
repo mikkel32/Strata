@@ -428,9 +428,35 @@ def race_spec_decode_end_to_end() -> Dict[str, float]:
     assert moe_tc_err < 5e-3, f"Tensor-Core Expert-Union MoE parity err {moe_tc_err:.3e} >= 5e-3!"
     print(f"[M51-MoE-TC W=8 Parity] max|TC - FP32_W4A16| = {moe_tc_err:.2e} PASS")
 
-    t_w1_ms = bench_cuda_graph_ms(step_w1, warmup=8, reps=15)
-    t_w8_ms = bench_cuda_graph_ms(step_w8, warmup=8, reps=15)
-    t_w16_ms = bench_cuda_graph_ms(step_w16, warmup=8, reps=15)
+    # Capture W=1, W=8, W=16 CUDA Graphs and interleave 5 trials so GPU boost clock is identical across ratios!
+    torch.cuda.synchronize()
+    step_w1(); step_w8(); step_w16()
+    torch.cuda.synchronize()
+    g1, g8, g16 = torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g1):
+        step_w1()
+    with torch.cuda.graph(g8):
+        step_w8()
+    with torch.cuda.graph(g16):
+        step_w16()
+    torch.cuda.synchronize()
+    tw0 = time.perf_counter()
+    while (time.perf_counter() - tw0) < 0.15:
+        g1.replay(); g8.replay(); g16.replay()
+        torch.cuda.synchronize()
+    tr1, tr8, tr16 = [], [], []
+    reps_sp = 12
+    for _ in range(5):
+        for gr, dst in ((g1, tr1), (g8, tr8), (g16, tr16)):
+            ev0, ev1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            ev0.record()
+            for _ in range(reps_sp):
+                gr.replay()
+            ev1.record()
+            torch.cuda.synchronize()
+            dst.append(float(ev0.elapsed_time(ev1)) / float(reps_sp))
+    tr1.sort(); tr8.sort(); tr16.sort()
+    t_w1_ms, t_w8_ms, t_w16_ms = tr1[2], tr8[2], tr16[2]
 
     # Measure exact compact 5-layer DFlash 2 drafter step on this exact GPU right now:
     df_w = 8
