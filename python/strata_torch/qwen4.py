@@ -461,6 +461,7 @@ def qwen4_w4a16_decode_moe(
     h_inter: Optional[torch.Tensor] = None,
     out: Optional[torch.Tensor] = None,
     zero_out: bool = True,
+    use_tc: bool = False,
 ) -> torch.Tensor:
     """Roofline W4A16/W5A16 (`5-bit down_proj`) Decode-MoE over CSR Expert-Union buckets."""
     m_tokens, d_model = x.shape
@@ -472,31 +473,57 @@ def qwen4_w4a16_decode_moe(
         out = torch.zeros((m_tokens, d_model), dtype=torch.float32, device=x.device)
     elif zero_out:
         out.zero_()
+    x_c = x.contiguous()
     lib = get_lib()
-    lib.check(
-        lib.cdll.strata_py_qwen4_w4a16_decode_moe(
-            x.contiguous().data_ptr(),
-            w_gate_q.data_ptr(),
-            w_gate_s.data_ptr(),
-            w_up_q.data_ptr(),
-            w_up_s.data_ptr(),
-            w_down_q.data_ptr(),
-            0 if w_down_hi is None else w_down_hi.data_ptr(),
-            w_down_s.data_ptr(),
-            union_expert_ids.data_ptr(),
-            bucket_offsets.data_ptr(),
-            bucket_tok_ids.data_ptr(),
-            bucket_weights.data_ptr(),
-            0 if num_union is None else num_union.data_ptr(),
-            h_inter.data_ptr(),
-            out.data_ptr(),
-            d_model,
-            i_dim,
-            max_union,
-            _stream_ptr(x),
-        ),
-        "strata_py_qwen4_w4a16_decode_moe",
-    )
+    if use_tc and w_down_hi is None:
+        lib.check(
+            lib.cdll.strata_py_qwen4_w4a16_decode_moe_tc(
+                x_c.data_ptr(),
+                w_gate_q.data_ptr(),
+                w_gate_s.data_ptr(),
+                w_up_q.data_ptr(),
+                w_up_s.data_ptr(),
+                w_down_q.data_ptr(),
+                w_down_s.data_ptr(),
+                union_expert_ids.data_ptr(),
+                bucket_offsets.data_ptr(),
+                bucket_tok_ids.data_ptr(),
+                bucket_weights.data_ptr(),
+                0 if num_union is None else num_union.data_ptr(),
+                h_inter.data_ptr(),
+                out.data_ptr(),
+                d_model,
+                i_dim,
+                max_union,
+                _stream_ptr(x_c),
+            ),
+            "strata_py_qwen4_w4a16_decode_moe_tc",
+        )
+    else:
+        lib.check(
+            lib.cdll.strata_py_qwen4_w4a16_decode_moe(
+                x_c.data_ptr(),
+                w_gate_q.data_ptr(),
+                w_gate_s.data_ptr(),
+                w_up_q.data_ptr(),
+                w_up_s.data_ptr(),
+                w_down_q.data_ptr(),
+                0 if w_down_hi is None else w_down_hi.data_ptr(),
+                w_down_s.data_ptr(),
+                union_expert_ids.data_ptr(),
+                bucket_offsets.data_ptr(),
+                bucket_tok_ids.data_ptr(),
+                bucket_weights.data_ptr(),
+                0 if num_union is None else num_union.data_ptr(),
+                h_inter.data_ptr(),
+                out.data_ptr(),
+                d_model,
+                i_dim,
+                max_union,
+                _stream_ptr(x_c),
+            ),
+            "strata_py_qwen4_w4a16_decode_moe",
+        )
     return out
 
 
@@ -567,3 +594,255 @@ def qwen4_lm_head_sample(
         "strata_py_qwen4_lm_head_sample",
     )
     return out_token, out_prob
+
+
+def qwen4_dflash2_fuse_taps(
+    taps: torch.Tensor,
+    tap_alpha: torch.Tensor,
+    draft_ids: torch.Tensor,
+    slot_scale: torch.Tensor,
+    rms_w: torch.Tensor,
+    embed_table: Optional[torch.Tensor] = None,
+    eps: float = 1e-6,
+    out: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Zero-recompute 5-tap hidden fusion (`[19,23,27,31,35]`) + RMSNorm + draft embeddings."""
+    w_slots = int(draft_ids.shape[0])
+    d_model = int(taps.shape[1])
+    if out is None:
+        out = torch.empty((w_slots, d_model), dtype=torch.float32, device=taps.device)
+    taps_c = taps.contiguous()
+    alpha_c = tap_alpha.contiguous()
+    emb_c = None if embed_table is None else embed_table.contiguous()
+    dids_c = draft_ids.contiguous()
+    sc_c = slot_scale.contiguous()
+    rmsw_c = rms_w.contiguous()
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_qwen4_dflash2_fuse_taps(
+            taps_c.data_ptr(),
+            alpha_c.data_ptr(),
+            0 if emb_c is None else emb_c.data_ptr(),
+            dids_c.data_ptr(),
+            sc_c.data_ptr(),
+            rmsw_c.data_ptr(),
+            out.data_ptr(),
+            w_slots,
+            d_model,
+            float(eps),
+            _stream_ptr(taps_c),
+        ),
+        "strata_py_qwen4_dflash2_fuse_taps",
+    )
+    return out
+
+
+def qwen4_dflash2_w4_linear(
+    x: torch.Tensor,
+    w_q: torch.Tensor,
+    w_s: torch.Tensor,
+    residual: Optional[torch.Tensor] = None,
+    apply_silu: bool = False,
+    out: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Multi-token (`M=1..16`) W4A16 linear streaming `W_q` ONCE from HBM across all `M` slots."""
+    m_tokens, k_in = x.shape
+    n_out = w_q.shape[0]
+    if out is None:
+        out = torch.empty((m_tokens, n_out), dtype=torch.float32, device=x.device)
+    x_c = x.contiguous()
+    res_c = None if residual is None else residual.contiguous()
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_qwen4_dflash2_w4_linear(
+            x_c.data_ptr(),
+            w_q.data_ptr(),
+            w_s.data_ptr(),
+            0 if res_c is None else res_c.data_ptr(),
+            out.data_ptr(),
+            m_tokens,
+            n_out,
+            k_in,
+            1 if apply_silu else 0,
+            _stream_ptr(x_c),
+        ),
+        "strata_py_qwen4_dflash2_w4_linear",
+    )
+    return out
+
+
+def qwen4_dflash2_gqa_attn(
+    q: torch.Tensor,
+    k_blk: torch.Tensor,
+    v_blk: torch.Tensor,
+    k_hist: Optional[torch.Tensor] = None,
+    v_hist: Optional[torch.Tensor] = None,
+    attn_mask: Optional[torch.Tensor] = None,
+    window: int = 2048,
+    scale: Optional[float] = None,
+    out: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """DFlash 2 sliding-window (`<= 2048`) GQA attention (`16Q/2KV/D128`) with block/tree mask."""
+    w_slots, n_q, d_head = q.shape
+    n_kv = k_blk.shape[1]
+    hist_len = 0 if k_hist is None else int(k_hist.shape[0])
+    if scale is None:
+        scale = 1.0 / math.sqrt(d_head)
+    if out is None:
+        out = torch.empty_like(q)
+    q_c = q.contiguous()
+    kh_c = None if k_hist is None else k_hist.contiguous()
+    vh_c = None if v_hist is None else v_hist.contiguous()
+    kb_c = k_blk.contiguous()
+    vb_c = v_blk.contiguous()
+    mask_c = None if attn_mask is None else attn_mask.contiguous()
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_qwen4_dflash2_gqa_attn(
+            q_c.data_ptr(),
+            0 if kh_c is None else kh_c.data_ptr(),
+            0 if vh_c is None else vh_c.data_ptr(),
+            kb_c.data_ptr(),
+            vb_c.data_ptr(),
+            0 if mask_c is None else mask_c.data_ptr(),
+            out.data_ptr(),
+            w_slots,
+            n_q,
+            n_kv,
+            hist_len,
+            window,
+            float(scale),
+            _stream_ptr(q_c),
+        ),
+        "strata_py_qwen4_dflash2_gqa_attn",
+    )
+    return out
+
+
+def qwen4_dflash2_tree_select(
+    cand_scores: torch.Tensor,
+    cand_parents: torch.Tensor,
+    cand_tokens: torch.Tensor,
+    w_select: int = 16,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Select Top-`W` (`<=16`) speculative tree nodes on GPU returning `(parents, tokens, depths, mask)`."""
+    n_cands = int(cand_scores.shape[0])
+    dev = cand_scores.device
+    out_parents = torch.empty((w_select,), dtype=torch.int32, device=dev)
+    out_tokens = torch.empty((w_select,), dtype=torch.int32, device=dev)
+    out_depths = torch.empty((w_select,), dtype=torch.int32, device=dev)
+    out_mask = torch.empty((w_select,), dtype=torch.int32, device=dev)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_qwen4_dflash2_tree_select(
+            cand_scores.contiguous().data_ptr(),
+            cand_parents.contiguous().data_ptr(),
+            cand_tokens.contiguous().data_ptr(),
+            out_parents.data_ptr(),
+            out_tokens.data_ptr(),
+            out_depths.data_ptr(),
+            out_mask.data_ptr(),
+            n_cands,
+            w_select,
+            _stream_ptr(cand_scores),
+        ),
+        "strata_py_qwen4_dflash2_tree_select",
+    )
+    return out_parents, out_tokens, out_depths, out_mask
+
+
+def qwen4_spec_reject_sample(
+    target_probs: torch.Tensor,
+    target_ids: torch.Tensor,
+    draft_probs: torch.Tensor,
+    draft_tok_ids: torch.Tensor,
+    parent_ids: torch.Tensor,
+    slot_table: Optional[torch.Tensor] = None,
+    kv_len: Optional[torch.Tensor] = None,
+    greedy: bool = True,
+    seed: int = 0x5151,
+    step: int = 0,
+    out_tokens: Optional[torch.Tensor] = None,
+    out_count: Optional[torch.Tensor] = None,
+    out_last_node: Optional[torch.Tensor] = None,
+    out_active_slot: Optional[torch.Tensor] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """100% GPU-resident exact lossless speculative chain/tree rejection sampler + 0-sync commit."""
+    w_nodes, k_cand = target_probs.shape
+    dev = target_probs.device
+    if out_tokens is None:
+        out_tokens = torch.empty((w_nodes + 1,), dtype=torch.int32, device=dev)
+    if out_count is None:
+        out_count = torch.empty((1,), dtype=torch.int32, device=dev)
+    if out_last_node is None:
+        out_last_node = torch.empty((1,), dtype=torch.int32, device=dev)
+    if out_active_slot is None:
+        out_active_slot = torch.empty((1,), dtype=torch.int32, device=dev)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_qwen4_spec_reject_sample(
+            target_probs.contiguous().data_ptr(),
+            target_ids.contiguous().data_ptr(),
+            draft_probs.contiguous().data_ptr(),
+            draft_tok_ids.contiguous().data_ptr(),
+            parent_ids.contiguous().data_ptr(),
+            0 if slot_table is None else slot_table.contiguous().data_ptr(),
+            out_tokens.data_ptr(),
+            out_count.data_ptr(),
+            out_last_node.data_ptr(),
+            out_active_slot.data_ptr(),
+            0 if kv_len is None else kv_len.data_ptr(),
+            w_nodes,
+            k_cand,
+            1 if greedy else 0,
+            int(seed) & 0xFFFFFFFF,
+            int(step) & 0xFFFFFFFF,
+            _stream_ptr(target_probs),
+        ),
+        "strata_py_qwen4_spec_reject_sample",
+    )
+    return out_tokens, out_count, out_last_node, out_active_slot
+
+
+def qwen4_persistent_decode_megakernel(
+    x_a: torch.Tensor,
+    x_b: torch.Tensor,
+    h_inter: torch.Tensor,
+    rms_w: torch.Tensor,
+    w_gate_q: torch.Tensor,
+    w_gate_s: torch.Tensor,
+    w_up_q: torch.Tensor,
+    w_up_s: torch.Tensor,
+    w_down_q: torch.Tensor,
+    w_down_s: torch.Tensor,
+    barriers: torch.Tensor,
+    n_ctas: int = 32,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    """Single-launch persistent multi-layer W4A16 decode megakernel (0 host launches between layers!)."""
+    n_layers, d_model = rms_w.shape
+    i_dim = h_inter.shape[0]
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_qwen4_persistent_decode_megakernel(
+            x_a.data_ptr(),
+            x_b.data_ptr(),
+            h_inter.data_ptr(),
+            rms_w.data_ptr(),
+            w_gate_q.data_ptr(),
+            w_gate_s.data_ptr(),
+            w_up_q.data_ptr(),
+            w_up_s.data_ptr(),
+            w_down_q.data_ptr(),
+            w_down_s.data_ptr(),
+            barriers.data_ptr(),
+            n_layers,
+            d_model,
+            i_dim,
+            n_ctas,
+            float(eps),
+            _stream_ptr(x_a),
+        ),
+        "strata_py_qwen4_persistent_decode_megakernel",
+    )
+    return x_a if (n_layers % 2 == 0) else x_b

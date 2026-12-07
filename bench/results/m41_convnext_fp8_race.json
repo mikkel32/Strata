@@ -5,7 +5,7 @@
   "fp32_block_parity": {
     "fwd": 2.384185791015625e-07,
     "dx": 3.5762786865234375e-07,
-    "dw_dw": 7.62939453125e-06,
+    "dw_dw": 6.9141387939453125e-06,
     "dgrn": 9.5367431640625e-07,
     "dw1": 3.337860107421875e-06,
     "dw2": 7.62939453125e-06
@@ -18,13 +18,13 @@
       128
     ],
     "depth": 3,
-    "pytorch_fp32_ms": 66.693,
+    "pytorch_fp32_ms": 69.135,
     "pytorch_fp32_act_vram_mib": 1612.5,
-    "pytorch_amp_ms": 59.996,
+    "pytorch_amp_ms": 63.685,
     "pytorch_amp_act_vram_mib": 1639.7,
-    "strata_ms": 13.756,
+    "strata_ms": 15.312,
     "strata_act_vram_mib": 388.2,
-    "speedup_vs_amp": 4.36,
+    "speedup_vs_amp": 4.16,
     "vram_ratio_vs_amp": 4.22
   },
   "fp8_delayed_scaling": {

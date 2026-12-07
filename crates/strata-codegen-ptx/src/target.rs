@@ -87,6 +87,16 @@ impl PtxTarget {
         }
     }
 
+    /// True on Hopper (`sm_90`, `sm_90a`) and Blackwell (`sm_100a`) supporting Programmatic
+    /// Dependent Launch (`griddepcontrol.launch_dependents` / `griddepcontrol.wait`).
+    #[must_use]
+    pub const fn supports_pdl(self) -> bool {
+        match self {
+            Self::Sm75 | Self::Sm80 | Self::Sm89 => false,
+            Self::Sm90 | Self::Sm90a | Self::Sm100a => true,
+        }
+    }
+
     #[must_use]
     pub const fn max_sram_per_sm_bytes(self) -> u64 {
         match self {

@@ -383,6 +383,22 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
                     message: format!("`{opcode}` requires prior `tcgen05.alloc` TMEM allocation"),
                 });
             }
+        } else if opcode.starts_with("griddepcontrol.") {
+            if !target.supports_pdl() {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!(
+                        "`{opcode}` (Programmatic Dependent Launch) requires sm_90+ (not `{}`)",
+                        target.sm_str()
+                    ),
+                });
+            }
+            if opcode != "griddepcontrol.launch_dependents" && opcode != "griddepcontrol.wait" {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!("unknown `griddepcontrol` modifier `{opcode}`"),
+                });
+            }
         } else if opcode.contains(".bf16") && !target.supports_cp_async() {
             errors.push(PtxVerifyError {
                 line: lineno,
@@ -480,6 +496,7 @@ pub fn verify_ptx(ptx: &str, target: PtxTarget) -> Result<(), Vec<PtxVerifyError
                 && !opcode.starts_with("tcgen05.commit")
                 && !opcode.starts_with("tcgen05.dealloc")
                 && !opcode.starts_with("tcgen05.wait")
+                && !opcode.starts_with("griddepcontrol.")
                 && opcode != "ret";
 
             let src_start = if has_dest { 1 } else { 0 };

@@ -240,6 +240,109 @@ pub struct Qwen4LmHeadSampleArgs {
     pub min_p: f32,
 }
 
+/// Arguments for `qwen4_dflash2_fuse_taps_embed_async` (M51).
+#[derive(Debug, Clone, Copy)]
+pub struct Qwen4DFlash2TapsArgs {
+    pub taps: CuDevicePtr,
+    pub tap_alpha: CuDevicePtr,
+    pub embed_table: CuDevicePtr,
+    pub draft_ids: CuDevicePtr,
+    pub slot_scale: CuDevicePtr,
+    pub rms_w: CuDevicePtr,
+    pub out: CuDevicePtr,
+    pub w_slots: u32,
+    pub d_model: u32,
+    pub eps: f32,
+}
+
+/// Arguments for `qwen4_dflash2_w4_linear_multi_async` (M51).
+#[derive(Debug, Clone, Copy)]
+pub struct Qwen4DFlash2LinearArgs {
+    pub x: CuDevicePtr,
+    pub w_q: CuDevicePtr,
+    pub w_s: CuDevicePtr,
+    pub residual: CuDevicePtr,
+    pub out: CuDevicePtr,
+    pub m_tokens: u32,
+    pub n_out: u32,
+    pub k_in: u32,
+    pub apply_silu: bool,
+}
+
+/// Arguments for `qwen4_dflash2_gqa_sliding_attn_async` (M51).
+#[derive(Debug, Clone, Copy)]
+pub struct Qwen4DFlash2AttnArgs {
+    pub q: CuDevicePtr,
+    pub k_hist: CuDevicePtr,
+    pub v_hist: CuDevicePtr,
+    pub k_blk: CuDevicePtr,
+    pub v_blk: CuDevicePtr,
+    pub attn_mask: CuDevicePtr,
+    pub out: CuDevicePtr,
+    pub w_slots: u32,
+    pub n_q_heads: u32,
+    pub n_kv_heads: u32,
+    pub hist_len: u32,
+    pub window: u32,
+    pub scale: f32,
+}
+
+/// Arguments for `qwen4_dflash2_path_select_top16_async` (M51).
+#[derive(Debug, Clone, Copy)]
+pub struct Qwen4TreeSelectArgs {
+    pub cand_scores: CuDevicePtr,
+    pub cand_parents: CuDevicePtr,
+    pub cand_tokens: CuDevicePtr,
+    pub out_parents: CuDevicePtr,
+    pub out_tokens: CuDevicePtr,
+    pub out_depths: CuDevicePtr,
+    pub out_tree_mask: CuDevicePtr,
+    pub n_cands: u32,
+    pub w_select: u32,
+}
+
+/// Arguments for `qwen4_spec_reject_sample_async` (M51 0-sync GPU rejection sampler + commit).
+#[derive(Debug, Clone, Copy)]
+pub struct Qwen4SpecRejectArgs {
+    pub target_probs: CuDevicePtr,
+    pub target_ids: CuDevicePtr,
+    pub draft_probs: CuDevicePtr,
+    pub draft_tok_ids: CuDevicePtr,
+    pub parent_ids: CuDevicePtr,
+    pub slot_table: CuDevicePtr,
+    pub out_tokens: CuDevicePtr,
+    pub out_count: CuDevicePtr,
+    pub out_last_node: CuDevicePtr,
+    pub out_active_slot: CuDevicePtr,
+    pub kv_len: CuDevicePtr,
+    pub w_nodes: u32,
+    pub k_cand: u32,
+    pub greedy: bool,
+    pub seed: u32,
+    pub step: u32,
+}
+
+/// Arguments for `qwen4_persistent_decode_megakernel_async` (M51 single-launch persistent decode).
+#[derive(Debug, Clone, Copy)]
+pub struct Qwen4PersistentDecodeArgs {
+    pub x_a: CuDevicePtr,
+    pub x_b: CuDevicePtr,
+    pub h_inter: CuDevicePtr,
+    pub rms_w: CuDevicePtr,
+    pub w_gate_q: CuDevicePtr,
+    pub w_gate_s: CuDevicePtr,
+    pub w_up_q: CuDevicePtr,
+    pub w_up_s: CuDevicePtr,
+    pub w_down_q: CuDevicePtr,
+    pub w_down_s: CuDevicePtr,
+    pub barriers: CuDevicePtr,
+    pub n_layers: u32,
+    pub d_model: u32,
+    pub i_dim: u32,
+    pub n_ctas: u32,
+    pub eps: f32,
+}
+
 impl<'a> GpuKernelLib<'a> {
     /// Launch `strata_rt_qwen4_gated_resid_rmsnorm` asynchronously on `active_stream`.
     pub fn qwen4_gated_resid_rmsnorm_async(
@@ -702,6 +805,77 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// Launch Tensor-Core W4A16 Expert-Union `gate_up_swiglu` (`W = 2..16` speculative verify, M51).
+    pub fn qwen4_w4a16_moe_gate_up_tc_async(
+        &self,
+        mut a: Qwen4W4MoEGateUpArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.d_model == 0 || !a.d_model.is_multiple_of(128) || a.i_dim == 0 || a.num_union_imm == 0
+        {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid w4a16_tc gate_up dims: d={}, i={}, u={}",
+                a.d_model, a.i_dim, a.num_union_imm
+            )));
+        }
+        let grid_x = a.i_dim.div_ceil(16);
+        let mut params: [*mut c_void; 13] = [
+            (&raw mut a.x).cast(),
+            (&raw mut a.w_gate_q).cast(),
+            (&raw mut a.w_gate_s).cast(),
+            (&raw mut a.w_up_q).cast(),
+            (&raw mut a.w_up_s).cast(),
+            (&raw mut a.union_expert_ids).cast(),
+            (&raw mut a.bucket_offsets).cast(),
+            (&raw mut a.bucket_tok_ids).cast(),
+            (&raw mut a.num_union_ptr).cast(),
+            (&raw mut a.h_out).cast(),
+            (&raw mut a.d_model).cast(),
+            (&raw mut a.i_dim).cast(),
+            (&raw mut a.num_union_imm).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_w4a16_moe_gate_up_tc",
+            (grid_x, a.num_union_imm, 1),
+            (64, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Launch Tensor-Core W4A16 Expert-Union `down_scatter` (`W = 2..16` speculative verify, M51).
+    pub fn qwen4_w4a16_moe_down_tc_async(
+        &self,
+        mut a: Qwen4W4MoEDownArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.d_model == 0 || a.i_dim == 0 || !a.i_dim.is_multiple_of(128) || a.num_union_imm == 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid w4a16_tc down dims: d={}, i={}, u={}",
+                a.d_model, a.i_dim, a.num_union_imm
+            )));
+        }
+        let grid_x = a.d_model.div_ceil(32);
+        let mut params: [*mut c_void; 13] = [
+            (&raw mut a.h_in).cast(),
+            (&raw mut a.w_down_q).cast(),
+            (&raw mut a.w_down_hi).cast(),
+            (&raw mut a.w_down_s).cast(),
+            (&raw mut a.union_expert_ids).cast(),
+            (&raw mut a.bucket_offsets).cast(),
+            (&raw mut a.bucket_tok_ids).cast(),
+            (&raw mut a.bucket_weights).cast(),
+            (&raw mut a.num_union_ptr).cast(),
+            (&raw mut a.out).cast(),
+            (&raw mut a.d_model).cast(),
+            (&raw mut a.i_dim).cast(),
+            (&raw mut a.num_union_imm).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_w4a16_moe_down_tc",
+            (grid_x, a.num_union_imm, 1),
+            (64, 1, 1),
+            &mut params,
+        )
+    }
+
     /// Launch Multi-SM Split-V 248,320-vocab fused LM Head (W4A16 or FP16) + exact GPU Sampler
     /// (`Top-K <= 64`, `Top-P`, `Min-P`, `Temp`, penalties, Philox-4x32-7 RNG, 0 host sync!).
     pub fn qwen4_lm_head_sample_async(
@@ -791,6 +965,272 @@ impl<'a> GpuKernelLib<'a> {
             (a.m_tokens, 1, 1),
             (256, 1, 1),
             &mut p2,
+        )
+    }
+
+    /// Launch `strata_rt_dflash2_fuse_taps_embed` asynchronously on `active_stream` (M51).
+    pub fn qwen4_dflash2_fuse_taps_embed_async(
+        &self,
+        mut a: Qwen4DFlash2TapsArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.w_slots == 0 || a.w_slots > 16 || a.d_model == 0 || a.d_model > 2048 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid dflash2 taps dims: w={}, d={}",
+                a.w_slots, a.d_model
+            )));
+        }
+        let mut params: [*mut c_void; 10] = [
+            (&raw mut a.taps).cast(),
+            (&raw mut a.tap_alpha).cast(),
+            (&raw mut a.embed_table).cast(),
+            (&raw mut a.draft_ids).cast(),
+            (&raw mut a.slot_scale).cast(),
+            (&raw mut a.rms_w).cast(),
+            (&raw mut a.out).cast(),
+            (&raw mut a.w_slots).cast(),
+            (&raw mut a.d_model).cast(),
+            (&raw mut a.eps).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dflash2_fuse_taps_embed",
+            (a.w_slots, 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Launch `strata_rt_dflash2_w4_linear_multi` asynchronously on `active_stream` (M51).
+    pub fn qwen4_dflash2_w4_linear_multi_async(
+        &self,
+        mut a: Qwen4DFlash2LinearArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.m_tokens == 0
+            || a.m_tokens > 16
+            || a.n_out == 0
+            || a.k_in == 0
+            || !a.k_in.is_multiple_of(128)
+        {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid dflash2 linear dims: m={}, n={}, k={}",
+                a.m_tokens, a.n_out, a.k_in
+            )));
+        }
+        let mut apply_silu_u32 = u32::from(a.apply_silu);
+        let grid_x = a.n_out.div_ceil(32);
+        let mut params: [*mut c_void; 9] = [
+            (&raw mut a.x).cast(),
+            (&raw mut a.w_q).cast(),
+            (&raw mut a.w_s).cast(),
+            (&raw mut a.residual).cast(),
+            (&raw mut a.out).cast(),
+            (&raw mut a.m_tokens).cast(),
+            (&raw mut a.n_out).cast(),
+            (&raw mut a.k_in).cast(),
+            (&raw mut apply_silu_u32).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dflash2_w4_linear_multi",
+            (grid_x, 1, 1),
+            (64, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Launch `strata_rt_dflash2_gqa_sliding_attn` asynchronously on `active_stream` (M51).
+    pub fn qwen4_dflash2_gqa_sliding_attn_async(
+        &self,
+        mut a: Qwen4DFlash2AttnArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.w_slots == 0 || a.w_slots > 16 || a.n_q_heads == 0 || a.n_kv_heads == 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid dflash2 gqa dims: w={}, qh={}, kvh={}",
+                a.w_slots, a.n_q_heads, a.n_kv_heads
+            )));
+        }
+        let mut params: [*mut c_void; 13] = [
+            (&raw mut a.q).cast(),
+            (&raw mut a.k_hist).cast(),
+            (&raw mut a.v_hist).cast(),
+            (&raw mut a.k_blk).cast(),
+            (&raw mut a.v_blk).cast(),
+            (&raw mut a.attn_mask).cast(),
+            (&raw mut a.out).cast(),
+            (&raw mut a.w_slots).cast(),
+            (&raw mut a.n_q_heads).cast(),
+            (&raw mut a.n_kv_heads).cast(),
+            (&raw mut a.hist_len).cast(),
+            (&raw mut a.window).cast(),
+            (&raw mut a.scale).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dflash2_gqa_sliding_attn",
+            (a.n_q_heads, a.w_slots, 1),
+            (32, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Launch `strata_rt_dflash2_path_select_top16` asynchronously on `active_stream` (M51).
+    pub fn qwen4_dflash2_path_select_top16_async(
+        &self,
+        mut a: Qwen4TreeSelectArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.n_cands == 0 || a.w_select == 0 || a.w_select > 16 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid tree path select dims: n_cands={}, w={}",
+                a.n_cands, a.w_select
+            )));
+        }
+        let mut params: [*mut c_void; 9] = [
+            (&raw mut a.cand_scores).cast(),
+            (&raw mut a.cand_parents).cast(),
+            (&raw mut a.cand_tokens).cast(),
+            (&raw mut a.out_parents).cast(),
+            (&raw mut a.out_tokens).cast(),
+            (&raw mut a.out_depths).cast(),
+            (&raw mut a.out_tree_mask).cast(),
+            (&raw mut a.n_cands).cast(),
+            (&raw mut a.w_select).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_dflash2_path_select_top16",
+            (1, 1, 1),
+            (32, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Launch `strata_rt_spec_reject_sample` asynchronously on `active_stream` (M51 0-sync GPU commit).
+    pub fn qwen4_spec_reject_sample_async(
+        &self,
+        mut a: Qwen4SpecRejectArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.w_nodes == 0 || a.w_nodes > 16 || a.k_cand == 0 || a.k_cand > 64 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid spec reject dims: w={}, k={}",
+                a.w_nodes, a.k_cand
+            )));
+        }
+        let mut greedy_u32 = u32::from(a.greedy);
+        let mut params: [*mut c_void; 16] = [
+            (&raw mut a.target_probs).cast(),
+            (&raw mut a.target_ids).cast(),
+            (&raw mut a.draft_probs).cast(),
+            (&raw mut a.draft_tok_ids).cast(),
+            (&raw mut a.parent_ids).cast(),
+            (&raw mut a.slot_table).cast(),
+            (&raw mut a.out_tokens).cast(),
+            (&raw mut a.out_count).cast(),
+            (&raw mut a.out_last_node).cast(),
+            (&raw mut a.out_active_slot).cast(),
+            (&raw mut a.kv_len).cast(),
+            (&raw mut a.w_nodes).cast(),
+            (&raw mut a.k_cand).cast(),
+            (&raw mut greedy_u32).cast(),
+            (&raw mut a.seed).cast(),
+            (&raw mut a.step).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_spec_reject_sample",
+            (1, 1, 1),
+            (32, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Launch `strata_rt_pdl_rmsnorm_qkv_prologue` asynchronously on `active_stream` (M51 PDL).
+    pub fn qwen4_pdl_rmsnorm_prologue_async(
+        &self,
+        mut x: CuDevicePtr,
+        mut rms_w: CuDevicePtr,
+        mut out: CuDevicePtr,
+        mut m_tokens: u32,
+        mut d_model: u32,
+        mut eps: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut params: [*mut c_void; 6] = [
+            (&raw mut x).cast(),
+            (&raw mut rms_w).cast(),
+            (&raw mut out).cast(),
+            (&raw mut m_tokens).cast(),
+            (&raw mut d_model).cast(),
+            (&raw mut eps).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_pdl_rmsnorm_qkv_prologue",
+            (m_tokens, 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Launch `strata_rt_pdl_moe_epilogue` asynchronously on `active_stream` (M51 PDL).
+    pub fn qwen4_pdl_moe_epilogue_async(
+        &self,
+        mut resid: CuDevicePtr,
+        mut delta: CuDevicePtr,
+        mut out: CuDevicePtr,
+        mut n_elems: u32,
+        mut alpha: f32,
+    ) -> Result<(), RuntimeError> {
+        let grid_x = n_elems.div_ceil(256);
+        let mut params: [*mut c_void; 5] = [
+            (&raw mut resid).cast(),
+            (&raw mut delta).cast(),
+            (&raw mut out).cast(),
+            (&raw mut n_elems).cast(),
+            (&raw mut alpha).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_pdl_moe_epilogue",
+            (grid_x, 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Launch `strata_rt_persistent_decode_megakernel` asynchronously in ONE single launch (M51).
+    pub fn qwen4_persistent_decode_megakernel_async(
+        &self,
+        mut a: Qwen4PersistentDecodeArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.n_layers == 0
+            || a.d_model == 0
+            || a.d_model > 2048
+            || !a.d_model.is_multiple_of(1024)
+            || a.i_dim == 0
+            || a.i_dim > 2048
+            || !a.i_dim.is_multiple_of(512)
+            || a.n_ctas == 0
+        {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid persistent decode dims: L={}, D={}, I={}, ctas={}",
+                a.n_layers, a.d_model, a.i_dim, a.n_ctas
+            )));
+        }
+        let mut params: [*mut c_void; 16] = [
+            (&raw mut a.x_a).cast(),
+            (&raw mut a.x_b).cast(),
+            (&raw mut a.h_inter).cast(),
+            (&raw mut a.rms_w).cast(),
+            (&raw mut a.w_gate_q).cast(),
+            (&raw mut a.w_gate_s).cast(),
+            (&raw mut a.w_up_q).cast(),
+            (&raw mut a.w_up_s).cast(),
+            (&raw mut a.w_down_q).cast(),
+            (&raw mut a.w_down_s).cast(),
+            (&raw mut a.barriers).cast(),
+            (&raw mut a.n_layers).cast(),
+            (&raw mut a.d_model).cast(),
+            (&raw mut a.i_dim).cast(),
+            (&raw mut a.n_ctas).cast(),
+            (&raw mut a.eps).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_persistent_decode_megakernel",
+            (a.n_ctas, 1, 1),
+            (256, 1, 1),
+            &mut params,
         )
     }
 }

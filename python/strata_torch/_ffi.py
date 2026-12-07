@@ -1017,6 +1017,51 @@ class StrataLib:
         ]
         c.strata_py_qwen4_lm_head_sample.restype = _C_I32
 
+        # Milestone 51: DFlash 2, Tree Selector, 0-Sync GPU Rejection Sampler & Persistent Decode Megakernel
+        c.strata_py_qwen4_dflash2_fuse_taps.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_qwen4_dflash2_fuse_taps.restype = _C_I32
+
+        c.strata_py_qwen4_dflash2_w4_linear.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_dflash2_w4_linear.restype = _C_I32
+
+        c.strata_py_qwen4_dflash2_gqa_attn.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_qwen4_dflash2_gqa_attn.restype = _C_I32
+
+        c.strata_py_qwen4_dflash2_tree_select.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_dflash2_tree_select.restype = _C_I32
+
+        c.strata_py_qwen4_spec_reject_sample.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_spec_reject_sample.restype = _C_I32
+
+        c.strata_py_qwen4_persistent_decode_megakernel.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_qwen4_persistent_decode_megakernel.restype = _C_I32
+
+        c.strata_py_qwen4_w4a16_decode_moe_tc.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_w4a16_decode_moe_tc.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

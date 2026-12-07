@@ -5,10 +5,11 @@
 //! FP8 Indexer + Paged NVFP4 KV Cache, and Layer-2 Engram Fusion).
 
 use strata_runtime::qwen4_ops::{
-    Qwen4DeltaNetConvArgs, Qwen4DeltaNetCopySlotArgs, Qwen4DeltaNetRecurrenceArgs,
-    Qwen4EngramFuseArgs, Qwen4ExpertUnionArgs, Qwen4GatedResidArgs, Qwen4LmHeadSampleArgs,
-    Qwen4MoePrologueArgs, Qwen4QsaFlashDecodeArgs, Qwen4RopeNvfp4AppendArgs, Qwen4W4MoEDownArgs,
-    Qwen4W4MoEGateUpArgs,
+    Qwen4DFlash2AttnArgs, Qwen4DFlash2LinearArgs, Qwen4DFlash2TapsArgs, Qwen4DeltaNetConvArgs,
+    Qwen4DeltaNetCopySlotArgs, Qwen4DeltaNetRecurrenceArgs, Qwen4EngramFuseArgs,
+    Qwen4ExpertUnionArgs, Qwen4GatedResidArgs, Qwen4LmHeadSampleArgs, Qwen4MoePrologueArgs,
+    Qwen4PersistentDecodeArgs, Qwen4QsaFlashDecodeArgs, Qwen4RopeNvfp4AppendArgs,
+    Qwen4SpecRejectArgs, Qwen4TreeSelectArgs, Qwen4W4MoEDownArgs, Qwen4W4MoEGateUpArgs,
 };
 
 use crate::{raw_stream, with_state};
@@ -518,6 +519,72 @@ pub extern "C" fn strata_py_qwen4_w4a16_decode_moe(
     })
 }
 
+/// Launch Tensor-Core fused W4A16 Decode-MoE (`gate_up_tc` + `down_tc`) for `W = 2..16` Speculative Verify!
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_w4a16_decode_moe_tc(
+    x: u64,
+    w_gate_q: u64,
+    w_gate_s: u64,
+    w_up_q: u64,
+    w_up_s: u64,
+    w_down_q: u64,
+    w_down_s: u64,
+    union_expert_ids: u64,
+    bucket_offsets: u64,
+    bucket_tok_ids: u64,
+    bucket_weights: u64,
+    num_union_ptr: u64,
+    h_inter: u64,
+    out: u64,
+    d_model: u32,
+    i_dim: u32,
+    max_union: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_w4a16_moe_gate_up_tc_async(Qwen4W4MoEGateUpArgs {
+                x,
+                w_gate_q,
+                w_gate_s,
+                w_up_q,
+                w_up_s,
+                union_expert_ids,
+                bucket_offsets,
+                bucket_tok_ids,
+                num_union_ptr,
+                h_out: h_inter,
+                d_model,
+                i_dim,
+                num_union_imm: max_union,
+            })
+            .and_then(|()| {
+                st.kernels
+                    .qwen4_w4a16_moe_down_tc_async(Qwen4W4MoEDownArgs {
+                        h_in: h_inter,
+                        w_down_q,
+                        w_down_hi: 0,
+                        w_down_s,
+                        union_expert_ids,
+                        bucket_offsets,
+                        bucket_tok_ids,
+                        bucket_weights,
+                        num_union_ptr,
+                        out,
+                        d_model,
+                        i_dim,
+                        num_union_imm: max_union,
+                    })
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
 /// Launch Multi-SM Split-V 248,320-vocab fused LM Head (W4A16 or FP16) + exact GPU Sampler.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
@@ -576,6 +643,260 @@ pub extern "C" fn strata_py_qwen4_lm_head_sample(
                 pres_penalty,
                 top_p,
                 min_p,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Launch DFlash 2 5-tap hidden fusion + RMSNorm + draft embedding gather (M51).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_dflash2_fuse_taps(
+    taps: u64,
+    tap_alpha: u64,
+    embed_table: u64,
+    draft_ids: u64,
+    slot_scale: u64,
+    rms_w: u64,
+    out: u64,
+    w_slots: u32,
+    d_model: u32,
+    eps: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_dflash2_fuse_taps_embed_async(Qwen4DFlash2TapsArgs {
+                taps,
+                tap_alpha,
+                embed_table,
+                draft_ids,
+                slot_scale,
+                rms_w,
+                out,
+                w_slots,
+                d_model,
+                eps,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Launch DFlash 2 multi-token W4A16 linear projection (M51).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_dflash2_w4_linear(
+    x: u64,
+    w_q: u64,
+    w_s: u64,
+    residual: u64,
+    out: u64,
+    m_tokens: u32,
+    n_out: u32,
+    k_in: u32,
+    apply_silu: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_dflash2_w4_linear_multi_async(Qwen4DFlash2LinearArgs {
+                x,
+                w_q,
+                w_s,
+                residual,
+                out,
+                m_tokens,
+                n_out,
+                k_in,
+                apply_silu: apply_silu != 0,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Launch DFlash 2 sliding-window (`<= 2048`) GQA block-diffusion / tree attention (M51).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_dflash2_gqa_attn(
+    q: u64,
+    k_hist: u64,
+    v_hist: u64,
+    k_blk: u64,
+    v_blk: u64,
+    attn_mask: u64,
+    out: u64,
+    w_slots: u32,
+    n_q_heads: u32,
+    n_kv_heads: u32,
+    hist_len: u32,
+    window: u32,
+    scale: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_dflash2_gqa_sliding_attn_async(Qwen4DFlash2AttnArgs {
+                q,
+                k_hist,
+                v_hist,
+                k_blk,
+                v_blk,
+                attn_mask,
+                out,
+                w_slots,
+                n_q_heads,
+                n_kv_heads,
+                hist_len,
+                window,
+                scale,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Launch GPU Top-16 speculative tree path selector (M51).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_dflash2_tree_select(
+    cand_scores: u64,
+    cand_parents: u64,
+    cand_tokens: u64,
+    out_parents: u64,
+    out_tokens: u64,
+    out_depths: u64,
+    out_tree_mask: u64,
+    n_cands: u32,
+    w_select: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_dflash2_path_select_top16_async(Qwen4TreeSelectArgs {
+                cand_scores,
+                cand_parents,
+                cand_tokens,
+                out_parents,
+                out_tokens,
+                out_depths,
+                out_tree_mask,
+                n_cands,
+                w_select,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Launch 100% GPU-resident exact lossless speculative rejection sampler + O(1) commit (M51).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_spec_reject_sample(
+    target_probs: u64,
+    target_ids: u64,
+    draft_probs: u64,
+    draft_tok_ids: u64,
+    parent_ids: u64,
+    slot_table: u64,
+    out_tokens: u64,
+    out_count: u64,
+    out_last_node: u64,
+    out_active_slot: u64,
+    kv_len: u64,
+    w_nodes: u32,
+    k_cand: u32,
+    greedy: u32,
+    seed: u32,
+    step: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_spec_reject_sample_async(Qwen4SpecRejectArgs {
+                target_probs,
+                target_ids,
+                draft_probs,
+                draft_tok_ids,
+                parent_ids,
+                slot_table,
+                out_tokens,
+                out_count,
+                out_last_node,
+                out_active_slot,
+                kv_len,
+                w_nodes,
+                k_cand,
+                greedy: greedy != 0,
+                seed,
+                step,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Launch Single-Launch Persistent Multi-Layer W4A16 Decode Megakernel (M51).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_persistent_decode_megakernel(
+    x_a: u64,
+    x_b: u64,
+    h_inter: u64,
+    rms_w: u64,
+    w_gate_q: u64,
+    w_gate_s: u64,
+    w_up_q: u64,
+    w_up_s: u64,
+    w_down_q: u64,
+    w_down_s: u64,
+    barriers: u64,
+    n_layers: u32,
+    d_model: u32,
+    i_dim: u32,
+    n_ctas: u32,
+    eps: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_persistent_decode_megakernel_async(Qwen4PersistentDecodeArgs {
+                x_a,
+                x_b,
+                h_inter,
+                rms_w,
+                w_gate_q,
+                w_gate_s,
+                w_up_q,
+                w_up_s,
+                w_down_q,
+                w_down_s,
+                barriers,
+                n_layers,
+                d_model,
+                i_dim,
+                n_ctas,
+                eps,
             });
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())

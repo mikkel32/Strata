@@ -1,0 +1,45 @@
+{
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "dflash2_5layer": {
+    "strata_dflash2_5l_ms": 1.0388492584228515,
+    "torch_fp16_5l_ms": 1.4427084350585937,
+    "speedup_vs_torch_fp16": 1.3887562833214788,
+    "w4_weight_mb": 89.21088,
+    "max_abs_err": 0.001775979995727539
+  },
+  "spec_decode_40l": {
+    "target_40l_w1_ms": 5.405233256022135,
+    "target_40l_w8_ms": 11.33924051920573,
+    "target_40l_w16_ms": 19.741628011067707,
+    "dflash2_compact_5l_ms": 0.44902400970458983,
+    "tps_w1": 185.0058920002887,
+    "tps_dflash2_prose": 356.28654156001016,
+    "tps_dflash2_code": 551.3958381285871,
+    "tps_prompt_lookup": 658.3402489130642,
+    "speedup_prose": 1.9258118631132797,
+    "speedup_code": 2.9804231214848373,
+    "speedup_prompt_lookup": 3.558482607202785,
+    "union_experts_w1": 9,
+    "union_experts_w8": 11,
+    "union_experts_w16": 11,
+    "moe_tc_w8_max_abs_err": 2.2687716409564018e-05
+  },
+  "persistent_megakernel_16l": {
+    "strata_megakernel_graph_us": 243.92399787902832,
+    "strata_megakernel_eager_us": 241.86880588531494,
+    "torch_fp16_graph_us": 726.0072231292725,
+    "torch_fp16_eager_us": 6160.4217529296875,
+    "megakernel_bw_gb_s": 106.39484522089033,
+    "megakernel_tok_s": 4099.637627684096,
+    "speedup_vs_torch_graph": 2.9763665299112083,
+    "speedup_vs_torch_eager": 25.47009619690572,
+    "max_abs_err": 3.3974647521972656e-05
+  },
+  "pure_str_qwen4_decode": {
+    "strata_pure_str_ms": 3.749497477213542,
+    "torch_eager_ms": 15.031383260091145,
+    "speedup_vs_torch": 4.008906087132987,
+    "max_abs_err": 0.07213783264160156,
+    "max_rel_err": 0.0009442667645362554
+  }
+}

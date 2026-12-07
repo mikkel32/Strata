@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 89
+TOTAL_STEPS = 91
 
 
 def check_no_stubs() -> bool:
@@ -48,7 +48,7 @@ def check_no_stubs() -> bool:
 
 def check_zero_div_t158_ptx(strata_bin: str) -> bool:
     """Enforce M9 invariant: emitted t1.58 PTX contains ZERO div/rem instructions."""
-    label = f"[84/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
+    label = f"[86/{TOTAL_STEPS}] M9 Zero-div/rem t1.58 PTX invariant check (sm_75/sm_80/sm_90)"
     print(f"\n==> {label}", flush=True)
     for target in ("sm_75", "sm_80", "sm_90"):
         proc = subprocess.run(
@@ -82,7 +82,7 @@ def check_zero_div_t158_ptx(strata_bin: str) -> bool:
 
 def check_python_baselines() -> bool:
     """Syntax-validate all Python benchmark & GPU runner scripts without creating __pycache__."""
-    label = f"[85/{TOTAL_STEPS}] Python benchmark, strata_torch, packaging & runner scripts AST syntax check"
+    label = f"[87/{TOTAL_STEPS}] Python benchmark, strata_torch, packaging & runner scripts AST syntax check"
     print(f"\n==> {label}", flush=True)
     scripts = [
         "bench/baselines/dense_bf16_gemm.py",
@@ -110,6 +110,8 @@ def check_python_baselines() -> bool:
         "bench/suites/race_m47_novel_math.py",
         "bench/suites/race_m48_reversible_and_500m.py",
         "bench/suites/race_m49_qwen4_kernels.py",
+        "bench/suites/race_m50_decode_moe_sampler.py",
+        "bench/suites/race_m51_spec_decode.py",
         "bench/suites/full_block_arena.py",
         "bench/train_pytorch_vs_strata.py",
         "bench/train_dinov3_vs_pytorch.py",
@@ -839,6 +841,24 @@ def main() -> int:
             f"[83/{TOTAL_STEPS}] M50 Live PyTorch Race: W4A16 Decode-MoE (>80% HBM, 5.7x) & 248K LM Head+Sampler (0.73ms, >4x)",
             [torch_python, "bench/suites/race_m50_decode_moe_sampler.py"],
         ),
+        (
+            f"[84/{TOTAL_STEPS}] M51 6-Arch 0-Spill CUBINs (PDL), DFlash2/Tree/Lookup 128-Step 0.00e0 Spec Parity, Persistent Megakernel & Pure .str",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m51_dflash2_spec_megakernel",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[85/{TOTAL_STEPS}] M51 Live PyTorch Race: 5L DFlash2 TC (<1.2ms), 40L SpecDecode (>3x, >595 tok/s), 16L Megakernel (3.3x) & Pure .str (5x)",
+            [torch_python, "bench/suites/race_m51_spec_decode.py"],
+        ),
     ]
 
     for label, cmd in steps:
@@ -869,7 +889,7 @@ def main() -> int:
 
 def check_vscode_extension_and_docs() -> bool:
     """Validate M12/M31/M44 VS Code extension manifests, TextMate grammar, self-contained JS LSP client, and docs."""
-    label = f"[86/{TOTAL_STEPS}] M12/M31/M44 VS Code extension self-contained JS LSP client & release docs audit"
+    label = f"[88/{TOTAL_STEPS}] M12/M31/M44 VS Code extension self-contained JS LSP client & release docs audit"
     print(f"\n==> {label}", flush=True)
     json_files = [
         "editors/vscode-strata/package.json",
@@ -933,7 +953,7 @@ def check_vscode_extension_and_docs() -> bool:
 
 def check_v2_release_binaries() -> bool:
     """Verify strata CLI and strata-lsp release artifacts and zero-unsafe compiler crate policy."""
-    label = f"[87/{TOTAL_STEPS}] M12/M19 strata-lsp, strata-py cdylib & compiler crate #![forbid(unsafe_code)] audit"
+    label = f"[89/{TOTAL_STEPS}] M12/M19 strata-lsp, strata-py cdylib & compiler crate #![forbid(unsafe_code)] audit"
     print(f"\n==> {label}", flush=True)
     lsp_bin = ROOT / "target" / "debug" / ("strata-lsp.exe" if sys.platform == "win32" else "strata-lsp")
     if not lsp_bin.is_file():
@@ -964,7 +984,7 @@ def check_v2_release_binaries() -> bool:
 
 def check_m26_release_package() -> bool:
     """Verify packaged Strata 8.0 release artifacts in dist/ (binaries, PEP 427 wheel, OPC VSIX)."""
-    label = f"[88/{TOTAL_STEPS}] M26/M31/M36/M44 Strata v0.8.0 release package audit (dist/ binaries, .whl SHA-256 & .vsix)"
+    label = f"[90/{TOTAL_STEPS}] M26/M31/M36/M44 Strata v0.8.0 release package audit (dist/ binaries, .whl SHA-256 & .vsix)"
     print(f"\n==> {label}", flush=True)
     dist_dir = ROOT / "dist"
     if not dist_dir.is_dir():
@@ -980,7 +1000,7 @@ def check_m26_release_package() -> bool:
 
 def check_ptxas_if_installed(strata_bin: str) -> bool:
     print(
-        f"\n==> [89/{TOTAL_STEPS}] Real NVIDIA ptxas ELF64 CUBIN check (sm_75/sm_80/sm_89/sm_90/sm_90a/sm_100a)",
+        f"\n==> [91/{TOTAL_STEPS}] Real NVIDIA ptxas ELF64 CUBIN check (sm_75/sm_80/sm_89/sm_90/sm_90a/sm_100a)",
         flush=True,
     )
     ptxas = shutil.which("ptxas")
