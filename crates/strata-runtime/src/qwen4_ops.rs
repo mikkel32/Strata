@@ -277,6 +277,31 @@ pub struct Qwen4LmHeadGrammarArgs {
     pub min_p: f32,
 }
 
+/// Arguments for `flash_mla_decode_async` (M57 Matrix-Absorbed DeepSeek-V3/V4 FlashMLA).
+#[derive(Debug, Clone, Copy)]
+pub struct FlashMlaDecodeArgs {
+    pub q_abs: CuDevicePtr,
+    pub q_rope: CuDevicePtr,
+    pub c_kv: CuDevicePtr,
+    pub k_rope: CuDevicePtr,
+    pub c_scales: CuDevicePtr,
+    pub page_table: CuDevicePtr,
+    pub partial_o: CuDevicePtr,
+    pub partial_m: CuDevicePtr,
+    pub partial_l: CuDevicePtr,
+    pub out: CuDevicePtr,
+    pub m_tokens: u32,
+    pub n_heads: u32,
+    pub d_c: u32,
+    pub d_r: u32,
+    pub seq_len: u32,
+    pub page_size: u32,
+    pub n_splits: u32,
+    /// `0` = FP16 `c_KV` cache, `1` = OCP FP8 E4M3FN `c_KV` cache (+ `c_scales`).
+    pub kv_mode: u32,
+    pub scale: f32,
+}
+
 /// Arguments for `qwen4_dflash2_fuse_taps_embed_async` (M51).
 #[derive(Debug, Clone, Copy)]
 pub struct Qwen4DFlash2TapsArgs {
@@ -1360,6 +1385,68 @@ impl<'a> GpuKernelLib<'a> {
         self.launch_qwen4(
             "strata_rt_sampler_topk_topp_minp_stage2",
             (a.m_tokens, 1, 1),
+            (256, 1, 1),
+            &mut p2,
+        )
+    }
+
+    /// Launch M57 Matrix-Absorbed `FlashMLA` Split-KV decode + online FP32 LSE merge asynchronously.
+    pub fn flash_mla_decode_async(&self, mut a: FlashMlaDecodeArgs) -> Result<(), RuntimeError> {
+        if a.m_tokens == 0
+            || a.n_heads == 0
+            || a.d_c == 0
+            || a.d_c > 512
+            || a.d_r > 64
+            || a.seq_len == 0
+            || a.page_size == 0
+            || a.n_splits == 0
+            || a.n_splits > 64
+        {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid flash_mla_decode dims: m={}, h={}, dc={}, dr={}, seq={}, pg={}, sp={}",
+                a.m_tokens, a.n_heads, a.d_c, a.d_r, a.seq_len, a.page_size, a.n_splits
+            )));
+        }
+        let head_groups = a.n_heads.div_ceil(32);
+        let mut p1: [*mut c_void; 18] = [
+            (&raw mut a.q_abs).cast(),
+            (&raw mut a.q_rope).cast(),
+            (&raw mut a.c_kv).cast(),
+            (&raw mut a.k_rope).cast(),
+            (&raw mut a.c_scales).cast(),
+            (&raw mut a.page_table).cast(),
+            (&raw mut a.partial_o).cast(),
+            (&raw mut a.partial_m).cast(),
+            (&raw mut a.partial_l).cast(),
+            (&raw mut a.m_tokens).cast(),
+            (&raw mut a.n_heads).cast(),
+            (&raw mut a.d_c).cast(),
+            (&raw mut a.d_r).cast(),
+            (&raw mut a.seq_len).cast(),
+            (&raw mut a.page_size).cast(),
+            (&raw mut a.n_splits).cast(),
+            (&raw mut a.kv_mode).cast(),
+            (&raw mut a.scale).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_flash_mla_decode_split",
+            (head_groups, a.n_splits, a.m_tokens),
+            (256, 1, 1),
+            &mut p1,
+        )?;
+        let mut total_mh = a.m_tokens * a.n_heads;
+        let mut p2: [*mut c_void; 7] = [
+            (&raw mut a.partial_o).cast(),
+            (&raw mut a.partial_m).cast(),
+            (&raw mut a.partial_l).cast(),
+            (&raw mut a.out).cast(),
+            (&raw mut total_mh).cast(),
+            (&raw mut a.n_splits).cast(),
+            (&raw mut a.d_c).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_flash_mla_split_reduce",
+            (total_mh, 1, 1),
             (256, 1, 1),
             &mut p2,
         )

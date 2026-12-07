@@ -1085,6 +1085,13 @@ class StrataLib:
         ]
         c.strata_py_verify_distinct_layers.restype = _C_I32
 
+        # Milestone 57: Matrix-Absorbed FlashMLA Split-KV Decode (FP16 & FP8 Paged Latent KV)
+        c.strata_py_flash_mla_decode.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_flash_mla_decode.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

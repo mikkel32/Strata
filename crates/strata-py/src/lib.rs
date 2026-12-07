@@ -2684,3 +2684,62 @@ pub unsafe extern "C" fn strata_py_verify_distinct_layers(
         set_error(strata_runtime::integrity::IntegrityError::AliasedMemory { report }.to_string())
     }
 }
+
+/// M57 Matrix-Absorbed `FlashMLA` Split-KV Decode & Multi-Token Verify (`kv_mode: 0=FP16, 1=FP8`).
+///
+/// # Safety
+/// All non-zero GPU device pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_flash_mla_decode(
+    q_abs: u64,
+    q_rope: u64,
+    c_kv: u64,
+    k_rope: u64,
+    c_scales: u64,
+    page_table: u64,
+    partial_o: u64,
+    partial_m: u64,
+    partial_l: u64,
+    out: u64,
+    m_tokens: u32,
+    n_heads: u32,
+    d_c: u32,
+    d_r: u32,
+    seq_len: u32,
+    page_size: u32,
+    n_splits: u32,
+    kv_mode: u32,
+    scale: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res =
+            st.kernels
+                .flash_mla_decode_async(strata_runtime::qwen4_ops::FlashMlaDecodeArgs {
+                    q_abs,
+                    q_rope,
+                    c_kv,
+                    k_rope,
+                    c_scales,
+                    page_table,
+                    partial_o,
+                    partial_m,
+                    partial_l,
+                    out,
+                    m_tokens,
+                    n_heads,
+                    d_c,
+                    d_r,
+                    seq_len,
+                    page_size,
+                    n_splits,
+                    kv_mode,
+                    scale,
+                });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

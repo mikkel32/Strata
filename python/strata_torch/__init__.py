@@ -103,6 +103,7 @@ if TORCH_OPS_REGISTERED:
     from .qwen4 import (
         AdaptiveSpecController,
         apply_grammar_bitmask,
+        flash_mla_decode,
         qwen4_deltanet_commit_slot,
         qwen4_deltanet_copy_slot,
         qwen4_deltanet_step,
@@ -259,6 +260,7 @@ if TORCH_OPS_REGISTERED:
         "dinov3_proto_loss",
         "flash_attention",
         "flash_attention_tc",
+        "flash_mla_decode",
         "fp8_blockscaled_gemm",
         "fp8_blockscaled_linear",
         "fp8_delayed_scale_update",

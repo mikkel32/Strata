@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 102
+TOTAL_STEPS = 104
 
 
 def check_no_stubs() -> bool:
@@ -118,6 +118,7 @@ def check_python_baselines() -> bool:
         "bench/qwen4_quality_audit.py",
         "bench/m55_integrity_audit.py",
         "bench/suites/race_m56_model_zoo.py",
+        "bench/suites/race_m57_flash_mla_and_tiers.py",
         "bench/suites/full_block_arena.py",
         "bench/train_pytorch_vs_strata.py",
         "bench/train_dinov3_vs_pytorch.py",
@@ -949,6 +950,23 @@ def main() -> int:
         (
             f"[96/{TOTAL_STEPS}] M56 Live PyTorch CUDA 5-Family Parity (DeepSeek-MLA, Llama-4 MoE, Qwen4, Gemma-3 SoftCap, Mamba-2 SSD <=1e-5)",
             [torch_python, "bench/suites/race_m56_model_zoo.py"],
+        ),
+        (
+            f"[97/{TOTAL_STEPS}] M57 Tensor Core Absorbed FlashMLA 6-Arch 0-Spill CUBINs, 3-Tier Radix (VRAM->RAM->NVMe) & Sarathi Scheduler",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m57_flash_mla_radix_scheduler",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[98/{TOTAL_STEPS}] M57 Live RTX 2070 SUPER Absorbed TC FlashMLA Race (FP16/FP8, >=10x KV Cut, >=3x Speedup, 128K Context Live)",
+            [torch_python, "bench/suites/race_m57_flash_mla_and_tiers.py"],
         ),
     ]
 

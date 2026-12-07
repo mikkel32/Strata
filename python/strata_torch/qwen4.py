@@ -1093,3 +1093,66 @@ class AdaptiveSpecController:
             self.current_w = nxt
             self.transitions += 1
             self.cooldown = 2
+
+
+def flash_mla_decode(
+    q_abs: torch.Tensor,
+    q_rope: torch.Tensor,
+    c_kv: torch.Tensor,
+    k_rope: torch.Tensor,
+    seq_len: int,
+    scale: float,
+    page_table: Optional[torch.Tensor] = None,
+    c_scales: Optional[torch.Tensor] = None,
+    page_size: int = 16,
+    n_splits: int = 16,
+    kv_mode: int = 0,
+    partial_bufs: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
+    out: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """M57 Matrix-Absorbed DeepSeek-V3/V4 `FlashMLA` Split-KV Decode (FP16 `kv_mode=0` / FP8 `kv_mode=1`).
+
+    - `q_abs`: `[M, H, d_c]` FP32 absorbed query (`q_nope @ W_UK`)
+    - `q_rope`: `[M, H, d_r]` FP32 decoupled RoPE query
+    - `c_kv`: `[num_pages, page_size, d_c]` (or flat `[T, d_c]`) FP16 (`kv_mode=0`) or uint8 FP8 (`kv_mode=1`)
+    - `k_rope`: `[num_pages, page_size, d_r]` (or flat `[T, d_r]`) FP16 decoupled RoPE key
+    Returns absorbed latent attention output `[M, H, d_c]` FP32 (multiply by `W_UV` once!).
+    """
+    m_tokens, n_heads, d_c = int(q_abs.shape[0]), int(q_abs.shape[1]), int(q_abs.shape[2])
+    d_r = int(q_rope.shape[2])
+    dev = q_abs.device
+    if partial_bufs is None:
+        po = torch.empty((m_tokens, n_heads, n_splits, d_c), dtype=torch.float32, device=dev)
+        pm = torch.empty((m_tokens, n_heads, n_splits), dtype=torch.float32, device=dev)
+        pl = torch.empty((m_tokens, n_heads, n_splits), dtype=torch.float32, device=dev)
+    else:
+        po, pm, pl = partial_bufs
+    if out is None:
+        out = torch.empty((m_tokens, n_heads, d_c), dtype=torch.float32, device=dev)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_flash_mla_decode(
+            q_abs.contiguous().data_ptr(),
+            q_rope.contiguous().data_ptr(),
+            c_kv.contiguous().data_ptr(),
+            k_rope.contiguous().data_ptr(),
+            0 if c_scales is None else c_scales.contiguous().data_ptr(),
+            0 if page_table is None else page_table.contiguous().data_ptr(),
+            po.data_ptr(),
+            pm.data_ptr(),
+            pl.data_ptr(),
+            out.data_ptr(),
+            m_tokens,
+            n_heads,
+            d_c,
+            d_r,
+            int(seq_len),
+            int(page_size),
+            int(n_splits),
+            int(kv_mode),
+            float(scale),
+            _stream_ptr(q_abs),
+        ),
+        "strata_py_flash_mla_decode",
+    )
+    return out

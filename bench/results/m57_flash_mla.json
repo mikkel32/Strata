@@ -1,0 +1,34 @@
+{
+  "milestone": 57,
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "absorption_parity_max_abs_err": 4.738569259643555e-06,
+  "kv_cache_reduction_fp16": 35.56,
+  "kv_cache_reduction_fp8": 63.6,
+  "long_context_race": [
+    {
+      "seq_len": 16384,
+      "n_heads": 64,
+      "pytorch_uncompressed_ms": 2.204,
+      "strata_flash_mla_fp16_ms": 0.2683,
+      "strata_flash_mla_fp8_ms": 0.306,
+      "speedup_fp16": 8.21,
+      "speedup_fp8": 7.2,
+      "kv_cache_cut_fp16": 35.56,
+      "kv_cache_cut_fp8": 63.6
+    },
+    {
+      "seq_len": 32768,
+      "n_heads": 64,
+      "pytorch_uncompressed_ms": 4.3382,
+      "strata_flash_mla_fp16_ms": 0.5149,
+      "strata_flash_mla_fp8_ms": 0.5935,
+      "speedup_fp16": 8.42,
+      "speedup_fp8": 7.31,
+      "kv_cache_cut_fp16": 35.56,
+      "kv_cache_cut_fp8": 63.6
+    }
+  ],
+  "context_128k_live_ms": 2.035,
+  "context_128k_kv_mib": 144.0,
+  "hard_gate_m57a_passed": true
+}

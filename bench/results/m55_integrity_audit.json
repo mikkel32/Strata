@@ -11,26 +11,26 @@
   "adaptive_spec_gate_m55a": {
     "distinct_16l_vram_bytes": 34603008,
     "step_latencies_ms": {
-      "1": 0.4072,
-      "2": 0.4467,
-      "4": 0.4634,
-      "8": 0.4863,
-      "16": 0.8493
+      "1": 0.4895,
+      "2": 0.456,
+      "4": 0.4639,
+      "8": 0.4736,
+      "16": 0.8294
     },
     "regimes": [
       {
         "regime": "prose_15pct",
         "p_accept": 0.15,
-        "raw_w1_tps": 2455.6,
-        "fixed_w8_tps": 2440.7,
-        "adaptive_tps": 2480.3,
-        "adaptive_vs_raw": 1.01,
-        "fixed_w8_vs_raw": 0.994,
+        "raw_w1_tps": 2042.8,
+        "fixed_w8_tps": 2540.2,
+        "adaptive_tps": 2518.1,
+        "adaptive_vs_raw": 1.233,
+        "fixed_w8_vs_raw": 1.244,
         "width_histogram": {
-          "1": 634,
-          "2": 88,
-          "4": 53,
-          "8": 1,
+          "1": 0,
+          "2": 312,
+          "4": 369,
+          "8": 9,
           "16": 0
         },
         "greedy_parity": "100%"
@@ -38,28 +38,28 @@
       {
         "regime": "chat_50pct",
         "p_accept": 0.5,
-        "raw_w1_tps": 2455.6,
-        "fixed_w8_tps": 3984.0,
-        "adaptive_tps": 6131.2,
-        "adaptive_vs_raw": 2.497,
-        "fixed_w8_vs_raw": 1.622,
+        "raw_w1_tps": 2042.8,
+        "fixed_w8_tps": 4091.2,
+        "adaptive_tps": 6229.0,
+        "adaptive_vs_raw": 3.049,
+        "fixed_w8_vs_raw": 2.003,
         "width_histogram": {
           "1": 0,
           "2": 0,
-          "4": 4,
-          "8": 226,
-          "16": 23
+          "4": 0,
+          "8": 233,
+          "16": 22
         },
         "greedy_parity": "100%"
       },
       {
         "regime": "code_json_85pct",
         "p_accept": 0.85,
-        "raw_w1_tps": 2455.6,
-        "fixed_w8_tps": 9489.6,
-        "adaptive_tps": 10336.2,
-        "adaptive_vs_raw": 4.209,
-        "fixed_w8_vs_raw": 3.865,
+        "raw_w1_tps": 2042.8,
+        "fixed_w8_tps": 9744.8,
+        "adaptive_tps": 10600.3,
+        "adaptive_vs_raw": 5.189,
+        "fixed_w8_vs_raw": 4.77,
         "width_histogram": {
           "1": 0,
           "2": 0,
@@ -73,9 +73,9 @@
     "passed": true
   },
   "gpu_grammar_gate_m55b": {
-    "standalone_mask_248k_us": 3.42,
-    "fused_w4_lm_head_unmasked_248k_us": 872.12,
-    "fused_w4_lm_head_grammar_248k_us": 155.97,
+    "standalone_mask_248k_us": 3.43,
+    "fused_w4_lm_head_unmasked_248k_us": 878.11,
+    "fused_w4_lm_head_grammar_248k_us": 154.8,
     "nested_json_schemas_valid": "50/50",
     "spec_m8_composition_valid": true,
     "passed": true

@@ -33,6 +33,7 @@ pub mod offload;
 pub mod pretrain;
 pub mod profiler;
 pub mod qwen4_ops;
+pub mod radix_tiers;
 pub mod safetensors;
 pub mod sampler;
 pub mod shard;
