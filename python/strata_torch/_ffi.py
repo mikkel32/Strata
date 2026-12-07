@@ -937,6 +937,65 @@ class StrataLib:
         ]
         c.strata_py_muon_8bit_sr_step.restype = _C_I32
 
+        # Milestone 49: Qwen4-35B-A3B Core Decode & Parallel-Verify (M=1..16) Kernels
+        c.strata_py_qwen4_gated_resid_rmsnorm.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_qwen4_gated_resid_rmsnorm.restype = _C_I32
+
+        c.strata_py_qwen4_moe_prologue_top8.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_qwen4_moe_prologue_top8.restype = _C_I32
+
+        c.strata_py_qwen4_engram_fuse.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_engram_fuse.restype = _C_I32
+
+        c.strata_py_qwen4_deltanet_step.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_qwen4_deltanet_step.restype = _C_I32
+
+        c.strata_py_qwen4_deltanet_copy_slot.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_deltanet_copy_slot.restype = _C_I32
+
+        c.strata_py_qwen4_deltanet_commit_slot.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_deltanet_commit_slot.restype = _C_I32
+
+        c.strata_py_qwen4_rope64_nvfp4_kv_append.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_rope64_nvfp4_kv_append.restype = _C_I32
+
+        c.strata_py_qwen4_qsa_fp8_indexer.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_qsa_fp8_indexer.restype = _C_I32
+
+        c.strata_py_qwen4_qsa_flash_decode_nvfp4.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_qwen4_qsa_flash_decode_nvfp4.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

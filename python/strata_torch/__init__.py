@@ -100,6 +100,17 @@ if TORCH_OPS_REGISTERED:
         strata_zip_gemv,
     )
     from .reversible import ReversibleCouplingBlock, ReversibleStack
+    from .qwen4 import (
+        qwen4_deltanet_commit_slot,
+        qwen4_deltanet_copy_slot,
+        qwen4_deltanet_step,
+        qwen4_engram_fuse,
+        qwen4_gated_resid_rmsnorm,
+        qwen4_moe_prologue_top8,
+        qwen4_qsa_flash_decode_nvfp4,
+        qwen4_qsa_fp8_indexer,
+        qwen4_rope64_nvfp4_kv_append,
+    )
     from .optim import (
         Strata8BitAdamW,
         Strata8BitMuon,
@@ -258,6 +269,15 @@ if TORCH_OPS_REGISTERED:
         "optim",
         "pin_l2_window",
         "profile",
+        "qwen4_deltanet_commit_slot",
+        "qwen4_deltanet_copy_slot",
+        "qwen4_deltanet_step",
+        "qwen4_engram_fuse",
+        "qwen4_gated_resid_rmsnorm",
+        "qwen4_moe_prologue_top8",
+        "qwen4_qsa_flash_decode_nvfp4",
+        "qwen4_qsa_fp8_indexer",
+        "qwen4_rope64_nvfp4_kv_append",
         "reset_persisting_l2_cache",
         "sample_fixed_aug_and_masks",
         "set_persisting_l2_limit",

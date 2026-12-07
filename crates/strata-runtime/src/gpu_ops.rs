@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 
-use strata_codegen_ptx::{PtxTarget, emit_runtime_ops_ptx, emit_vision_runtime_ptx};
+use strata_codegen_ptx::{
+    PtxTarget, emit_qwen4_runtime_ptx, emit_runtime_ops_ptx, emit_vision_runtime_ptx,
+};
 
 use crate::{CuFunction, CuStream, CudaSession, DeviceBuffer, LoadedModule, RuntimeError};
 
@@ -19,6 +21,7 @@ pub struct GpuKernelLib<'a> {
     pub target: PtxTarget,
     module: LoadedModule,
     vision_module: RefCell<Option<LoadedModule>>,
+    qwen4_module: RefCell<Option<LoadedModule>>,
     func_cache: RefCell<HashMap<String, CuFunction>>,
     active_stream: Cell<CuStream>,
 }
@@ -40,6 +43,7 @@ impl<'a> GpuKernelLib<'a> {
             target,
             module,
             vision_module: RefCell::new(None),
+            qwen4_module: RefCell::new(None),
             func_cache: RefCell::new(HashMap::new()),
             active_stream: Cell::new(ptr::null_mut()),
         })
@@ -190,6 +194,61 @@ impl<'a> GpuKernelLib<'a> {
         self.session
             .tag_next_launch(name, 0, total_threads.saturating_mul(12));
         // SAFETY: `func` belongs to `self.vision_module` on `self.session` and matches the kernel ABI.
+        unsafe {
+            self.session.launch_function_on_stream(
+                func,
+                grid,
+                block,
+                0,
+                self.active_stream.get(),
+                params,
+            )
+        }
+    }
+
+    /// Lazily compile Strata 9.0's Qwen4-35B-A3B decode/verify PTX module on first use and
+    /// launch `name` asynchronously onto `active_stream` (100% CUDA Graph capture-safe).
+    pub(crate) fn launch_qwen4(
+        &self,
+        name: &str,
+        grid: (u32, u32, u32),
+        block: (u32, u32, u32),
+        params: &mut [*mut c_void],
+    ) -> Result<(), RuntimeError> {
+        if grid.0 == 0 || grid.1 == 0 || grid.2 == 0 {
+            return Ok(());
+        }
+        let cached = { self.func_cache.borrow().get(name).copied() };
+        let func = match cached {
+            Some(f) => f,
+            None => {
+                if self.qwen4_module.borrow().is_none() {
+                    let ptx = emit_qwen4_runtime_ptx(self.target).map_err(|e| {
+                        RuntimeError::InvalidArgument(format!("qwen4 PTX emit failed: {e}"))
+                    })?;
+                    let loaded = self.session.load_ptx(&ptx)?;
+                    *self.qwen4_module.borrow_mut() = Some(loaded);
+                }
+                let f = {
+                    let borrow = self.qwen4_module.borrow();
+                    let qmod = borrow.as_ref().ok_or_else(|| {
+                        RuntimeError::InvalidArgument("qwen4 module not loaded".to_owned())
+                    })?;
+                    self.session.get_function(qmod, name)?
+                };
+                self.func_cache.borrow_mut().insert(name.to_owned(), f);
+                f
+            }
+        };
+        let total_threads = u64::from(grid.0)
+            * u64::from(grid.1)
+            * u64::from(grid.2)
+            * u64::from(block.0)
+            * u64::from(block.1)
+            * u64::from(block.2);
+        self.session
+            .tag_next_launch(name, 0, total_threads.saturating_mul(12));
+        // SAFETY: `func` belongs to `self.qwen4_module` on `self.session` and matches the kernel ABI.
         unsafe {
             self.session.launch_function_on_stream(
                 func,

@@ -28,6 +28,9 @@ mod emit_megakernel;
 mod emit_mma;
 mod emit_mma_splitk;
 mod emit_optim_compressed;
+mod emit_qwen4_deltanet;
+mod emit_qwen4_gated_resid;
+mod emit_qwen4_qsa;
 mod emit_runtime_moe;
 mod emit_runtime_nd;
 mod emit_runtime_nn;
@@ -78,6 +81,9 @@ pub use emit_megakernel::{
 };
 pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_optim_compressed::emit_optim_compressed_only_ptx;
+pub use emit_qwen4_deltanet::emit_qwen4_deltanet_only_ptx;
+pub use emit_qwen4_gated_resid::emit_qwen4_gated_resid_only_ptx;
+pub use emit_qwen4_qsa::emit_qwen4_qsa_only_ptx;
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use emit_sm90::emit_hopper_sm90a_ptx;
 pub use emit_sm100::emit_blackwell_sm100a_ptx;
@@ -126,6 +132,20 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_basis_moe::emit_basis_moe_kernels(target, &mut out);
     out.push('\n');
     emit_optim_compressed::emit_optim_compressed_kernels(target, &mut out);
+    verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
+    Ok(out)
+}
+
+/// Emit verified NVIDIA PTX for Strata 9.0's Qwen4-35B-A3B decode/verify runtime module
+/// (loaded lazily by `GpuKernelLib` on first Qwen4 call so training/vision workloads incur zero
+/// extra JIT compile time).
+pub fn emit_qwen4_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
+    let mut out = emit_header(target);
+    emit_qwen4_gated_resid::emit_qwen4_gated_resid_kernels(target, &mut out);
+    out.push('\n');
+    emit_qwen4_deltanet::emit_qwen4_deltanet_kernels(target, &mut out);
+    out.push('\n');
+    emit_qwen4_qsa::emit_qwen4_qsa_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

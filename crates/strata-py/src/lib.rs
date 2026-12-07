@@ -29,6 +29,7 @@ use strata_syntax::parse_with_imports;
 use strata_types::check_program;
 
 mod memory_ffi;
+mod qwen4_ffi;
 mod vision_ffi;
 
 struct CompiledStrModule {
