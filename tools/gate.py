@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 119
+TOTAL_STEPS = 120
 
 
 def check_no_stubs() -> bool:
@@ -1093,6 +1093,10 @@ def main() -> int:
         (
             f"[113/{TOTAL_STEPS}] M64 Live PyTorch `torch.compile(model, backend='strata')` Race (Unmodified Llama/DiT/ConvNeXt)",
             [torch_python, "bench/suites/race_m64_torch_compile_backend.py"],
+        ),
+        (
+            f"[114/{TOTAL_STEPS}] M65 THE UNIVERSAL SINGULARITY CRUCIBLE (All 6 Live Silicon Pillars -> universal_crucible_v1.json)",
+            [torch_python, "bench/universal_crucible_v1.py"],
         ),
     ]
 

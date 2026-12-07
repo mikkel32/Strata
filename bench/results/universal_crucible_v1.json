@@ -1,0 +1,111 @@
+{
+  "version": "1.0.0",
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "elapsed_seconds": 16.76,
+  "all_6_pillars_passed": true,
+  "pillar_1_inference": {
+    "anti_alias_zero_bytes": true,
+    "injected_alias_caught_bytes": 131072,
+    "gpu_grammar_248k_us": 4.047,
+    "flash_mla_16k_us": 337.34,
+    "flash_mla_128k_ms": 2.398,
+    "flash_mla_max_err": 3.766617737710476e-07,
+    "p2p_oneshot_us": 3.046,
+    "p2p_max_err": 0.0,
+    "fused_ar_resid_rmsnorm_us": 6.758,
+    "multi_lora_64_overhead_pct": 7.12
+  },
+  "pillar_2_video_dit": {
+    "distinct_layers": 12,
+    "aliased_bytes": 0,
+    "pytorch_12step_ms": 1368.63,
+    "strata_exact_12step_ms": 651.75,
+    "strata_taylorseer_12step_ms": 230.15,
+    "exact_speedup": 2.1,
+    "taylorseer_speedup": 5.947,
+    "pytorch_peak_vram_mib": 1490.1,
+    "strata_peak_vram_mib": 528.3,
+    "vram_reduction": 2.821,
+    "exact_cosine": 0.9999994039535522,
+    "taylorseer_cosine": 0.9999910593032837
+  },
+  "pillar_3_torch_compile": {
+    "backend_registered": true,
+    "unmodified_4l_llama": {
+      "model": "4L-Llama-Transformer",
+      "pytorch_ms": 28.5446,
+      "strata_ms": 23.236,
+      "speedup": 1.228,
+      "pytorch_peak_delta_mib": 383.62,
+      "strata_peak_delta_mib": 271.63,
+      "vram_reduction": 1.412,
+      "fwd_max_err": 0.00390625,
+      "rel_fwd_err": 0.0015026296018031556,
+      "fwd_cosine": 0.9999995827674866,
+      "rel_grad_max_err": 0.0015274949083503055,
+      "min_grad_cosine": 0.9999986886978149,
+      "compile_report": {
+        "subgraphs_compiled": 1,
+        "nodes_before": 130,
+        "nodes_after": 86,
+        "total_fusions": 16,
+        "fusions_applied": {
+          "flash_attention_tc_bthd": 4,
+          "vit_swiglu_ffn": 4,
+          "rmsnorm": 8
+        }
+      }
+    }
+  },
+  "pillar_4_self_evolving": {
+    "workload": "examples/matmul.str",
+    "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+    "shape": [
+      512,
+      512,
+      512
+    ],
+    "baseline_us": 221.6,
+    "evolved_us": 18.18,
+    "speedup": 12.192,
+    "winning_gene": "tc_64x128x32_sk1_fuse_pl_r0",
+    "generations": 6,
+    "spills_bytes": 0,
+    "parity_max_err": 0.0,
+    "barriers_elided": 0,
+    "candidates_evaluated": 6,
+    "candidates_pruned": 0
+  },
+  "pillar_5_universal_backends": {
+    "doctor": {
+      "ok": true,
+      "frontend_lang2": true,
+      "backends": {
+        "ptx": true,
+        "metal4": true,
+        "spirv_1_6": true,
+        "simd_cpu": true
+      },
+      "gpu": {
+        "detected": true,
+        "name": "NVIDIA GeForce RTX 2070 SUPER",
+        "sm": "sm_75",
+        "vram_gib": 8.0,
+        "cubin_zero_spill_arches": 6
+      },
+      "ecosystem": {
+        "strata_lsp": true,
+        "strata_serve": true,
+        "strata_py": true
+      }
+    },
+    "metal4_msl_bytes": 3669,
+    "spirv_summary": "ok: verified SPIR-V 1.6 module (1388 bytes, 347 words, magic=0x07230203, target=spirv-coopmat)"
+  },
+  "pillar_6_quality_ledger": {
+    "strata_zip_v2_max_err": 0.0,
+    "deltanet_rollback_max_err": 0.0,
+    "fwht_outlier_w4_kl": 0.007904,
+    "zero_quality_sacrifice_passed": true
+  }
+}

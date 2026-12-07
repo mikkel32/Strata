@@ -1,9 +1,9 @@
 {
   "dinov3": {
     "block": "dinov3_vit_b16_native_str",
-    "strata_ms": 24.70515251159668,
-    "pytorch_ms": 31.95699119567871,
-    "speedup": 1.2935354752688937,
+    "strata_ms": 24.672000885009766,
+    "pytorch_ms": 32.059391021728516,
+    "speedup": 1.2994240382508735,
     "strata_work_mib": 82.65137100219727,
     "pytorch_work_mib": 100.15576171875,
     "vram_ratio": 1.211785848247906,
@@ -34,9 +34,9 @@
   },
   "hybrid_moe": {
     "block": "hybrid_moe_block_native_str",
-    "strata_ms": 3.2157440185546875,
-    "pytorch_ms": 15.689727783203125,
-    "speedup": 4.879035051507257,
+    "strata_ms": 3.2417919635772705,
+    "pytorch_ms": 15.759488105773926,
+    "speedup": 4.861350846333631,
     "strata_work_mib": 91.04199600219727,
     "strata_arena_mib": 38.5205078125,
     "strata_phys_mib": 142.0,

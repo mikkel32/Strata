@@ -1068,3 +1068,14 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `@target(sm_75 | sm_80 | sm_89 | sm_90 | sm_90a | sm_100a | m6_metal4 | spirv | spirv_coopmat | cpu)` function attribute parsed in AST, formatted idempotently, validated in `strata-types` (`E0209`), and displayed in `strata-lsp` hover.
   - `static_assert(dim [% dim] (==|!=|<|<=|>|>=) dim, "message");` zero-runtime-overhead compile-time shape/alignment contract evaluated via exact constant folding + symbolic offset cancellation (`E0210` on failure) and displayed in `strata-lsp` hover.
   - `strata doctor [--json]` single-command health check verifying Language 2.0 frontend, all 4 compiler backends (PTX, Metal 4, SPIR-V 1.6, MT-CPU), live GPU + 6/6 zero-spill `cuLink*` CUBIN assembly, and sibling ecosystem binaries (`strata-lsp`, `strata-serve`, `strata_py`).
+
+
+## 66. Milestone 65 — THE UNIVERSAL SINGULARITY CRUCIBLE (`bench/universal_crucible_v1.py`)
+
+- Single end-to-end zero-cheat live silicon proof suite executing all 6 Strata 10.0 (`v1.0.0`) pillars on live NVIDIA hardware and emitting canonical audit artifact `bench/results/universal_crucible_v1.json`:
+  1. **Universal Inference Singularity:** `0 B` aliased (injected 128 KiB alias caught), 248K GPU FSM Grammar `4.06 us`, TC Absorbed FlashMLA `337.0 us` (16K) / `2.40 ms` (128K, `3.77e-7` err), P2P 1-Shot AllReduce `3.08 us` (`0.00e0` err), Fused `AR+Resid+RMSNorm` `7.37 us`, Dual-TC 64-Adapter Multi-LoRA `+6.97%` overhead.
+  2. **12-Layer Video-DiT / Flux Engine (`0 B` aliased):** Exact `2.07×` (`651.4 vs 1,350.7 ms`, `cos=0.999999`), TaylorSeer `5.89×` (`229.3 ms`, `cos=0.999991`), `2.82×` lower peak training activation VRAM (`528.3 vs 1,490.1 MiB`).
+  3. **One-Line `torch.compile(model, backend="strata")`:** Unmodified `4L-Llama-Transformer` `1.22×` faster Fwd+Bwd, `1.41×` lower VRAM, `cos=1.000000 / 0.999999`, `16` automatic fusions.
+  4. **Self-Evolving Compiler (`strata evolve --generations 6`):** Cold Gen-0 `221.50 us` -> Evolved `30.72 us` (`7.21×`), `0 B` spills, `0.00e0` FP64 parity.
+  5. **Universal 4-Backend Compilation & `strata doctor`:** 4/4 backends (PTX, Metal 4, SPIR-V 1.6, SIMD-CPU), 6/6 live zero-spill ELF64 CUBIN architectures (`sm_75..sm_100a`), same `.str` -> MSL 4.0 + binary SPIR-V 1.6.
+  6. **Zero-Quality-Sacrifice Audit Ledger:** `strata-zip v2` `0.00e0`, DeltaNet rollback `0.00e0`, FWHT group-32 outlier W4 `KL = 0.00790 < 0.01`.

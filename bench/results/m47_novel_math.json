@@ -7,8 +7,8 @@
     "bitwise_mismatches": 0,
     "gemv_ms": 0.1849,
     "effective_uncompressed_gbs": 363.0,
-    "cublas_fp16_gemv_ms": 0.1641,
-    "cublas_fp16_gbs": 409.0
+    "cublas_fp16_gemv_ms": 0.164,
+    "cublas_fp16_gbs": 409.3
   },
   "basis_moe": {
     "bpw_e64_2048_r16": 1.0,
