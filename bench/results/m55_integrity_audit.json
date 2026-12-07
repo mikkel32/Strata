@@ -1,0 +1,83 @@
+{
+  "milestone": 55,
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "anti_aliasing_audit": {
+    "distinct_vram_bytes": 16777216,
+    "distinct_host_bytes": 16777216,
+    "distinct_aliased_bytes": 0,
+    "injected_alias_caught": true,
+    "injected_aliased_bytes": 1048576
+  },
+  "adaptive_spec_gate_m55a": {
+    "distinct_16l_vram_bytes": 34603008,
+    "step_latencies_ms": {
+      "1": 0.4088,
+      "2": 0.4461,
+      "4": 0.4644,
+      "8": 0.4842,
+      "16": 0.8473
+    },
+    "regimes": [
+      {
+        "regime": "prose_15pct",
+        "p_accept": 0.15,
+        "raw_w1_tps": 2446.4,
+        "fixed_w8_tps": 2447.5,
+        "adaptive_tps": 2475.2,
+        "adaptive_vs_raw": 1.012,
+        "fixed_w8_vs_raw": 1.0,
+        "width_histogram": {
+          "1": 629,
+          "2": 94,
+          "4": 51,
+          "8": 1,
+          "16": 0
+        },
+        "greedy_parity": "100%"
+      },
+      {
+        "regime": "chat_50pct",
+        "p_accept": 0.5,
+        "raw_w1_tps": 2446.4,
+        "fixed_w8_tps": 4001.2,
+        "adaptive_tps": 6155.2,
+        "adaptive_vs_raw": 2.516,
+        "fixed_w8_vs_raw": 1.636,
+        "width_histogram": {
+          "1": 0,
+          "2": 0,
+          "4": 4,
+          "8": 226,
+          "16": 23
+        },
+        "greedy_parity": "100%"
+      },
+      {
+        "regime": "code_json_85pct",
+        "p_accept": 0.85,
+        "raw_w1_tps": 2446.4,
+        "fixed_w8_tps": 9530.4,
+        "adaptive_tps": 10371.3,
+        "adaptive_vs_raw": 4.239,
+        "fixed_w8_vs_raw": 3.896,
+        "width_histogram": {
+          "1": 0,
+          "2": 0,
+          "4": 0,
+          "8": 86,
+          "16": 42
+        },
+        "greedy_parity": "100%"
+      }
+    ],
+    "passed": true
+  },
+  "gpu_grammar_gate_m55b": {
+    "standalone_mask_248k_us": 3.58,
+    "fused_w4_lm_head_unmasked_248k_us": 866.68,
+    "fused_w4_lm_head_grammar_248k_us": 162.74,
+    "nested_json_schemas_valid": "50/50",
+    "spec_m8_composition_valid": true,
+    "passed": true
+  }
+}

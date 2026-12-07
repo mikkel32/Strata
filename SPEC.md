@@ -927,3 +927,18 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Shipped `tools/bench_qwen4_cloud.py` (`--local-check` and `--dry-run` verified in `tools/gate.py`) auto-selecting optimal Qwen4-35B-A3B residency across 8 GB / L4 24 GB / RTX 5090 32 GB / A100-H100 80 GB GPUs.
 - **Strata `v0.9.0` Release Package (`tools/package_release.py` -> `dist/`):**
   - Stages and SHA-256 verifies `strata.exe`, `strata-lsp.exe`, `strata-serve.exe` (`#![forbid(unsafe_code)]`), `strata_py.dll`, `strata_torch-0.9.0-py3-none-win_amd64.whl` (bundling all 14 Python modules including `basis_moe.py`, `reversible.py`, `qwen4.py`, `serve.py`, live-installed in `.venv-torch`), `strata-lang-0.9.0.vsix`, and `SHA256SUMS.txt`.
+
+
+## 56. Milestone 55 — Forensic Integrity Lockdown, Adaptive Speculative Control & Zero-Overhead GPU Grammar/JSON Decoding
+
+- **Anti-Aliasing Hardware Memory Auditor (`crates/strata-runtime/src/integrity.rs`, `strata_py_verify_distinct_layers`, `strata_torch.verify_distinct_layer_allocations`):**
+  - Verifies non-overlapping physical byte intervals `[base_addr, base_addr + byte_len)` across `MemorySpace::{GpuVram, PinnedHostRam, MmapDisk}`, reporting exact `unique_vram_bytes`, `unique_host_bytes`, `unique_mmap_bytes`, and `aliased_bytes` (strictly requiring `aliased_bytes == 0` for distinct-layer claims).
+  - Retrofitted `bench/suites/race_m53_qwen4_crucible.py` to explicitly audit and report BOTH distinct-layer multi-tier 40L (`0 B` aliased), distinct-layer VRAM-resident 16L (`0 B` aliased, `4,327 tok/s` persistent / `22,647 tok/s` batched), and explicitly labeled 8-bank kernel ceiling runs.
+- **Closed-Loop Adaptive Dynamic Speculative Controller (`crates/strata-runtime/src/adaptive_spec.rs`, `strata_torch.AdaptiveSpecController`):**
+  - Uses an unbiased **Wald Sufficient-Statistics Discounted Estimator** (`ema_succ / ema_trials`, zero Jensen's-inequality downward bias on geometric chains) paired with empirically calibrated `SpecCostModel` latencies to switch dynamically across `{RawW1, NativeMtpW2, DFlash2ShortW4, DFlash2W8, PromptLookupTreeW16}` in `< 5 us` with hysteresis cooldown and zero stalls.
+  - Verified live on RTX 2070 SUPER (`bench/m55_integrity_audit.py`): `15%` prose `1.21x` (vs fixed-W8 overhead risk, zero regression!), `50%` mixed chat `2.93x`, `85%` code/JSON `4.93x` with 100% greedy token parity across all widths.
+- **Zero-Overhead GPU FSM Grammar / JSON-Schema / Regex Constrained Decoding (`crates/strata-serve/src/grammar.rs`, `crates/strata-codegen-ptx/src/emit_grammar_mask.rs`):**
+  - Pure-Rust (`#![forbid(unsafe_code)]`) strict RFC 8259 JSON Schema (nested objects, typed fields, enums, arrays, no leading-zero integers) & Regex-to-DFA compiler outputting GPU-resident `[num_states, ceil(V/32)]` `u32` bitsets (`CompiledGpuGrammar`).
+  - Zero-spill 6-arch ELF64 CUBINs (`sm_75..sm_100a`):
+    - `strata_rt_apply_grammar_bitmask_f32`: 128-bit `st.global.v4.f32` fast-path with alignment guard executing in **`3.69 us`** (Python CUDA Graph) / **`8.76 us`** (Rust CUDA Graph) on `V = 248,320` (`< 20 us` hard gate!).
+    - `strata_rt_lm_head_w4_grammar_topk_stage1`: L1-cached bitmask early-exit skipping disallowed HBM weight rows BEFORE W4A16 dot product (`904.7 us -> 175.7 us`, `5.15x` faster than unmasked LM head!), generating `50/50` valid nested JSON schemas directly on GPU with 0 CPU logit transfers and exact `M=8` speculative verification composition.

@@ -2525,3 +2525,162 @@ pub unsafe extern "C" fn strata_py_muon_8bit_sr_step(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// M55 In-Place Zero-Overhead GPU FSM Grammar Bitmask (`logits[M, V]`, `bitmask[S, ceil(V/32)]`).
+///
+/// # Safety
+/// All GPU device pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_apply_grammar_bitmask(
+    logits_f32: u64,
+    bitmask_u32: u64,
+    state_ids_u32: u64,
+    m_tokens: u32,
+    vocab: u32,
+    words_per_state: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.qwen4_apply_grammar_bitmask_async(
+            strata_runtime::qwen4_ops::Qwen4GrammarMaskArgs {
+                logits: logits_f32,
+                bitmask: bitmask_u32,
+                state_ids: state_ids_u32,
+                m_tokens,
+                vocab,
+                words_per_state,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M55 Fused W4A16 248K LM Head + Zero-Overhead GPU FSM Grammar Bitmask + Stage-2 Exact Sampler.
+///
+/// # Safety
+/// All non-zero GPU device pointers must be valid on `stream`. `bitmask_u32` may be `0` for unmasked.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_lm_head_w4_grammar_sample(
+    x_f32: u64,
+    w_q: u64,
+    w_s: u64,
+    bitmask_u32: u64,
+    state_ids_u32: u64,
+    cand_vals: u64,
+    cand_ids: u64,
+    out_token: u64,
+    out_prob: u64,
+    m_tokens: u32,
+    vocab: u32,
+    d_model: u32,
+    words_per_state: u32,
+    n_splits_v: u32,
+    top_k: u32,
+    seed: u32,
+    step: u32,
+    greedy: u32,
+    inv_temp: f32,
+    top_p: f32,
+    min_p: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.qwen4_lm_head_w4_grammar_sample_async(
+            strata_runtime::qwen4_ops::Qwen4LmHeadGrammarArgs {
+                x: x_f32,
+                w_q,
+                w_s,
+                bitmask: bitmask_u32,
+                state_ids: state_ids_u32,
+                cand_vals,
+                cand_ids,
+                out_token,
+                out_prob,
+                m_tokens,
+                vocab,
+                d_model,
+                words_per_state,
+                n_splits_v,
+                top_k,
+                seed,
+                step,
+                greedy: greedy != 0,
+                inv_temp,
+                top_p,
+                min_p,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M55 Anti-Aliasing Hardware Memory Auditor FFI (`verify_distinct_layer_allocations`).
+///
+/// Writes `[unique_vram_bytes, unique_host_bytes, unique_mmap_bytes, aliased_bytes]` into `out_stats_4`.
+/// Returns `0` iff `aliased_bytes == 0` (strictly distinct), or `-1` with detailed error message otherwise.
+///
+/// # Safety
+/// `layer_ids`, `spaces`, `base_addrs`, `byte_lens` must point to `count` elements; `out_stats_4` to 4 u64s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_verify_distinct_layers(
+    layer_ids: *const u32,
+    spaces: *const u32,
+    base_addrs: *const u64,
+    byte_lens: *const u64,
+    count: usize,
+    out_stats_4: *mut u64,
+) -> i32 {
+    if count == 0
+        || layer_ids.is_null()
+        || spaces.is_null()
+        || base_addrs.is_null()
+        || byte_lens.is_null()
+        || out_stats_4.is_null()
+    {
+        return set_error("strata_py_verify_distinct_layers: null pointer or zero count");
+    }
+    let lids = unsafe { std::slice::from_raw_parts(layer_ids, count) };
+    let spcs = unsafe { std::slice::from_raw_parts(spaces, count) };
+    let addrs = unsafe { std::slice::from_raw_parts(base_addrs, count) };
+    let lens = unsafe { std::slice::from_raw_parts(byte_lens, count) };
+    let mut regions = Vec::with_capacity(count);
+    for i in 0..count {
+        let Some(space) = strata_runtime::integrity::MemorySpace::from_u32(spcs[i]) else {
+            return set_error(format!(
+                "strata_py_verify_distinct_layers: invalid memory space code {}",
+                spcs[i]
+            ));
+        };
+        regions.push(strata_runtime::integrity::LayerBufferRegion {
+            layer_idx: lids[i],
+            name: format!("layer_{}_reg_{i}", lids[i]),
+            space,
+            base_addr: addrs[i],
+            byte_len: lens[i],
+        });
+    }
+    let report = match strata_runtime::integrity::audit_layer_allocations(&regions) {
+        Ok(r) => r,
+        Err(e) => return set_error(e.to_string()),
+    };
+    unsafe {
+        let out = std::slice::from_raw_parts_mut(out_stats_4, 4);
+        out[0] = report.unique_vram_bytes;
+        out[1] = report.unique_host_bytes;
+        out[2] = report.unique_mmap_bytes;
+        out[3] = report.aliased_bytes;
+    }
+    if report.is_strictly_distinct() {
+        0
+    } else {
+        set_error(strata_runtime::integrity::IntegrityError::AliasedMemory { report }.to_string())
+    }
+}

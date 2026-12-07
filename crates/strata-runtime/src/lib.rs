@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod adaptive_spec;
 pub mod async_prefetch;
 pub mod autotuner;
 pub mod autotuner_tc;
@@ -21,6 +22,7 @@ mod gpu_ops_nd;
 mod gpu_ops_vision;
 pub mod hetero_moe;
 pub mod hw_probe;
+pub mod integrity;
 pub mod json_mini;
 pub mod l2_persist;
 pub mod lossless_codec;

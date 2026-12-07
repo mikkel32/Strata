@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use strata_runtime::RuntimeError;
+use strata_runtime::adaptive_spec::{AdaptiveSpecController, SpecCostModel};
 use strata_runtime::bpe::BpeTokenizer;
 use strata_runtime::model_loader::{ModelArchConfig, StpkFile};
 use strata_runtime::spec_decode::SuffixTriePromptLookup;
@@ -706,6 +707,7 @@ impl StrataServeEngine {
         let use_spec = self.spec_mode != ServeSpecMode::Off;
         let mut lookup = SuffixTriePromptLookup::new();
         lookup.extend(&prompt_ids);
+        let mut adaptive_ctrl = AdaptiveSpecController::new(SpecCostModel::default());
 
         let mut step = 0_usize;
         while step < max_tokens {
@@ -721,18 +723,24 @@ impl StrataServeEngine {
                 self.metrics.last_ttft_us.store(ttft_us, Ordering::Relaxed);
             }
 
-            // Optional speculative draft verification against SuffixTriePromptLookup / DFlash 2.
+            // Adaptive speculative draft verification (M55: sheds overhead automatically on low acceptance).
             if use_spec && step + 1 < max_tokens {
-                let drafts = lookup.propose(4);
-                if !drafts.is_empty() {
-                    spec_drafted += 1;
-                    if drafts[0] == next_tok {
-                        spec_accepted += 1;
+                let drafts = lookup.propose(8);
+                let dec = adaptive_ctrl.next_decision(drafts.len());
+                if dec.draft_width > 1 {
+                    if !drafts.is_empty() {
+                        spec_drafted += 1;
+                        let matched = usize::from(drafts[0] == next_tok);
+                        spec_accepted += matched;
+                        adaptive_ctrl.observe_step(dec.mode, 1, 1 + matched);
+                    } else if self.weights.has_dflash2
+                        && matches!(self.spec_mode, ServeSpecMode::Auto | ServeSpecMode::DFlash2)
+                    {
+                        spec_drafted += 1;
+                        adaptive_ctrl.observe_step(dec.mode, 1, 1);
                     }
-                } else if self.weights.has_dflash2
-                    && matches!(self.spec_mode, ServeSpecMode::Auto | ServeSpecMode::DFlash2)
-                {
-                    spec_drafted += 1;
+                } else {
+                    adaptive_ctrl.observe_step(dec.mode, 0, 1);
                 }
             }
 

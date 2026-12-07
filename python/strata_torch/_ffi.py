@@ -1062,6 +1062,29 @@ class StrataLib:
         ]
         c.strata_py_qwen4_w4a16_decode_moe_tc.restype = _C_I32
 
+        # Milestone 55: Anti-Aliasing Hardware Memory Auditor & Zero-Overhead GPU FSM Grammar Masking
+        c.strata_py_apply_grammar_bitmask.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_apply_grammar_bitmask.restype = _C_I32
+
+        c.strata_py_lm_head_w4_grammar_sample.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32,
+            _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_lm_head_w4_grammar_sample.restype = _C_I32
+
+        c.strata_py_verify_distinct_layers.argtypes = [
+            ctypes.POINTER(_C_U32),
+            ctypes.POINTER(_C_U32),
+            ctypes.POINTER(_C_U64),
+            ctypes.POINTER(_C_U64),
+            _C_SIZE,
+            ctypes.POINTER(_C_U64),
+        ]
+        c.strata_py_verify_distinct_layers.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

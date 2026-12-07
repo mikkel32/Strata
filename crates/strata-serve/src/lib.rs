@@ -11,5 +11,6 @@
 //!   `/metrics`, and `/health`.
 
 pub mod engine;
+pub mod grammar;
 pub mod http;
 pub mod prefix_cache;

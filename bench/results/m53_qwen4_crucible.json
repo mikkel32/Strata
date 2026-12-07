@@ -1,41 +1,64 @@
 {
   "milestone": 53,
   "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "anti_aliasing_disclosure": {
+    "row1_true_distinct_40l_multitier": {
+      "strictly_distinct": true,
+      "aliased_bytes": 0,
+      "unique_vram_bytes": 335544320,
+      "unique_host_bytes": 671088640,
+      "hetero_gpu_avx2_live_tps": 38.3,
+      "pcie_weight_swap_mib_per_tok": 0.0
+    },
+    "row2_vram_resident_distinct_16l": {
+      "strictly_distinct": true,
+      "aliased_bytes": 0,
+      "unique_vram_bytes": 25165824,
+      "persistent_megakernel_single_stream_tps": 4505.6,
+      "batched_b32_tc_tps": 23625.0
+    },
+    "row3_40l_8bank_kernel_ceiling_explicitly_labeled": {
+      "note": "8-bank tiled 40L kernel/graph throughput ceiling (not full 21 GB distinct weights)",
+      "w1_tps": 198.0,
+      "dflash2_code_tps": 564.1,
+      "prompt_lookup_w16_tps": 608.7
+    }
+  },
   "probed_hbm_gb_s": 372.89,
   "probed_tc_tflops": 32.289,
-  "peak_vram_gib": 0.87,
+  "peak_vram_gib": 1.182,
   "components_us": {
-    "gated_resid_1l": 114.51,
-    "router_top8_1l": 94.62,
-    "deltanet_1l": 39.34,
-    "qsa_nvfp4_128k_1l": 179.07,
-    "engram_fuse_l2": 33.51,
-    "lm_head_248k_w4_sampler": 952.96,
-    "dflash2_5l_w8": 452.19
+    "gated_resid_1l": 102.3,
+    "router_top8_1l": 83.73,
+    "deltanet_1l": 41.93,
+    "qsa_nvfp4_128k_1l": 154.75,
+    "engram_fuse_l2": 41.76,
+    "lm_head_248k_w4_sampler": 882.03,
+    "dflash2_5l_w8": 397.72
   },
   "regimes_40l_live": {
-    "w1_ms": 5.497,
-    "w1_tps": 181.9,
-    "mtp_d3_w4_ms": 9.383,
-    "mtp_d3_tps": 325.2,
-    "dflash2_w8_ms": 12.112,
-    "dflash2_prose_tps": 334.3,
-    "dflash2_code_tps": 517.4,
-    "prompt_lookup_w16_ms": 22.351,
-    "prompt_lookup_tps": 581.6,
-    "batched_b4_ms": 10.545,
-    "batched_b4_tps": 379.3,
-    "batched_b16_ms": 24.189,
-    "batched_b16_tps": 661.5,
-    "batched_b32_ms": 49.518,
-    "batched_b32_tps": 646.2,
-    "batched_b32_spec_tps_est": 1615.6
+    "w1_ms": 5.051,
+    "w1_tps": 198.0,
+    "mtp_d3_w4_ms": 8.628,
+    "mtp_d3_tps": 353.2,
+    "dflash2_w8_ms": 11.125,
+    "dflash2_prose_tps": 364.5,
+    "dflash2_code_tps": 564.1,
+    "prompt_lookup_w16_ms": 21.357,
+    "prompt_lookup_tps": 608.7,
+    "batched_b4_ms": 9.667,
+    "batched_b4_tps": 413.8,
+    "batched_b16_ms": 21.887,
+    "batched_b16_tps": 731.0,
+    "batched_b32_ms": 45.327,
+    "batched_b32_tps": 706.0,
+    "batched_b32_spec_tps_est": 1765.0
   },
   "persistent_megakernel_16l": {
-    "latency_us": 221.1,
-    "single_stream_tps": 4522.8,
-    "batched_b32_ms": 1.518,
-    "batched_b32_tps": 21078.2,
+    "latency_us": 221.95,
+    "single_stream_tps": 4505.6,
+    "batched_b32_ms": 1.354,
+    "batched_b32_tps": 23625.0,
     "basis_moe_e256_bpw": 0.875
   },
   "greedy_spec_reject_parity": "8/8 (100%)",

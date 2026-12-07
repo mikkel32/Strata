@@ -101,6 +101,8 @@ if TORCH_OPS_REGISTERED:
     )
     from .reversible import ReversibleCouplingBlock, ReversibleStack
     from .qwen4 import (
+        AdaptiveSpecController,
+        apply_grammar_bitmask,
         qwen4_deltanet_commit_slot,
         qwen4_deltanet_copy_slot,
         qwen4_deltanet_step,
@@ -111,6 +113,7 @@ if TORCH_OPS_REGISTERED:
         qwen4_engram_fuse,
         qwen4_gated_resid_rmsnorm,
         qwen4_lm_head_sample,
+        qwen4_lm_head_w4_grammar_sample,
         qwen4_moe_build_expert_union,
         qwen4_moe_prologue_top8,
         qwen4_persistent_decode_megakernel,
@@ -119,6 +122,7 @@ if TORCH_OPS_REGISTERED:
         qwen4_rope64_nvfp4_kv_append,
         qwen4_spec_reject_sample,
         qwen4_w4a16_decode_moe,
+        verify_distinct_layer_allocations,
     )
     from .serve import (
         GenerationResult,
@@ -211,6 +215,7 @@ if TORCH_OPS_REGISTERED:
     )
 
     __all__ += [
+        "AdaptiveSpecController",
         "AccelerateReport",
         "CompressedGramReport",
         "L2PinPlan",
@@ -235,6 +240,7 @@ if TORCH_OPS_REGISTERED:
         "StrataTernaryLinear",
         "StrataVarlenRoPEAttention",
         "StrataViTBlock",
+        "apply_grammar_bitmask",
         "accelerate",
         "build_2d_rope_inv_freq",
         "build_dino_crop_pairs",
@@ -300,6 +306,7 @@ if TORCH_OPS_REGISTERED:
         "qwen4_engram_fuse",
         "qwen4_gated_resid_rmsnorm",
         "qwen4_lm_head_sample",
+        "qwen4_lm_head_w4_grammar_sample",
         "qwen4_moe_build_expert_union",
         "qwen4_moe_prologue_top8",
         "qwen4_persistent_decode_megakernel",
@@ -318,6 +325,7 @@ if TORCH_OPS_REGISTERED:
         "t158_linear_cached",
         "varlen_vit_attention_rope",
         "varlen_vit_qkv_attention_rope",
+        "verify_distinct_layer_allocations",
         "vision",
         "vision_multicrop_patchify",
         "vit_fused_mlp",

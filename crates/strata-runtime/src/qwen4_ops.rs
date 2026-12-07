@@ -240,6 +240,43 @@ pub struct Qwen4LmHeadSampleArgs {
     pub min_p: f32,
 }
 
+/// Arguments for `qwen4_apply_grammar_bitmask_async` (M55 zero-overhead GPU FSM grammar mask).
+#[derive(Debug, Clone, Copy)]
+pub struct Qwen4GrammarMaskArgs {
+    pub logits: CuDevicePtr,
+    pub bitmask: CuDevicePtr,
+    pub state_ids: CuDevicePtr,
+    pub m_tokens: u32,
+    pub vocab: u32,
+    pub words_per_state: u32,
+}
+
+/// Arguments for `qwen4_lm_head_w4_grammar_sample_async` (M55 fused 248K W4 LM head + FSM mask + Stage 2).
+#[derive(Debug, Clone, Copy)]
+pub struct Qwen4LmHeadGrammarArgs {
+    pub x: CuDevicePtr,
+    pub w_q: CuDevicePtr,
+    pub w_s: CuDevicePtr,
+    pub bitmask: CuDevicePtr,
+    pub state_ids: CuDevicePtr,
+    pub cand_vals: CuDevicePtr,
+    pub cand_ids: CuDevicePtr,
+    pub out_token: CuDevicePtr,
+    pub out_prob: CuDevicePtr,
+    pub m_tokens: u32,
+    pub vocab: u32,
+    pub d_model: u32,
+    pub words_per_state: u32,
+    pub n_splits_v: u32,
+    pub top_k: u32,
+    pub seed: u32,
+    pub step: u32,
+    pub greedy: bool,
+    pub inv_temp: f32,
+    pub top_p: f32,
+    pub min_p: f32,
+}
+
 /// Arguments for `qwen4_dflash2_fuse_taps_embed_async` (M51).
 #[derive(Debug, Clone, Copy)]
 pub struct Qwen4DFlash2TapsArgs {
@@ -1231,6 +1268,100 @@ impl<'a> GpuKernelLib<'a> {
             (a.n_ctas, 1, 1),
             (256, 1, 1),
             &mut params,
+        )
+    }
+
+    /// Launch `strata_rt_apply_grammar_bitmask_f32` in-place on GPU (`< 10 us` on `V=248,320`, 0 CPU sync).
+    pub fn qwen4_apply_grammar_bitmask_async(
+        &self,
+        mut a: Qwen4GrammarMaskArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.m_tokens == 0 || a.vocab == 0 || a.words_per_state == 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid grammar bitmask dims: m={}, v={}, wps={}",
+                a.m_tokens, a.vocab, a.words_per_state
+            )));
+        }
+        let grid_x = a.vocab.div_ceil(1024);
+        let mut params: [*mut c_void; 6] = [
+            (&raw mut a.logits).cast(),
+            (&raw mut a.bitmask).cast(),
+            (&raw mut a.state_ids).cast(),
+            (&raw mut a.m_tokens).cast(),
+            (&raw mut a.vocab).cast(),
+            (&raw mut a.words_per_state).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_apply_grammar_bitmask_f32",
+            (grid_x, a.m_tokens, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Launch M55 fused W4A16 LM Head + GPU FSM Grammar Bitmask + Stage-2 exact GPU Sampler.
+    pub fn qwen4_lm_head_w4_grammar_sample_async(
+        &self,
+        mut a: Qwen4LmHeadGrammarArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.m_tokens == 0
+            || a.vocab == 0
+            || a.d_model == 0
+            || a.d_model > 2048
+            || !a.d_model.is_multiple_of(128)
+            || a.n_splits_v == 0
+            || a.top_k == 0
+            || a.top_k > 64
+        {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid lm_head_w4_grammar dims: m={}, v={}, d={}, splits={}, k={}",
+                a.m_tokens, a.vocab, a.d_model, a.n_splits_v, a.top_k
+            )));
+        }
+        let mut k_w = if a.greedy { 1u32 } else { a.top_k.min(64) };
+        let mut p1: [*mut c_void; 14] = [
+            (&raw mut a.x).cast(),
+            (&raw mut a.w_q).cast(),
+            (&raw mut a.w_s).cast(),
+            (&raw mut a.bitmask).cast(),
+            (&raw mut a.state_ids).cast(),
+            (&raw mut a.cand_vals).cast(),
+            (&raw mut a.cand_ids).cast(),
+            (&raw mut a.m_tokens).cast(),
+            (&raw mut a.vocab).cast(),
+            (&raw mut a.d_model).cast(),
+            (&raw mut a.words_per_state).cast(),
+            (&raw mut a.n_splits_v).cast(),
+            (&raw mut k_w).cast(),
+            (&raw mut a.inv_temp).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_lm_head_w4_grammar_topk_stage1",
+            (a.n_splits_v, a.m_tokens, 1),
+            (128, 1, 1),
+            &mut p1,
+        )?;
+        let mut n_cands = a.n_splits_v * k_w;
+        let mut greedy_u32 = u32::from(a.greedy);
+        let mut p2: [*mut c_void; 12] = [
+            (&raw mut a.cand_vals).cast(),
+            (&raw mut a.cand_ids).cast(),
+            (&raw mut a.out_token).cast(),
+            (&raw mut a.out_prob).cast(),
+            (&raw mut a.m_tokens).cast(),
+            (&raw mut n_cands).cast(),
+            (&raw mut a.top_k).cast(),
+            (&raw mut a.seed).cast(),
+            (&raw mut a.step).cast(),
+            (&raw mut greedy_u32).cast(),
+            (&raw mut a.top_p).cast(),
+            (&raw mut a.min_p).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_sampler_topk_topp_minp_stage2",
+            (a.m_tokens, 1, 1),
+            (256, 1, 1),
+            &mut p2,
         )
     }
 }
