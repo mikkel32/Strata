@@ -119,7 +119,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run library & compiler crate tests
+      - name: Run library, compiler & serving crate tests
         run: cargo test --workspace --exclude strata-cli
 
       - name: Run CPU-compatible strata-cli integration tests
@@ -136,9 +136,17 @@ jobs:
           --test m18_fusion_cuda_graph_megakernel
           --test m20_chunked_ce_and_autotune
           --test m41_convnext_fp8_turbo
+          --test m45_l2_fp8_superopt
+          --test m46_fa4_convnext_superblock
+          --test m47_fwht_zip_basismoe
+          --test m48_reversible_and_8bit_optim
+          --test m49_qwen4_core_kernels
+          --test m50_w4a16_sampler_hetero
+          --test m51_dflash2_spec_megakernel
+          --test m52_loader_pack_serve
 
-      - name: Build CLI, LSP & C-ABI cdylib
-        run: cargo build -p strata-cli -p strata-lsp -p strata-py
+      - name: Build CLI, LSP, Serving Engine & C-ABI cdylib
+        run: cargo build -p strata-cli -p strata-lsp -p strata-serve -p strata-py
 
       - name: Run end-to-end CLI smoke & PTX invariants
         shell: bash
@@ -152,10 +160,12 @@ jobs:
           "$STRATA" check examples/matmul.str
           "$STRATA" check examples/dinov3_block_native.str
           "$STRATA" check examples/hybrid_moe_block_native.str
+          "$STRATA" check examples/qwen4_decode_native.str
           "$STRATA" ir examples/matmul.str > /dev/null
           "$STRATA" run examples/matmul.str --device cpu > /dev/null
           "$STRATA" grad examples/autodiff_mlp.str --fn mlp_loss --vram-cap 300 > /dev/null
           "$STRATA" roofline examples/matmul.str --fn matmul_silu_bf16 --target a100 --dims M=4096,K=4096,N=4096 > /dev/null
+          "$STRATA" roofline examples/matmul.str --fn matmul_silu_bf16 --target m6-32gb --dims M=4096,K=4096,N=4096 > /dev/null
           "$STRATA" roofline examples/moe_ep_distributed.str --fn ep_moe_distributed_loss --target h100 --world-size 4 --nvlink > /dev/null
           "$STRATA" opt examples/matmul.str --tile --target h100 --dims M=4096,K=4096,N=4096 > /dev/null
           "$STRATA" run examples/moe_jagged.str --device cpu > /dev/null
@@ -199,3 +209,4 @@ jobs:
           PY
 
           python tools/headless_cloud.py --local-check --dry-run
+          python tools/bench_qwen4_cloud.py --local-check --dry-run

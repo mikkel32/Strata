@@ -8,7 +8,7 @@ Thank you for your interest in contributing to **Strata**! Strata is a pure-Rust
 Lower layers must **never** import higher layers or CUDA FFI:
 
 ```text
-strata-syntax -> strata-types -> strata-ir -> { strata-autodiff, strata-roofline, strata-opt, strata-codegen-cpu, strata-codegen-ptx } -> strata-runtime -> { strata-py, strata-cli }
+strata-syntax -> strata-types -> strata-ir -> { strata-autodiff, strata-roofline, strata-opt, strata-codegen-cpu, strata-codegen-ptx } -> strata-runtime -> { strata-py, strata-serve, strata-cli }
 ```
 
 `strata-lsp` depends only on compiler analysis crates and never invokes CUDA.
@@ -31,18 +31,18 @@ cargo test --workspace --exclude strata-cli
 cargo test -p strata-cli --lib --test suite --test m5_stdlib_sched --test m6_fmt_bench --test m7_tiny_lm
 ```
 
-### On an NVIDIA CUDA Host (Full 77-Step Silicon Gate)
+### On an NVIDIA CUDA Host (Full 98-Step Silicon Gate)
 ```bash
 python tools/gate.py
 ```
 
-`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_90a`, `sm_100a`), `strata_torch` PyTorch `torch.autograd.gradcheck`, 300-seed TC differential fuzzing, Python AST checks, VS Code extension integrity, and release packaging.
+`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_90a`, `sm_100a`), `strata_torch` PyTorch `torch.autograd.gradcheck`, 300-seed TC differential fuzzing, Project HYPERION Qwen4 crucibles & quality audits, `strata-serve` E2E serving tests, Python AST checks, VS Code extension integrity, and release packaging.
 
 ### Building Release Artifacts
 ```bash
 python tools/package_release.py
 ```
-This stages `strata`, `strata-lsp`, `strata_py` (`dll`/`so`/`dylib`), the PEP 427 `strata_torch` wheel (`.whl`), and the self-contained VS Code extension (`.vsix`) inside `dist/`.
+This stages `strata`, `strata-lsp`, `strata-serve`, `strata_py` (`dll`/`so`/`dylib`), the PEP 427 `strata_torch` wheel (`.whl`), the self-contained VS Code extension (`.vsix`), and `SHA256SUMS.txt` inside `dist/`.
 
 ## Documentation & Spec Updates
 - Update [`SPEC.md`](SPEC.md) whenever surface grammar, type rules, memory-tier rules, IR invariants, or PTX semantics change.
