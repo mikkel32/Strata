@@ -56,6 +56,7 @@ mod emit_vision_patchify;
 mod emit_vit_epilogue;
 mod emit_vit_fc1_gelu_tc;
 mod emit_w4a16_decode_moe;
+pub mod fence_elide;
 pub mod target;
 pub mod verify;
 
@@ -114,6 +115,7 @@ pub use emit_varlen_vit_attn::emit_varlen_vit_attn_only_ptx;
 pub use emit_vision_patchify::emit_vision_patchify_only_ptx;
 pub use emit_vit_epilogue::emit_vit_epilogue_only_ptx;
 pub use emit_w4a16_decode_moe::emit_w4a16_decode_moe_only_ptx;
+pub use fence_elide::{FenceElideStats, elide_redundant_ptx_fences};
 pub use target::{PtxError, PtxTarget, PtxVerifyError};
 pub use verify::verify_ptx;
 

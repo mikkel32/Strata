@@ -1,6 +1,8 @@
 pub mod autotune;
+pub mod evolve;
 pub mod fuse_gpu;
 pub mod passes;
+pub mod pipelink;
 pub mod quantizer;
 mod rewrite;
 pub mod sched_lower;
@@ -15,6 +17,14 @@ pub use autotune::{
     ScheduleCache, ScheduleCacheKey, TuneCandidate, TuneKernelKind, TunedScheduleEntry,
     generate_gemm_tune_candidates, generate_jagged_moe_tune_candidates,
     generate_t158_tune_candidates, generate_tc_splitk_candidates, generate_tc_tune_candidates,
+};
+pub use evolve::{
+    ArmPosterior, EvolveGene, EvolveObservation, EvolvedPlanRecord, MutationArm,
+    SelfEvolvingCompiler, save_evolved_plans_json,
+};
+pub use pipelink::{
+    LinkedMegakernelGroup, PipeLinkError, PipeLinkPlan, PipeStage, TileContract, TileLayout,
+    link_pipelink_megakernel,
 };
 pub use superopt::{
     EvolutionarySuperopt, SiliconSpec, SuperoptArchRecommendation, SuperoptCache,

@@ -3,16 +3,16 @@
   "gpu": "NVIDIA GeForce RTX 2070 SUPER",
   "upgraded_hybrid_lm": {
     "logical_params": 98566144,
-    "strata9_tok_s": 11379.6,
-    "pytorch26_tok_s": 6768.8,
-    "speedup_vs_pytorch": 1.68,
+    "strata9_tok_s": 11618.1,
+    "pytorch26_tok_s": 6861.5,
+    "speedup_vs_pytorch": 1.69,
     "strata9_peak_vram_mib": 757.2,
     "pytorch26_peak_vram_mib": 1654.3,
     "vram_reduction_x": 2.18,
     "strata9_loss_start": 4.1597,
-    "strata9_loss_end": 0.2533,
+    "strata9_loss_end": 0.2534,
     "pytorch26_loss_start": 1.9218,
-    "pytorch26_loss_end": 0.1664,
+    "pytorch26_loss_end": 0.1791,
     "basis_moe_bpw": 2.5
   },
   "scale_566m_8gb_summary": {
@@ -21,9 +21,9 @@
     "steps": 50,
     "peak_vram_gib": 5.327,
     "opt_state_gib": 1.072,
-    "tok_s": 1757.2,
+    "tok_s": 1807.8,
     "loss_step0": 10.4854,
-    "loss_step24": 7.8589,
-    "loss_step49": 6.2298
+    "loss_step24": 5.3564,
+    "loss_step49": 6.1812
   }
 }

@@ -1035,3 +1035,15 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - L1/L2 cache-blocked (`MC=64, KC=64, NC=64`) `std::thread::scope` FMA microkernels for FP32 GEMM (wired directly into `eval_matmul`), W4A16 linear, FWHT `B=128`, and RMSNorm.
 - **Universal 4-Target CLI (`strata compile --target <sm_75..sm_100a | m6-metal4 | spirv | spirv-coopmat | cpu>`, `strata run --target cpu`):**
   - Verified live in `crates/strata-cli/tests/m62_spirv_and_cpu.rs`: identical `.str` source files compile simultaneously to all 4 targets (NVIDIA ELF64 CUBIN, Metal 4 `.metal`, binary SPIR-V 1.6 `.spv`, multi-core CPU) with `<= 1e-4` live GPU-vs-CPU parity.
+
+
+## 64. Milestone 63 — Self-Evolving Compiler Engine (`strata evolve`), PipeLink Composable Megakernels & Sound PTX Fence Elision
+
+- **Thompson-Sampling Evolutionary Self-Compiler (`crates/strata-opt/src/evolve.rs`, `crates/strata-runtime/src/evolve_runner.rs`, `crates/strata-cli/src/evolve_cmd.rs`):**
+  - `SelfEvolvingCompiler` explores Tensor Core tiling (`64x64`, `128x64`, `64x128`, `128x128`), Split-K (`1..=4`), XOR/Pad SRAM swizzling, PipeLink chaining, dataflow fence elision, L2 CTA grouping, and `CU_JIT_MAX_REGISTERS` caps using Gaussian/Beta Thompson Sampling posteriors over mutation arms.
+  - Every candidate MUST pass `strata_ir::verify`, NVIDIA `cuLink*` compilation with **0 stack & 0 register spills**, and live GPU numerical parity (`<= 2e-2` FP16 TC vs FP64 oracle) before its live `cuEventElapsedTime` latency updates the bandit posterior.
+  - Persists verified winning schedules to `.strata-cache/evolved_plans.json` via `strata evolve <file.str> [--generations 6] [--dims M=...,K=...,N=...] [--cache <path>] [--json]`.
+- **PipeLink Composable Megakernel Linker (`crates/strata-opt/src/pipelink.rs`, `#![forbid(unsafe_code)]`):**
+  - Chains producer -> consumer `PipeStage`s across typed `TileContract` boundaries (`tile_m`, `tile_n`, `dtype`, `MemoryTier`, `TileLayout`, `alignment_bytes`) in SRAM/Registers with **0 intermediate HBM spills** while enforcing hardware per-SM SRAM ceilings and rejecting shape/dtype contract mismatches.
+- **Dataflow-Sound PTX Fence Elision (`crates/strata-codegen-ptx/src/fence_elide.rs`, `#![forbid(unsafe_code)]`):**
+  - Tracks both `sram_written` and `sram_read` (`ld.shared` / `ldmatrix.`) per straight-line basic block so live loop RAW & WAR barriers are strictly preserved, while safely eliding consecutive duplicate `bar.sync`, zero-shared-access barriers, dead trailing exit barriers before `ret;`, and duplicate `membar.<scope>`, re-verifying every rewritten kernel via `verify_ptx`.

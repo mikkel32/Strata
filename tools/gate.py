@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 114
+TOTAL_STEPS = 116
 
 
 def check_no_stubs() -> bool:
@@ -1053,6 +1053,24 @@ def main() -> int:
         (
             f"[108/{TOTAL_STEPS}] M62 CLI `strata compile --target spirv-coopmat` & `strata run --target cpu` Smoke",
             [strata_bin, "compile", "examples/matmul.str", "--target", "spirv-coopmat"],
+        ),
+        (
+            f"[109/{TOTAL_STEPS}] M63 Self-Evolving Compiler (`strata evolve`), PipeLink Megakernels & Sound PTX Fence Elision",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m63_evolve_pipelink_fences",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[110/{TOTAL_STEPS}] M63 CLI `strata evolve examples/matmul.str --generations 6` Live GPU Smoke",
+            [strata_bin, "evolve", "examples/matmul.str", "--generations", "6", "--dims", "M=512,K=512,N=512"],
         ),
     ]
 

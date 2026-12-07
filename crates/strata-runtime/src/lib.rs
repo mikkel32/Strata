@@ -13,6 +13,7 @@ pub mod cuda_graph;
 pub mod dataset;
 pub mod decode_graph;
 pub mod dist_serve;
+pub mod evolve_runner;
 pub mod executor;
 mod executor_fused;
 mod executor_ops;
