@@ -1,0 +1,1652 @@
+//! Milestone 52 — Unified Real Checkpoint Loader (`safetensors` Shards & `GGUF` v3) + `.stpk` Packer.
+//!
+//! Ingests production model checkpoints with zero external dependencies and zero `unwrap()`/`panic!()`:
+//! - Single `.safetensors` file OR HuggingFace sharded directory (`model.safetensors.index.json` +
+//!   `config.json` + `tokenizer.json`)
+//! - `GGUF` v2/v3 files (`Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`, `IQ4_XS`, `BF16`, `F16`, `F32`)
+//! - Optional RadixArk `DFlash 2` companion drafter checkpoint (`--dflash2`)
+//!
+//! Packs into a single 64-byte-aligned `.stpk` (`STPK0001`) bundle applying:
+//! - `--preset qwen4-full-quality`: W4A16 (`group_size=128`) on attention/gate/up projections,
+//!   lossless-grade 5-bit (`W5Group128`) on `down_proj`, optional `--zip` (`strata-zip` lossless
+//!   rANS on BF16 embeddings/dense weights with `0.00e0` exact reconstruction), optional `--fwht`
+//!   (block-128 orthogonal Walsh-Hadamard pre-rotation), optional `--basis-moe` (`< 1.1` bpw),
+//!   and automatic extraction of `engram.*` weights into a companion 0-VRAM `.engram` (`STENGM01`)
+//!   shard!
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use strata_types::Bf16;
+
+use crate::RuntimeError;
+use crate::basis_moe::{BasisMoEWeights, basis_moe_factorize};
+use crate::bpe::BpeTokenizer;
+use crate::cpu_cold_moe::{
+    PackedW4Matrix, PackedW5Matrix, f16_bits_to_f32, f32_to_f16_bits, pack_w4_matrix_f32,
+    pack_w5_matrix_f32,
+};
+use crate::gguf::GgufFile;
+use crate::json_mini::{JsonValue, parse_json};
+use crate::lossless_codec::{RansCompressedU16, encode_u16_rans};
+use crate::ngram_prefetch::write_engram_shard;
+use crate::safetensors::{SafeTensorsFile, read_safetensors};
+
+/// Binary magic header for Strata packed model bundles (`.stpk`, 8 bytes).
+pub const STPK_MAGIC: &[u8; 8] = b"STPK0001";
+/// Binary alignment for `.stpk` manifest end and tensor blobs (64 bytes for AVX/DMA).
+pub const STPK_ALIGN: usize = 64;
+
+/// Architecture metadata parsed from `config.json`, `GGUF` KV metadata, or `.stpk` manifest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelArchConfig {
+    pub model_type: String,
+    pub vocab_size: usize,
+    pub hidden_size: usize,
+    pub num_hidden_layers: usize,
+    pub num_attention_heads: usize,
+    pub num_key_value_heads: usize,
+    pub head_dim: usize,
+    pub intermediate_size: usize,
+    pub moe_intermediate_size: usize,
+    pub num_experts: usize,
+    pub num_experts_per_tok: usize,
+    pub engram_layer: usize,
+    pub engram_dim: usize,
+    pub has_dflash2: bool,
+    pub rms_norm_eps: f32,
+}
+
+impl Default for ModelArchConfig {
+    fn default() -> Self {
+        Self {
+            model_type: "qwen4_moe".to_owned(),
+            vocab_size: 256,
+            hidden_size: 256,
+            num_hidden_layers: 2,
+            num_attention_heads: 4,
+            num_key_value_heads: 2,
+            head_dim: 64,
+            intermediate_size: 512,
+            moe_intermediate_size: 256,
+            num_experts: 8,
+            num_experts_per_tok: 2,
+            engram_layer: 2,
+            engram_dim: 0,
+            has_dflash2: false,
+            rms_norm_eps: 1e-6,
+        }
+    }
+}
+
+impl ModelArchConfig {
+    /// Parse HuggingFace `config.json` into [`ModelArchConfig`].
+    pub fn from_hf_json(json: &JsonValue) -> Self {
+        let mut cfg = Self::default();
+        if let Some(s) = json.get("model_type").and_then(JsonValue::as_str) {
+            cfg.model_type = s.to_owned();
+        }
+        if let Some(v) = json.get("vocab_size").and_then(JsonValue::as_u64) {
+            cfg.vocab_size = v as usize;
+        }
+        if let Some(v) = json.get("hidden_size").and_then(JsonValue::as_u64) {
+            cfg.hidden_size = v as usize;
+        }
+        if let Some(v) = json.get("num_hidden_layers").and_then(JsonValue::as_u64) {
+            cfg.num_hidden_layers = v as usize;
+        }
+        if let Some(v) = json.get("num_attention_heads").and_then(JsonValue::as_u64) {
+            cfg.num_attention_heads = v as usize;
+        }
+        if let Some(v) = json.get("num_key_value_heads").and_then(JsonValue::as_u64) {
+            cfg.num_key_value_heads = v as usize;
+        } else {
+            cfg.num_key_value_heads = cfg.num_attention_heads;
+        }
+        if let Some(v) = json.get("head_dim").and_then(JsonValue::as_u64) {
+            cfg.head_dim = v as usize;
+        } else if let Some(d) = cfg.hidden_size.checked_div(cfg.num_attention_heads) {
+            cfg.head_dim = d.max(1);
+        }
+        if let Some(v) = json.get("intermediate_size").and_then(JsonValue::as_u64) {
+            cfg.intermediate_size = v as usize;
+        }
+        if let Some(v) = json
+            .get("moe_intermediate_size")
+            .and_then(JsonValue::as_u64)
+        {
+            cfg.moe_intermediate_size = v as usize;
+        } else {
+            cfg.moe_intermediate_size = cfg.intermediate_size;
+        }
+        if let Some(v) = json
+            .get("num_experts")
+            .or_else(|| json.get("num_local_experts"))
+            .and_then(JsonValue::as_u64)
+        {
+            cfg.num_experts = v as usize;
+        }
+        if let Some(v) = json.get("num_experts_per_tok").and_then(JsonValue::as_u64) {
+            cfg.num_experts_per_tok = v as usize;
+        }
+        if let Some(v) = json.get("engram_layer").and_then(JsonValue::as_u64) {
+            cfg.engram_layer = v as usize;
+        }
+        if let Some(v) = json.get("engram_dim").and_then(JsonValue::as_u64) {
+            cfg.engram_dim = v as usize;
+        }
+        if let Some(b) = json.get("has_dflash2").and_then(JsonValue::as_bool) {
+            cfg.has_dflash2 = b;
+        }
+        if let Some(eps) = json.get("rms_norm_eps").and_then(JsonValue::as_f64) {
+            cfg.rms_norm_eps = eps as f32;
+        }
+        cfg
+    }
+
+    /// Extract [`ModelArchConfig`] from GGUF v2/v3 metadata key-value pairs.
+    #[must_use]
+    pub fn from_gguf(gguf: &GgufFile) -> Self {
+        let mut cfg = Self::default();
+        let meta_u64 = |k: &str| {
+            gguf.metadata
+                .get(k)
+                .and_then(crate::gguf::GgufValue::as_u64)
+        };
+        let arch = gguf
+            .metadata
+            .get("general.architecture")
+            .and_then(crate::gguf::GgufValue::as_str)
+            .unwrap_or("qwen4")
+            .to_owned();
+        cfg.model_type = arch.clone();
+        if let Some(v) = meta_u64(&format!("{arch}.vocab_size")) {
+            cfg.vocab_size = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.embedding_length")) {
+            cfg.hidden_size = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.block_count")) {
+            cfg.num_hidden_layers = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.attention.head_count")) {
+            cfg.num_attention_heads = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.attention.head_count_kv")) {
+            cfg.num_key_value_heads = v as usize;
+        } else {
+            cfg.num_key_value_heads = cfg.num_attention_heads;
+        }
+        if let Some(d) = cfg.hidden_size.checked_div(cfg.num_attention_heads) {
+            cfg.head_dim = d.max(1);
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.feed_forward_length")) {
+            cfg.intermediate_size = v as usize;
+            cfg.moe_intermediate_size = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.expert_count")) {
+            cfg.num_experts = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.expert_used_count")) {
+            cfg.num_experts_per_tok = v as usize;
+        }
+        cfg
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "model_type".to_owned(),
+            JsonValue::Str(self.model_type.clone()),
+        );
+        m.insert(
+            "vocab_size".to_owned(),
+            JsonValue::Int(self.vocab_size as i64),
+        );
+        m.insert(
+            "hidden_size".to_owned(),
+            JsonValue::Int(self.hidden_size as i64),
+        );
+        m.insert(
+            "num_hidden_layers".to_owned(),
+            JsonValue::Int(self.num_hidden_layers as i64),
+        );
+        m.insert(
+            "num_attention_heads".to_owned(),
+            JsonValue::Int(self.num_attention_heads as i64),
+        );
+        m.insert(
+            "num_key_value_heads".to_owned(),
+            JsonValue::Int(self.num_key_value_heads as i64),
+        );
+        m.insert("head_dim".to_owned(), JsonValue::Int(self.head_dim as i64));
+        m.insert(
+            "intermediate_size".to_owned(),
+            JsonValue::Int(self.intermediate_size as i64),
+        );
+        m.insert(
+            "moe_intermediate_size".to_owned(),
+            JsonValue::Int(self.moe_intermediate_size as i64),
+        );
+        m.insert(
+            "num_experts".to_owned(),
+            JsonValue::Int(self.num_experts as i64),
+        );
+        m.insert(
+            "num_experts_per_tok".to_owned(),
+            JsonValue::Int(self.num_experts_per_tok as i64),
+        );
+        m.insert(
+            "engram_layer".to_owned(),
+            JsonValue::Int(self.engram_layer as i64),
+        );
+        m.insert(
+            "engram_dim".to_owned(),
+            JsonValue::Int(self.engram_dim as i64),
+        );
+        m.insert("has_dflash2".to_owned(), JsonValue::Bool(self.has_dflash2));
+        m.insert(
+            "rms_norm_eps".to_owned(),
+            JsonValue::Float(f64::from(self.rms_norm_eps)),
+        );
+        JsonValue::Object(m)
+    }
+}
+
+/// Source format discovered by [`LoadedCheckpoint::load`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointFormat {
+    SingleSafeTensors,
+    ShardedSafeTensors,
+    GgufV3,
+    StpkBundle,
+}
+
+/// Decoded floating-point tensor loaded from any supported checkpoint format.
+#[derive(Debug, Clone)]
+pub struct LoadedTensor {
+    pub shape: Vec<usize>,
+    pub orig_bytes: usize,
+    pub values_f32: Vec<f32>,
+}
+
+/// Unified loaded checkpoint ready for inference or `.stpk` packing.
+#[derive(Debug, Clone)]
+pub struct LoadedCheckpoint {
+    pub format: CheckpointFormat,
+    pub config: ModelArchConfig,
+    pub tokenizer: BpeTokenizer,
+    pub tensors: BTreeMap<String, LoadedTensor>,
+    pub source_files: Vec<PathBuf>,
+}
+
+impl LoadedCheckpoint {
+    /// Load a checkpoint from a `.safetensors` file, sharded HuggingFace directory, `.gguf` file,
+    /// or pre-packed `.stpk` bundle.
+    pub fn load(path: &Path) -> Result<Self, RuntimeError> {
+        if path.is_dir() {
+            return Self::load_hf_dir(path);
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "gguf" => Self::load_gguf(path),
+            "safetensors" => Self::load_single_safetensors(path),
+            "stpk" => {
+                let stpk = StpkFile::read_from_path(path)?;
+                let mut tensors = BTreeMap::new();
+                for (name, meta) in &stpk.entries {
+                    let values_f32 = stpk.decode_tensor_f32(name)?;
+                    tensors.insert(
+                        name.clone(),
+                        LoadedTensor {
+                            shape: meta.shape.clone(),
+                            orig_bytes: meta.byte_len,
+                            values_f32,
+                        },
+                    );
+                }
+                Ok(Self {
+                    format: CheckpointFormat::StpkBundle,
+                    config: stpk.config,
+                    tokenizer: stpk.tokenizer,
+                    tensors,
+                    source_files: vec![path.to_path_buf()],
+                })
+            }
+            _ => Err(RuntimeError::InvalidArgument(format!(
+                "unsupported checkpoint path `{}` (expected directory, .safetensors, .gguf, or .stpk)",
+                path.display()
+            ))),
+        }
+    }
+
+    fn load_single_safetensors(path: &Path) -> Result<Self, RuntimeError> {
+        let sf = read_safetensors(path)?;
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let config = load_optional_config(parent, &sf);
+        let tokenizer = load_optional_tokenizer(parent);
+        let mut tensors = BTreeMap::new();
+        for (name, entry) in &sf.tensors {
+            let values_f32 = entry.to_f32_vec()?;
+            tensors.insert(
+                name.clone(),
+                LoadedTensor {
+                    shape: entry.shape.clone(),
+                    orig_bytes: entry.bytes.len(),
+                    values_f32,
+                },
+            );
+        }
+        Ok(Self {
+            format: CheckpointFormat::SingleSafeTensors,
+            config,
+            tokenizer,
+            tensors,
+            source_files: vec![path.to_path_buf()],
+        })
+    }
+
+    fn load_hf_dir(dir: &Path) -> Result<Self, RuntimeError> {
+        let index_path = dir.join("model.safetensors.index.json");
+        let mut shard_files: Vec<PathBuf> = Vec::new();
+        let format = if index_path.is_file() {
+            let raw = fs::read_to_string(&index_path).map_err(|e| {
+                RuntimeError::InvalidArgument(format!(
+                    "failed to read `{}`: {e}",
+                    index_path.display()
+                ))
+            })?;
+            let json = parse_json(&raw)?;
+            let weight_map = json
+                .get("weight_map")
+                .and_then(JsonValue::as_object)
+                .ok_or_else(|| {
+                    RuntimeError::InvalidArgument(
+                        "model.safetensors.index.json missing `weight_map` object".to_owned(),
+                    )
+                })?;
+            let mut unique_shards = BTreeSet::new();
+            for val in weight_map.values() {
+                if let Some(fname) = val.as_str() {
+                    unique_shards.insert(fname.to_owned());
+                }
+            }
+            for fname in unique_shards {
+                shard_files.push(dir.join(fname));
+            }
+            CheckpointFormat::ShardedSafeTensors
+        } else {
+            let single = dir.join("model.safetensors");
+            if single.is_file() {
+                shard_files.push(single);
+            } else {
+                let entries = fs::read_dir(dir).map_err(|e| {
+                    RuntimeError::InvalidArgument(format!(
+                        "failed to read dir `{}`: {e}",
+                        dir.display()
+                    ))
+                })?;
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    if p.extension().and_then(|e| e.to_str()) == Some("safetensors") {
+                        shard_files.push(p);
+                    }
+                }
+                shard_files.sort();
+            }
+            if shard_files.len() > 1 {
+                CheckpointFormat::ShardedSafeTensors
+            } else {
+                CheckpointFormat::SingleSafeTensors
+            }
+        };
+
+        if shard_files.is_empty() {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "no `.safetensors` files found in `{}`",
+                dir.display()
+            )));
+        }
+
+        let mut tensors = BTreeMap::new();
+        let mut first_sf: Option<SafeTensorsFile> = None;
+        for shard_path in &shard_files {
+            let sf = read_safetensors(shard_path)?;
+            for (name, entry) in &sf.tensors {
+                let values_f32 = entry.to_f32_vec()?;
+                tensors.insert(
+                    name.clone(),
+                    LoadedTensor {
+                        shape: entry.shape.clone(),
+                        orig_bytes: entry.bytes.len(),
+                        values_f32,
+                    },
+                );
+            }
+            if first_sf.is_none() {
+                first_sf = Some(sf);
+            }
+        }
+
+        let empty_sf = SafeTensorsFile {
+            metadata: BTreeMap::new(),
+            tensors: BTreeMap::new(),
+        };
+        let config = load_optional_config(dir, first_sf.as_ref().unwrap_or(&empty_sf));
+        let tokenizer = load_optional_tokenizer(dir);
+        Ok(Self {
+            format,
+            config,
+            tokenizer,
+            tensors,
+            source_files: shard_files,
+        })
+    }
+
+    fn load_gguf(path: &Path) -> Result<Self, RuntimeError> {
+        let gguf = GgufFile::read_from_path(path)?;
+        let config = ModelArchConfig::from_gguf(&gguf);
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let tokenizer = load_optional_tokenizer(parent);
+        let mut tensors = BTreeMap::new();
+        for (name, tensor) in &gguf.tensors {
+            let values_f32 = tensor.dequantize_f32()?;
+            tensors.insert(
+                name.clone(),
+                LoadedTensor {
+                    shape: tensor.shape.clone(),
+                    orig_bytes: tensor.raw_bytes.len(),
+                    values_f32,
+                },
+            );
+        }
+        Ok(Self {
+            format: CheckpointFormat::GgufV3,
+            config,
+            tokenizer,
+            tensors,
+            source_files: vec![path.to_path_buf()],
+        })
+    }
+}
+
+fn load_optional_config(dir: &Path, sf: &SafeTensorsFile) -> ModelArchConfig {
+    let cfg_path = dir.join("config.json");
+    if cfg_path.is_file()
+        && let Ok(text) = fs::read_to_string(&cfg_path)
+        && let Ok(json) = parse_json(&text)
+    {
+        return ModelArchConfig::from_hf_json(&json);
+    }
+    let mut cfg = ModelArchConfig::default();
+    if let Some(v) = sf.metadata.get("vocab_size").and_then(|s| s.parse().ok()) {
+        cfg.vocab_size = v;
+    }
+    if let Some(v) = sf.metadata.get("dim").and_then(|s| s.parse().ok()) {
+        cfg.hidden_size = v;
+    }
+    if let Some(v) = sf.metadata.get("layers").and_then(|s| s.parse().ok()) {
+        cfg.num_hidden_layers = v;
+    }
+    if let Some(v) = sf.metadata.get("experts").and_then(|s| s.parse().ok()) {
+        cfg.num_experts = v;
+    }
+    cfg
+}
+
+fn load_optional_tokenizer(dir: &Path) -> BpeTokenizer {
+    let tok_path = dir.join("tokenizer.json");
+    if tok_path.is_file()
+        && let Ok(tok) = BpeTokenizer::load(&tok_path)
+    {
+        return tok;
+    }
+    BpeTokenizer::byte_level()
+}
+
+/// Packing preset controlling precision & compression per weight family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StpkPackPreset {
+    /// Qwen4 Full-Quality: W4A16 attention/gate/up, lossless-grade W5A16 `down_proj`, FP16/zip dense.
+    Qwen4FullQuality,
+    /// Uniform W4A16 on all eligible linear weights (`cols % 128 == 0`).
+    W4A16,
+    /// Lossless storage (`strata-zip` rANS on BF16 weights / FP32 norms).
+    Lossless,
+}
+
+impl StpkPackPreset {
+    pub fn parse_str(s: &str) -> Result<Self, RuntimeError> {
+        match s {
+            "qwen4-full-quality" => Ok(Self::Qwen4FullQuality),
+            "w4a16" => Ok(Self::W4A16),
+            "lossless" => Ok(Self::Lossless),
+            other => Err(RuntimeError::InvalidArgument(format!(
+                "unknown pack preset `{other}` (expected `qwen4-full-quality`, `w4a16`, or `lossless`)"
+            ))),
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Qwen4FullQuality => "qwen4-full-quality",
+            Self::W4A16 => "w4a16",
+            Self::Lossless => "lossless",
+        }
+    }
+}
+
+/// Tensor encoding stored inside a `.stpk` bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StpkEncoding {
+    RawF32,
+    RawF16,
+    W4Group128,
+    W5Group128,
+    StrataZipBf16,
+    BasisMoE,
+    DFlash2W4,
+}
+
+impl StpkEncoding {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RawF32 => "raw_f32",
+            Self::RawF16 => "raw_f16",
+            Self::W4Group128 => "w4_g128",
+            Self::W5Group128 => "w5_g128",
+            Self::StrataZipBf16 => "strata_zip_bf16",
+            Self::BasisMoE => "basis_moe",
+            Self::DFlash2W4 => "dflash2_w4",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, RuntimeError> {
+        match s {
+            "raw_f32" => Ok(Self::RawF32),
+            "raw_f16" => Ok(Self::RawF16),
+            "w4_g128" => Ok(Self::W4Group128),
+            "w5_g128" => Ok(Self::W5Group128),
+            "strata_zip_bf16" => Ok(Self::StrataZipBf16),
+            "basis_moe" => Ok(Self::BasisMoE),
+            "dflash2_w4" => Ok(Self::DFlash2W4),
+            other => Err(RuntimeError::InvalidArgument(format!(
+                "unsupported .stpk tensor encoding `{other}`"
+            ))),
+        }
+    }
+}
+
+/// Per-tensor descriptor in the `.stpk` manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StpkTensorEntry {
+    pub encoding: StpkEncoding,
+    pub shape: Vec<usize>,
+    pub offset: usize,
+    pub byte_len: usize,
+    pub fwht_rotated: bool,
+}
+
+/// Options controlling `strata pack`.
+#[derive(Debug, Clone)]
+pub struct PackOptions {
+    pub model_path: PathBuf,
+    pub dflash2_path: Option<PathBuf>,
+    pub out_path: PathBuf,
+    pub preset: StpkPackPreset,
+    pub enable_zip: bool,
+    pub enable_fwht: bool,
+    pub enable_basis_moe: bool,
+    pub basis_moe_rank: usize,
+}
+
+/// Summary report emitted by [`pack_model_to_stpk`].
+#[derive(Debug, Clone)]
+pub struct PackReport {
+    pub out_path: PathBuf,
+    pub engram_shard_path: Option<PathBuf>,
+    pub source_format: CheckpointFormat,
+    pub tensor_count: usize,
+    pub w4_tensors: usize,
+    pub w5_tensors: usize,
+    pub zip_tensors: usize,
+    pub basis_moe_tensors: usize,
+    pub dflash2_tensors: usize,
+    pub raw_tensors: usize,
+    pub original_bytes: usize,
+    pub packed_bytes: usize,
+    pub engram_bytes: usize,
+}
+
+/// Loaded `.stpk` (`STPK0001`) 64-byte-aligned bundle.
+#[derive(Debug, Clone)]
+pub struct StpkFile {
+    pub preset: StpkPackPreset,
+    pub config: ModelArchConfig,
+    pub tokenizer: BpeTokenizer,
+    pub engram_shard: Option<String>,
+    pub entries: BTreeMap<String, StpkTensorEntry>,
+    pub data_blob: Vec<u8>,
+}
+
+/// In-place normalized block-128 Fast Walsh-Hadamard Transform (`H_128 / sqrt(128)` — self-inverse!).
+pub fn fwht_block128_inplace(data: &mut [f32]) {
+    let scale = 1.0_f32 / (128.0_f32).sqrt();
+    for chunk in data.as_chunks_mut::<128>().0 {
+        let mut h = 1_usize;
+        while h < 128 {
+            let mut i = 0;
+            while i < 128 {
+                for j in i..(i + h) {
+                    let a = chunk[j];
+                    let b = chunk[j + h];
+                    chunk[j] = a + b;
+                    chunk[j + h] = a - b;
+                }
+                i += h * 2;
+            }
+            h *= 2;
+        }
+        for v in chunk.iter_mut() {
+            *v *= scale;
+        }
+    }
+}
+
+fn serialize_w4(m: &PackedW4Matrix) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(8 + m.q_words.len() * 4 + m.scales_f16.len() * 2);
+    buf.extend_from_slice(&(m.rows as u32).to_le_bytes());
+    buf.extend_from_slice(&(m.cols as u32).to_le_bytes());
+    for &w in &m.q_words {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    for &s in &m.scales_f16 {
+        buf.extend_from_slice(&s.to_le_bytes());
+    }
+    buf
+}
+
+fn deserialize_w4(bytes: &[u8]) -> Result<PackedW4Matrix, RuntimeError> {
+    if bytes.len() < 8 {
+        return Err(RuntimeError::InvalidArgument(
+            "truncated W4 blob".to_owned(),
+        ));
+    }
+    let rows = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let cols = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if !cols.is_multiple_of(128) {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "invalid W4 cols {cols}"
+        )));
+    }
+    let nw = rows * (cols / 8);
+    let ns = rows * (cols / 128);
+    let expected = 8 + nw * 4 + ns * 2;
+    if bytes.len() != expected {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "W4 blob size mismatch: {} vs {expected}",
+            bytes.len()
+        )));
+    }
+    let mut off = 8;
+    let mut q_words = Vec::with_capacity(nw);
+    for _ in 0..nw {
+        q_words.push(u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]));
+        off += 4;
+    }
+    let mut scales_f16 = Vec::with_capacity(ns);
+    for _ in 0..ns {
+        scales_f16.push(u16::from_le_bytes([bytes[off], bytes[off + 1]]));
+        off += 2;
+    }
+    Ok(PackedW4Matrix {
+        rows,
+        cols,
+        q_words,
+        scales_f16,
+    })
+}
+
+fn decode_w4_f32(m: &PackedW4Matrix) -> Vec<f32> {
+    let mut out = vec![0.0_f32; m.rows * m.cols];
+    let wpr = m.cols / 8;
+    let gpr = m.cols / 128;
+    for r in 0..m.rows {
+        for g in 0..gpr {
+            let sc = f16_bits_to_f32(m.scales_f16[r * gpr + g]);
+            for w in 0..16 {
+                let packed = m.q_words[r * wpr + g * 16 + w];
+                let base = r * m.cols + g * 128 + w * 8;
+                for j in 0..8 {
+                    let q = ((packed >> (j * 4)) & 0xf) as i32 - 8;
+                    out[base + j] = (q as f32) * sc;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn serialize_w5(m: &PackedW5Matrix) -> Vec<u8> {
+    let mut buf =
+        Vec::with_capacity(8 + m.q_words.len() * 4 + m.hi_u16.len() * 2 + m.scales_f16.len() * 2);
+    buf.extend_from_slice(&(m.rows as u32).to_le_bytes());
+    buf.extend_from_slice(&(m.cols as u32).to_le_bytes());
+    for &w in &m.q_words {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    for &h in &m.hi_u16 {
+        buf.extend_from_slice(&h.to_le_bytes());
+    }
+    for &s in &m.scales_f16 {
+        buf.extend_from_slice(&s.to_le_bytes());
+    }
+    buf
+}
+
+fn deserialize_w5(bytes: &[u8]) -> Result<PackedW5Matrix, RuntimeError> {
+    if bytes.len() < 8 {
+        return Err(RuntimeError::InvalidArgument(
+            "truncated W5 blob".to_owned(),
+        ));
+    }
+    let rows = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let cols = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if !cols.is_multiple_of(128) {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "invalid W5 cols {cols}"
+        )));
+    }
+    let nw = rows * (cols / 8);
+    let nh = rows * (cols / 16);
+    let ns = rows * (cols / 128);
+    let expected = 8 + nw * 4 + nh * 2 + ns * 2;
+    if bytes.len() != expected {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "W5 blob size mismatch: {} vs {expected}",
+            bytes.len()
+        )));
+    }
+    let mut off = 8;
+    let mut q_words = Vec::with_capacity(nw);
+    for _ in 0..nw {
+        q_words.push(u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]));
+        off += 4;
+    }
+    let mut hi_u16 = Vec::with_capacity(nh);
+    for _ in 0..nh {
+        hi_u16.push(u16::from_le_bytes([bytes[off], bytes[off + 1]]));
+        off += 2;
+    }
+    let mut scales_f16 = Vec::with_capacity(ns);
+    for _ in 0..ns {
+        scales_f16.push(u16::from_le_bytes([bytes[off], bytes[off + 1]]));
+        off += 2;
+    }
+    Ok(PackedW5Matrix {
+        rows,
+        cols,
+        q_words,
+        hi_u16,
+        scales_f16,
+    })
+}
+
+fn decode_w5_f32(m: &PackedW5Matrix) -> Vec<f32> {
+    let mut out = vec![0.0_f32; m.rows * m.cols];
+    let wpr = m.cols / 8;
+    let hpr = m.cols / 16;
+    let gpr = m.cols / 128;
+    for r in 0..m.rows {
+        for g in 0..gpr {
+            let sc = f16_bits_to_f32(m.scales_f16[r * gpr + g]);
+            for h_idx in 0..8 {
+                let hi_bits = m.hi_u16[r * hpr + g * 8 + h_idx];
+                for sub in 0..2 {
+                    let w = h_idx * 2 + sub;
+                    let packed = m.q_words[r * wpr + g * 16 + w];
+                    let base = r * m.cols + g * 128 + w * 8;
+                    for j in 0..8 {
+                        let lo4 = (packed >> (j * 4)) & 0xf;
+                        let hi1 = u32::from((hi_bits >> (sub * 8 + j)) & 1);
+                        let q = ((hi1 << 4) | lo4) as i32 - 16;
+                        out[base + j] = (q as f32) * sc;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn serialize_rans(c: &RansCompressedU16) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(20 + c.compressed_bytes());
+    buf.extend_from_slice(&(c.num_elems as u32).to_le_bytes());
+    buf.extend_from_slice(&(c.chunk_elems as u32).to_le_bytes());
+    buf.extend_from_slice(&(c.num_chunks as u32).to_le_bytes());
+    buf.extend_from_slice(&(c.rans_words.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&(u32::from(c.is_bf16)).to_le_bytes());
+    for &v in &c.lut {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    for &v in &c.init_states {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    for &v in &c.word_offsets {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    for &w in &c.rans_words {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    buf.extend_from_slice(&c.low_bytes);
+    buf
+}
+
+fn deserialize_rans(bytes: &[u8]) -> Result<RansCompressedU16, RuntimeError> {
+    if bytes.len() < 20 + 256 * 4 {
+        return Err(RuntimeError::InvalidArgument(
+            "truncated strata-zip blob".to_owned(),
+        ));
+    }
+    let read_u32 = |off: usize| -> u32 {
+        u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+    };
+    let num_elems = read_u32(0) as usize;
+    let chunk_elems = read_u32(4) as usize;
+    let num_chunks = read_u32(8) as usize;
+    let n_words = read_u32(12) as usize;
+    let is_bf16 = read_u32(16) != 0;
+    let n_offsets = num_chunks + 1;
+    let expected = 20 + 256 * 4 + num_chunks * 64 * 4 + n_offsets * 4 + n_words * 2 + num_elems;
+    if bytes.len() != expected {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "strata-zip blob size mismatch: {} vs {expected}",
+            bytes.len()
+        )));
+    }
+    let mut off = 20;
+    let mut lut = Vec::with_capacity(256);
+    for _ in 0..256 {
+        lut.push(read_u32(off));
+        off += 4;
+    }
+    let mut init_states = Vec::with_capacity(num_chunks * 64);
+    for _ in 0..(num_chunks * 64) {
+        init_states.push(read_u32(off));
+        off += 4;
+    }
+    let mut word_offsets = Vec::with_capacity(n_offsets);
+    for _ in 0..n_offsets {
+        word_offsets.push(read_u32(off));
+        off += 4;
+    }
+    let mut rans_words = Vec::with_capacity(n_words);
+    for _ in 0..n_words {
+        rans_words.push(u16::from_le_bytes([bytes[off], bytes[off + 1]]));
+        off += 2;
+    }
+    let low_bytes = bytes[off..off + num_elems].to_vec();
+    Ok(RansCompressedU16 {
+        num_elems,
+        chunk_elems,
+        num_chunks,
+        is_bf16,
+        lut,
+        init_states,
+        word_offsets,
+        rans_words,
+        low_bytes,
+    })
+}
+
+fn serialize_basis_moe(b: &BasisMoEWeights) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(
+        16 + (b.w_base.len() + b.u.len() + b.v.len()) * 2
+            + b.s_packed.len() * 4
+            + b.gamma_s.len() * 4,
+    );
+    buf.extend_from_slice(&(b.num_experts as u32).to_le_bytes());
+    buf.extend_from_slice(&(b.out_dim as u32).to_le_bytes());
+    buf.extend_from_slice(&(b.in_dim as u32).to_le_bytes());
+    buf.extend_from_slice(&(b.rank as u32).to_le_bytes());
+    for &x in &b.w_base {
+        buf.extend_from_slice(&f32_to_f16_bits(x).to_le_bytes());
+    }
+    for &x in &b.u {
+        buf.extend_from_slice(&f32_to_f16_bits(x).to_le_bytes());
+    }
+    for &x in &b.v {
+        buf.extend_from_slice(&f32_to_f16_bits(x).to_le_bytes());
+    }
+    for &w in &b.s_packed {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    for &g in &b.gamma_s {
+        buf.extend_from_slice(&g.to_le_bytes());
+    }
+    buf
+}
+
+fn deserialize_basis_moe(bytes: &[u8]) -> Result<BasisMoEWeights, RuntimeError> {
+    if bytes.len() < 16 {
+        return Err(RuntimeError::InvalidArgument(
+            "truncated BasisMoE blob".to_owned(),
+        ));
+    }
+    let r32 = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+    let num_experts = r32(0) as usize;
+    let out_dim = r32(4) as usize;
+    let in_dim = r32(8) as usize;
+    let rank = r32(12) as usize;
+    let n_base = out_dim * in_dim;
+    let n_u = num_experts * out_dim * rank;
+    let n_v = num_experts * in_dim * rank;
+    let n_s = num_experts * out_dim * (in_dim / 64);
+    let expected = 16 + (n_base + n_u + n_v) * 2 + n_s * 4 + num_experts * 4;
+    if bytes.len() != expected {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "BasisMoE blob size mismatch: {} vs {expected}",
+            bytes.len()
+        )));
+    }
+    let mut off = 16;
+    let mut read_f16_vec = |len: usize| -> Vec<f32> {
+        let mut v = Vec::with_capacity(len);
+        for _ in 0..len {
+            let h = u16::from_le_bytes([bytes[off], bytes[off + 1]]);
+            v.push(f16_bits_to_f32(h));
+            off += 2;
+        }
+        v
+    };
+    let w_base = read_f16_vec(n_base);
+    let u = read_f16_vec(n_u);
+    let v = read_f16_vec(n_v);
+    let mut s_packed = Vec::with_capacity(n_s);
+    for _ in 0..n_s {
+        s_packed.push(r32(off));
+        off += 4;
+    }
+    let mut gamma_s = Vec::with_capacity(num_experts);
+    for _ in 0..num_experts {
+        gamma_s.push(f32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]));
+        off += 4;
+    }
+    Ok(BasisMoEWeights {
+        num_experts,
+        out_dim,
+        in_dim,
+        rank,
+        w_base,
+        u,
+        v,
+        s_packed,
+        gamma_s,
+    })
+}
+
+fn is_down_proj_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("down_proj") || lower.contains("ffn_down") || lower.contains("w2")
+}
+
+fn is_norm_or_bias_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("norm")
+        || lower.contains("bias")
+        || lower.contains("router")
+        || lower.contains("stream_alpha")
+        || lower.contains("conv")
+}
+
+fn is_embed_or_head_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("embed") || lower.contains("lm_head") || lower.contains("token_embd")
+}
+
+fn is_engram_name(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("engram")
+}
+
+/// Pack a HuggingFace `.safetensors` (single or sharded) or `GGUF` v3 model (+ optional `DFlash 2`
+/// drafter) into a single 64-byte-aligned `.stpk` bundle (+ optional 0-VRAM `.engram` shard).
+pub fn pack_model_to_stpk(opts: &PackOptions) -> Result<PackReport, RuntimeError> {
+    let ckpt = LoadedCheckpoint::load(&opts.model_path)?;
+    let mut config = ckpt.config.clone();
+
+    let mut entries = BTreeMap::new();
+    let mut data_blob: Vec<u8> = Vec::new();
+    let mut original_bytes: usize = 0;
+    let mut w4_tensors = 0_usize;
+    let mut w5_tensors = 0_usize;
+    let mut zip_tensors = 0_usize;
+    let mut basis_moe_tensors = 0_usize;
+    let mut dflash2_tensors = 0_usize;
+    let mut raw_tensors = 0_usize;
+    let mut engram_bytes = 0_usize;
+    let mut engram_shard_path: Option<PathBuf> = None;
+
+    let append_aligned = |blob: &mut Vec<u8>, payload: &[u8]| -> (usize, usize) {
+        let rem = blob.len() % STPK_ALIGN;
+        if rem != 0 {
+            blob.resize(blob.len() + (STPK_ALIGN - rem), 0);
+        }
+        let offset = blob.len();
+        blob.extend_from_slice(payload);
+        (offset, payload.len())
+    };
+
+    for (name, tensor) in &ckpt.tensors {
+        original_bytes += tensor.orig_bytes;
+
+        // Extract Layer-2 Engram tables into companion 0-VRAM `.engram` binary shard!
+        if is_engram_name(name) && tensor.shape.len() == 2 {
+            let num_rows = tensor.shape[0] as u64;
+            let d_engram = tensor.shape[1];
+            let shard_path = opts.out_path.with_extension("engram");
+            let rows_f16: Vec<u16> = tensor
+                .values_f32
+                .iter()
+                .map(|&v| f32_to_f16_bits(v))
+                .collect();
+            write_engram_shard(&shard_path, num_rows, d_engram, &rows_f16)?;
+            engram_bytes += rows_f16.len() * 2 + 64;
+            config.engram_dim = d_engram;
+            engram_shard_path = Some(shard_path);
+            continue;
+        }
+
+        // Optional `< 1.1` bpw `Strata-BasisMoE` factorization for 3D `[E, N, K]` expert banks.
+        if opts.enable_basis_moe
+            && tensor.shape.len() == 3
+            && tensor.shape[0] >= 2
+            && tensor.shape[2].is_multiple_of(64)
+        {
+            let e_cnt = tensor.shape[0];
+            let n = tensor.shape[1];
+            let k = tensor.shape[2];
+            let mut experts = Vec::with_capacity(e_cnt);
+            for e in 0..e_cnt {
+                experts.push(tensor.values_f32[e * n * k..(e + 1) * n * k].to_vec());
+            }
+            let rank = opts.basis_moe_rank.min(n).min(k).max(1);
+            let bm = basis_moe_factorize(&experts, n, k, rank, 6)?;
+            let payload = serialize_basis_moe(&bm);
+            let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding: StpkEncoding::BasisMoE,
+                    shape: tensor.shape.clone(),
+                    offset,
+                    byte_len,
+                    fwht_rotated: false,
+                },
+            );
+            basis_moe_tensors += 1;
+            continue;
+        }
+
+        // Determine per-tensor encoding based on preset & shape alignment.
+        let is_2d = tensor.shape.len() == 2;
+        let rows = if is_2d { tensor.shape[0] } else { 0 };
+        let cols = if is_2d { tensor.shape[1] } else { 0 };
+        let can_quant_g128 = is_2d && rows > 0 && cols >= 128 && cols.is_multiple_of(128);
+        let can_zip = tensor.values_f32.len() >= 128 && tensor.values_f32.len().is_multiple_of(128);
+
+        let use_w5 = opts.preset == StpkPackPreset::Qwen4FullQuality
+            && can_quant_g128
+            && is_down_proj_name(name)
+            && !is_norm_or_bias_name(name);
+        let use_w4 = matches!(
+            opts.preset,
+            StpkPackPreset::Qwen4FullQuality | StpkPackPreset::W4A16
+        ) && !use_w5
+            && can_quant_g128
+            && !is_norm_or_bias_name(name)
+            && !is_embed_or_head_name(name);
+        let use_zip = (opts.enable_zip || opts.preset == StpkPackPreset::Lossless)
+            && !use_w4
+            && !use_w5
+            && can_zip
+            && !is_norm_or_bias_name(name);
+
+        if use_w5 {
+            let mut vals = tensor.values_f32.clone();
+            if opts.enable_fwht {
+                fwht_block128_inplace(&mut vals);
+            }
+            let packed = pack_w5_matrix_f32(&vals, rows, cols);
+            let payload = serialize_w5(&packed);
+            let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding: StpkEncoding::W5Group128,
+                    shape: tensor.shape.clone(),
+                    offset,
+                    byte_len,
+                    fwht_rotated: opts.enable_fwht,
+                },
+            );
+            w5_tensors += 1;
+        } else if use_w4 {
+            let mut vals = tensor.values_f32.clone();
+            if opts.enable_fwht {
+                fwht_block128_inplace(&mut vals);
+            }
+            let packed = pack_w4_matrix_f32(&vals, rows, cols);
+            let payload = serialize_w4(&packed);
+            let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding: StpkEncoding::W4Group128,
+                    shape: tensor.shape.clone(),
+                    offset,
+                    byte_len,
+                    fwht_rotated: opts.enable_fwht,
+                },
+            );
+            w4_tensors += 1;
+        } else if use_zip {
+            let bf16_bits: Vec<u16> = tensor
+                .values_f32
+                .iter()
+                .map(|&v| Bf16::from_f32(v).to_bits())
+                .collect();
+            let chunk = if bf16_bits.len().is_multiple_of(1024) {
+                1024
+            } else {
+                128
+            };
+            let comp = encode_u16_rans(&bf16_bits, chunk, true)?;
+            let payload = serialize_rans(&comp);
+            let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding: StpkEncoding::StrataZipBf16,
+                    shape: tensor.shape.clone(),
+                    offset,
+                    byte_len,
+                    fwht_rotated: false,
+                },
+            );
+            zip_tensors += 1;
+        } else if is_norm_or_bias_name(name) || tensor.shape.len() <= 1 {
+            let mut payload = Vec::with_capacity(tensor.values_f32.len() * 4);
+            for &v in &tensor.values_f32 {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding: StpkEncoding::RawF32,
+                    shape: tensor.shape.clone(),
+                    offset,
+                    byte_len,
+                    fwht_rotated: false,
+                },
+            );
+            raw_tensors += 1;
+        } else {
+            let mut payload = Vec::with_capacity(tensor.values_f32.len() * 2);
+            for &v in &tensor.values_f32 {
+                payload.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
+            }
+            let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding: StpkEncoding::RawF16,
+                    shape: tensor.shape.clone(),
+                    offset,
+                    byte_len,
+                    fwht_rotated: false,
+                },
+            );
+            raw_tensors += 1;
+        }
+    }
+
+    // Optional embedded RadixArk `DFlash 2` speculative drafter weights.
+    if let Some(df_path) = &opts.dflash2_path {
+        let df_ckpt = LoadedCheckpoint::load(df_path)?;
+        config.has_dflash2 = true;
+        for (name, tensor) in &df_ckpt.tensors {
+            original_bytes += tensor.orig_bytes;
+            let key = format!("dflash2.{name}");
+            if tensor.shape.len() == 2
+                && tensor.shape[1] >= 128
+                && tensor.shape[1].is_multiple_of(128)
+            {
+                let packed =
+                    pack_w4_matrix_f32(&tensor.values_f32, tensor.shape[0], tensor.shape[1]);
+                let payload = serialize_w4(&packed);
+                let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+                entries.insert(
+                    key,
+                    StpkTensorEntry {
+                        encoding: StpkEncoding::DFlash2W4,
+                        shape: tensor.shape.clone(),
+                        offset,
+                        byte_len,
+                        fwht_rotated: false,
+                    },
+                );
+            } else {
+                let mut payload = Vec::with_capacity(tensor.values_f32.len() * 4);
+                for &v in &tensor.values_f32 {
+                    payload.extend_from_slice(&v.to_le_bytes());
+                }
+                let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+                entries.insert(
+                    key,
+                    StpkTensorEntry {
+                        encoding: StpkEncoding::RawF32,
+                        shape: tensor.shape.clone(),
+                        offset,
+                        byte_len,
+                        fwht_rotated: false,
+                    },
+                );
+            }
+            dflash2_tensors += 1;
+        }
+    }
+
+    let engram_name = engram_shard_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .map(str::to_owned);
+
+    let stpk = StpkFile {
+        preset: opts.preset,
+        config,
+        tokenizer: ckpt.tokenizer,
+        engram_shard: engram_name,
+        entries,
+        data_blob,
+    };
+    let packed_bytes = stpk.write_to_path(&opts.out_path)?;
+
+    Ok(PackReport {
+        out_path: opts.out_path.clone(),
+        engram_shard_path,
+        source_format: ckpt.format,
+        tensor_count: stpk.entries.len(),
+        w4_tensors,
+        w5_tensors,
+        zip_tensors,
+        basis_moe_tensors,
+        dflash2_tensors,
+        raw_tensors,
+        original_bytes,
+        packed_bytes,
+        engram_bytes,
+    })
+}
+
+impl StpkFile {
+    /// Serialize and write this `.stpk` bundle (64-byte-aligned header + data blob) to `path`.
+    pub fn write_to_path(&self, path: &Path) -> Result<usize, RuntimeError> {
+        let mut root = BTreeMap::new();
+        root.insert(
+            "preset".to_owned(),
+            JsonValue::Str(self.preset.as_str().to_owned()),
+        );
+        root.insert("config".to_owned(), self.config.to_json());
+        if let Some(engram) = &self.engram_shard {
+            root.insert("engram_shard".to_owned(), JsonValue::Str(engram.clone()));
+        }
+        let merges_json: Vec<JsonValue> = self
+            .tokenizer
+            .merges
+            .iter()
+            .map(|&(a, b)| {
+                JsonValue::Array(vec![
+                    JsonValue::Int(i64::from(a)),
+                    JsonValue::Int(i64::from(b)),
+                ])
+            })
+            .collect();
+        root.insert("bpe_merges".to_owned(), JsonValue::Array(merges_json));
+
+        let mut tensors_obj = BTreeMap::new();
+        for (name, ent) in &self.entries {
+            let mut t = BTreeMap::new();
+            t.insert(
+                "encoding".to_owned(),
+                JsonValue::Str(ent.encoding.as_str().to_owned()),
+            );
+            t.insert(
+                "shape".to_owned(),
+                JsonValue::Array(
+                    ent.shape
+                        .iter()
+                        .map(|&d| JsonValue::Int(d as i64))
+                        .collect(),
+                ),
+            );
+            t.insert("offset".to_owned(), JsonValue::Int(ent.offset as i64));
+            t.insert("byte_len".to_owned(), JsonValue::Int(ent.byte_len as i64));
+            t.insert("fwht".to_owned(), JsonValue::Bool(ent.fwht_rotated));
+            tensors_obj.insert(name.clone(), JsonValue::Object(t));
+        }
+        root.insert("tensors".to_owned(), JsonValue::Object(tensors_obj));
+
+        let manifest_str = JsonValue::Object(root).to_json_string();
+        let manifest_bytes = manifest_str.as_bytes();
+        let prefix_len = 8 + 4 + 8 + manifest_bytes.len();
+        let pad = (STPK_ALIGN - (prefix_len % STPK_ALIGN)) % STPK_ALIGN;
+
+        let mut out = Vec::with_capacity(prefix_len + pad + self.data_blob.len());
+        out.extend_from_slice(STPK_MAGIC);
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&(manifest_bytes.len() as u64).to_le_bytes());
+        out.extend_from_slice(manifest_bytes);
+        out.resize(prefix_len + pad, 0);
+        out.extend_from_slice(&self.data_blob);
+
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| {
+                RuntimeError::InvalidArgument(format!(
+                    "failed to create parent directory `{}`: {e}",
+                    parent.display()
+                ))
+            })?;
+        }
+        fs::write(path, &out).map_err(|e| {
+            RuntimeError::InvalidArgument(format!("failed to write `{}`: {e}", path.display()))
+        })?;
+        Ok(out.len())
+    }
+
+    /// Read and validate a `.stpk` (`STPK0001`) bundle from disk.
+    pub fn read_from_path(path: &Path) -> Result<Self, RuntimeError> {
+        let bytes = fs::read(path).map_err(|e| {
+            RuntimeError::InvalidArgument(format!("failed to read `{}`: {e}", path.display()))
+        })?;
+        if bytes.len() < 20 || &bytes[0..8] != STPK_MAGIC {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid .stpk magic in `{}`",
+                path.display()
+            )));
+        }
+        let version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        if version != 1 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "unsupported .stpk version {version}"
+            )));
+        }
+        let manifest_len = u64::from_le_bytes([
+            bytes[12], bytes[13], bytes[14], bytes[15], bytes[16], bytes[17], bytes[18], bytes[19],
+        ]) as usize;
+        let manifest_end = 20_usize
+            .checked_add(manifest_len)
+            .ok_or_else(|| RuntimeError::InvalidArgument(".stpk manifest overflow".to_owned()))?;
+        if manifest_end > bytes.len() {
+            return Err(RuntimeError::InvalidArgument(
+                "truncated .stpk manifest".to_owned(),
+            ));
+        }
+        let manifest_str = std::str::from_utf8(&bytes[20..manifest_end]).map_err(|_| {
+            RuntimeError::InvalidArgument("invalid UTF-8 .stpk manifest".to_owned())
+        })?;
+        let root = parse_json(manifest_str)?;
+
+        let preset = root
+            .get("preset")
+            .and_then(JsonValue::as_str)
+            .map(StpkPackPreset::parse_str)
+            .transpose()?
+            .unwrap_or(StpkPackPreset::Qwen4FullQuality);
+        let config = root
+            .get("config")
+            .map(ModelArchConfig::from_hf_json)
+            .unwrap_or_default();
+        let engram_shard = root
+            .get("engram_shard")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
+
+        let mut merges = Vec::new();
+        if let Some(arr) = root.get("bpe_merges").and_then(JsonValue::as_array) {
+            for item in arr {
+                if let Some(pair) = item.as_array()
+                    && pair.len() == 2
+                    && let (Some(a), Some(b)) = (pair[0].as_u64(), pair[1].as_u64())
+                {
+                    merges.push((a as u32, b as u32));
+                }
+            }
+        }
+        let tokenizer = BpeTokenizer::from_merges(merges)?;
+
+        let pad = (STPK_ALIGN - (manifest_end % STPK_ALIGN)) % STPK_ALIGN;
+        let data_start = manifest_end + pad;
+        if data_start > bytes.len() {
+            return Err(RuntimeError::InvalidArgument(
+                "truncated .stpk data alignment padding".to_owned(),
+            ));
+        }
+        let data_blob = bytes[data_start..].to_vec();
+
+        let mut entries = BTreeMap::new();
+        let tensors_obj = root
+            .get("tensors")
+            .and_then(JsonValue::as_object)
+            .ok_or_else(|| {
+                RuntimeError::InvalidArgument(".stpk manifest missing `tensors` object".to_owned())
+            })?;
+        for (name, val) in tensors_obj {
+            let enc_s = val
+                .get("encoding")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| {
+                    RuntimeError::InvalidArgument(format!("tensor `{name}` missing encoding"))
+                })?;
+            let encoding = StpkEncoding::parse_str(enc_s)?;
+            let shape_arr = val
+                .get("shape")
+                .and_then(JsonValue::as_array)
+                .ok_or_else(|| {
+                    RuntimeError::InvalidArgument(format!("tensor `{name}` missing shape"))
+                })?;
+            let mut shape = Vec::with_capacity(shape_arr.len());
+            for d in shape_arr {
+                let dim = d.as_u64().ok_or_else(|| {
+                    RuntimeError::InvalidArgument(format!("tensor `{name}` invalid dim"))
+                })? as usize;
+                shape.push(dim);
+            }
+            let offset = val
+                .get("offset")
+                .and_then(JsonValue::as_u64)
+                .ok_or_else(|| {
+                    RuntimeError::InvalidArgument(format!("tensor `{name}` missing offset"))
+                })? as usize;
+            let byte_len = val
+                .get("byte_len")
+                .and_then(JsonValue::as_u64)
+                .ok_or_else(|| {
+                    RuntimeError::InvalidArgument(format!("tensor `{name}` missing byte_len"))
+                })? as usize;
+            let fwht_rotated = val
+                .get("fwht")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            if offset
+                .checked_add(byte_len)
+                .is_none_or(|end| end > data_blob.len())
+            {
+                return Err(RuntimeError::InvalidArgument(format!(
+                    "tensor `{name}` slice [{offset}..+{byte_len}] out of bounds ({})",
+                    data_blob.len()
+                )));
+            }
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding,
+                    shape,
+                    offset,
+                    byte_len,
+                    fwht_rotated,
+                },
+            );
+        }
+
+        Ok(Self {
+            preset,
+            config,
+            tokenizer,
+            engram_shard,
+            entries,
+            data_blob,
+        })
+    }
+
+    /// Return the raw packed bytes for `name`.
+    pub fn raw_slice(&self, name: &str) -> Result<&[u8], RuntimeError> {
+        let ent = self.entries.get(name).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("tensor `{name}` not found in .stpk"))
+        })?;
+        Ok(&self.data_blob[ent.offset..ent.offset + ent.byte_len])
+    }
+
+    /// Decode a `strata-zip` compressed tensor back to exact BF16 `u16` bits (`0.00e0` lossless!).
+    pub fn decode_strata_zip_u16(&self, name: &str) -> Result<Vec<u16>, RuntimeError> {
+        let ent = self.entries.get(name).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("tensor `{name}` not found in .stpk"))
+        })?;
+        if ent.encoding != StpkEncoding::StrataZipBf16 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "tensor `{name}` is `{}` rather than strata_zip_bf16",
+                ent.encoding.as_str()
+            )));
+        }
+        let rans = deserialize_rans(&self.data_blob[ent.offset..ent.offset + ent.byte_len])?;
+        Ok(rans.decode_cpu())
+    }
+
+    /// Decode any tensor in the `.stpk` bundle to `Vec<f32>` (applying inverse FWHT if rotated).
+    pub fn decode_tensor_f32(&self, name: &str) -> Result<Vec<f32>, RuntimeError> {
+        let ent = self.entries.get(name).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("tensor `{name}` not found in .stpk"))
+        })?;
+        let slice = &self.data_blob[ent.offset..ent.offset + ent.byte_len];
+        let mut vals = match ent.encoding {
+            StpkEncoding::RawF32 => {
+                if !slice.len().is_multiple_of(4) {
+                    return Err(RuntimeError::InvalidArgument(
+                        "RawF32 byte len not multiple of 4".to_owned(),
+                    ));
+                }
+                let mut out = Vec::with_capacity(slice.len() / 4);
+                for &ch in slice.as_chunks::<4>().0 {
+                    out.push(f32::from_le_bytes(ch));
+                }
+                out
+            }
+            StpkEncoding::RawF16 => {
+                if !slice.len().is_multiple_of(2) {
+                    return Err(RuntimeError::InvalidArgument(
+                        "RawF16 byte len not multiple of 2".to_owned(),
+                    ));
+                }
+                let mut out = Vec::with_capacity(slice.len() / 2);
+                for &ch in slice.as_chunks::<2>().0 {
+                    out.push(f16_bits_to_f32(u16::from_le_bytes(ch)));
+                }
+                out
+            }
+            StpkEncoding::W4Group128 | StpkEncoding::DFlash2W4 => {
+                let m = deserialize_w4(slice)?;
+                decode_w4_f32(&m)
+            }
+            StpkEncoding::W5Group128 => {
+                let m = deserialize_w5(slice)?;
+                decode_w5_f32(&m)
+            }
+            StpkEncoding::StrataZipBf16 => {
+                let rans = deserialize_rans(slice)?;
+                let bits = rans.decode_cpu();
+                bits.into_iter()
+                    .map(|b| Bf16::from_bits(b).to_f32())
+                    .collect()
+            }
+            StpkEncoding::BasisMoE => {
+                let bm = deserialize_basis_moe(slice)?;
+                let mut out = Vec::with_capacity(bm.num_experts * bm.out_dim * bm.in_dim);
+                for e in 0..bm.num_experts {
+                    out.extend_from_slice(&bm.reconstruct_expert(e));
+                }
+                out
+            }
+        };
+        if ent.fwht_rotated {
+            fwht_block128_inplace(&mut vals);
+        }
+        Ok(vals)
+    }
+
+    /// Decode a packed W4 tensor directly as [`PackedW4Matrix`] for direct GPU W4A16 upload.
+    pub fn decode_w4_matrix(&self, name: &str) -> Result<PackedW4Matrix, RuntimeError> {
+        let ent = self.entries.get(name).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("tensor `{name}` not found in .stpk"))
+        })?;
+        if !matches!(
+            ent.encoding,
+            StpkEncoding::W4Group128 | StpkEncoding::DFlash2W4
+        ) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "tensor `{name}` encoding `{}` is not W4",
+                ent.encoding.as_str()
+            )));
+        }
+        deserialize_w4(&self.data_blob[ent.offset..ent.offset + ent.byte_len])
+    }
+
+    /// Decode a packed W5 tensor directly as [`PackedW5Matrix`] for direct GPU 5-bit `down_proj` upload.
+    pub fn decode_w5_matrix(&self, name: &str) -> Result<PackedW5Matrix, RuntimeError> {
+        let ent = self.entries.get(name).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("tensor `{name}` not found in .stpk"))
+        })?;
+        if ent.encoding != StpkEncoding::W5Group128 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "tensor `{name}` encoding `{}` is not W5",
+                ent.encoding.as_str()
+            )));
+        }
+        deserialize_w5(&self.data_blob[ent.offset..ent.offset + ent.byte_len])
+    }
+}

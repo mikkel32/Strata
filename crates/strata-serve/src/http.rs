@@ -1,0 +1,750 @@
+//! Milestone 52 — Pure-Rust Multi-Threaded HTTP/1.1 + SSE Server (`strata-serve`).
+//!
+//! Exposes OpenAI (`/v1/chat/completions`), Anthropic (`/v1/messages`), `/v1/models`,
+//! `/metrics` (Prometheus), and `/health` with zero external HTTP frameworks and zero `unsafe`.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use strata_runtime::RuntimeError;
+use strata_runtime::json_mini::{JsonValue, parse_json};
+
+use crate::engine::{GenerateRequest, ReasoningEffort, StrataServeEngine, ToolSpec};
+
+static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Running HTTP/1.1 server handle supporting graceful shutdown (ideal for integration tests).
+#[derive(Debug)]
+pub struct ServerHandle {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl ServerHandle {
+    #[must_use]
+    pub const fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Signal the accept loop to stop and join the listener thread.
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Bind `host:port` (pass port `0` for an OS-assigned ephemeral port) and start serving in a
+/// background accept thread.
+pub fn spawn_http_server(
+    engine: Arc<StrataServeEngine>,
+    host: &str,
+    port: u16,
+) -> Result<ServerHandle, RuntimeError> {
+    let bind_addr = format!("{host}:{port}");
+    let listener = TcpListener::bind(&bind_addr)
+        .map_err(|e| RuntimeError::InvalidArgument(format!("failed to bind `{bind_addr}`: {e}")))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| RuntimeError::InvalidArgument(format!("failed to query local_addr: {e}")))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+
+    let join = thread::spawn(move || {
+        accept_loop(listener, engine, stop_bg);
+    });
+
+    Ok(ServerHandle {
+        addr,
+        stop,
+        join: Some(join),
+    })
+}
+
+/// Bind `host:port` and run the HTTP/1.1 + SSE server synchronously until interrupted.
+pub fn serve_blocking(
+    engine: Arc<StrataServeEngine>,
+    host: &str,
+    port: u16,
+) -> Result<(), RuntimeError> {
+    let bind_addr = format!("{host}:{port}");
+    let listener = TcpListener::bind(&bind_addr)
+        .map_err(|e| RuntimeError::InvalidArgument(format!("failed to bind `{bind_addr}`: {e}")))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| RuntimeError::InvalidArgument(format!("failed to query local_addr: {e}")))?;
+    println!(
+        "strata-serve listening on http://{addr} (model={}, spec={}, max_batch={})",
+        engine.model_id,
+        engine.spec_mode.as_str(),
+        engine.max_batch
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    accept_loop(listener, engine, stop);
+    Ok(())
+}
+
+fn accept_loop(listener: TcpListener, engine: Arc<StrataServeEngine>, stop: Arc<AtomicBool>) {
+    for incoming in listener.incoming() {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(stream) = incoming else {
+            continue;
+        };
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let eng = Arc::clone(&engine);
+        let _ = thread::spawn(move || {
+            handle_connection(stream, &eng);
+        });
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, engine: &StrataServeEngine) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+    let Ok(read_clone) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_clone);
+
+    let mut request_line = String::new();
+    match reader.read_line(&mut request_line) {
+        Ok(0) | Err(_) => return,
+        Ok(_) => {}
+    }
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        let _ = write_json_response(
+            &mut stream,
+            400,
+            "Bad Request",
+            r#"{"error":"malformed request"}"#,
+        );
+        return;
+    }
+    let method = parts[0];
+    let path = parts[1].split('?').next().unwrap_or(parts[1]);
+
+    let mut content_length: usize = 0;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+            && let Ok(n) = v.trim().parse::<usize>()
+        {
+            content_length = n.min(8 * 1024 * 1024);
+        }
+    }
+
+    let mut body = vec![0_u8; content_length];
+    if content_length > 0 && reader.read_exact(&mut body).is_err() {
+        let _ = write_json_response(
+            &mut stream,
+            400,
+            "Bad Request",
+            r#"{"error":"truncated body"}"#,
+        );
+        return;
+    }
+    let body_str = String::from_utf8_lossy(&body);
+
+    match (method, path) {
+        ("GET", "/health") => {
+            let mut m = BTreeMap::new();
+            m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
+            m.insert("model".to_owned(), JsonValue::Str(engine.model_id.clone()));
+            m.insert(
+                "active_slots".to_owned(),
+                JsonValue::Int(engine.active_slots() as i64),
+            );
+            let _ = write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &JsonValue::Object(m).to_json_string(),
+            );
+        }
+        ("GET", "/v1/models") => {
+            let mut item = BTreeMap::new();
+            item.insert("id".to_owned(), JsonValue::Str(engine.model_id.clone()));
+            item.insert("object".to_owned(), JsonValue::Str("model".to_owned()));
+            item.insert("owned_by".to_owned(), JsonValue::Str("strata".to_owned()));
+            let mut root = BTreeMap::new();
+            root.insert("object".to_owned(), JsonValue::Str("list".to_owned()));
+            root.insert(
+                "data".to_owned(),
+                JsonValue::Array(vec![JsonValue::Object(item)]),
+            );
+            let _ = write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &JsonValue::Object(root).to_json_string(),
+            );
+        }
+        ("GET", "/metrics") => {
+            let text = engine.render_prometheus_metrics();
+            let _ = write_text_response(
+                &mut stream,
+                200,
+                "OK",
+                "text/plain; version=0.0.4; charset=utf-8",
+                &text,
+            );
+        }
+        ("POST", "/v1/chat/completions") => handle_openai_chat(&mut stream, engine, &body_str),
+        ("POST", "/v1/messages") => handle_anthropic_messages(&mut stream, engine, &body_str),
+        _ => {
+            let _ = write_json_response(
+                &mut stream,
+                404,
+                "Not Found",
+                r#"{"error":"route not found"}"#,
+            );
+        }
+    }
+}
+
+fn extract_prompt_from_messages(json: &JsonValue) -> String {
+    let mut prompt = String::new();
+    if let Some(sys) = json.get("system").and_then(JsonValue::as_str) {
+        prompt.push_str("system: ");
+        prompt.push_str(sys);
+        prompt.push('\n');
+    }
+    if let Some(msgs) = json.get("messages").and_then(JsonValue::as_array) {
+        for msg in msgs {
+            let role = msg
+                .get("role")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("user");
+            prompt.push_str(role);
+            prompt.push_str(": ");
+            if let Some(s) = msg.get("content").and_then(JsonValue::as_str) {
+                prompt.push_str(s);
+            } else if let Some(blocks) = msg.get("content").and_then(JsonValue::as_array) {
+                for b in blocks {
+                    if let Some(t) = b.get("text").and_then(JsonValue::as_str) {
+                        prompt.push_str(t);
+                    }
+                }
+            }
+            prompt.push('\n');
+        }
+    } else if let Some(p) = json.get("prompt").and_then(JsonValue::as_str) {
+        prompt.push_str(p);
+    }
+    prompt
+}
+
+fn extract_tools(json: &JsonValue) -> Vec<ToolSpec> {
+    let mut out = Vec::new();
+    let Some(arr) = json.get("tools").and_then(JsonValue::as_array) else {
+        return out;
+    };
+    for item in arr {
+        // Support both OpenAI `{"type":"function","function":{"name":...}}` and Anthropic `{"name":...}`
+        let fn_obj = item.get("function").unwrap_or(item);
+        let Some(name) = fn_obj.get("name").and_then(JsonValue::as_str) else {
+            continue;
+        };
+        let description = fn_obj
+            .get("description")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let schema = fn_obj
+            .get("parameters")
+            .or_else(|| fn_obj.get("input_schema"));
+        let mut required_args = Vec::new();
+        if let Some(req) = schema
+            .and_then(|s| s.get("required"))
+            .and_then(JsonValue::as_array)
+        {
+            for r in req {
+                if let Some(s) = r.as_str() {
+                    required_args.push(s.to_owned());
+                }
+            }
+        }
+        out.push(ToolSpec {
+            name: name.to_owned(),
+            description,
+            required_args,
+        });
+    }
+    out
+}
+
+fn build_generate_request(json: &JsonValue) -> GenerateRequest {
+    let prompt = extract_prompt_from_messages(json);
+    let max_tokens = json
+        .get("max_tokens")
+        .or_else(|| json.get("max_completion_tokens"))
+        .and_then(JsonValue::as_u64)
+        .unwrap_or(32) as usize;
+    let temperature = json
+        .get("temperature")
+        .and_then(JsonValue::as_f64)
+        .unwrap_or(0.0) as f32;
+    let top_p = json
+        .get("top_p")
+        .and_then(JsonValue::as_f64)
+        .unwrap_or(0.95) as f32;
+    let seed = json.get("seed").and_then(JsonValue::as_u64).unwrap_or(42);
+    let reasoning_effort = json
+        .get("reasoning_effort")
+        .and_then(JsonValue::as_str)
+        .map(ReasoningEffort::parse_str)
+        .or_else(|| {
+            json.get("thinking")
+                .and_then(|t| t.get("type"))
+                .and_then(JsonValue::as_str)
+                .map(|t| {
+                    if t == "enabled" {
+                        ReasoningEffort::High
+                    } else {
+                        ReasoningEffort::None
+                    }
+                })
+        })
+        .unwrap_or(ReasoningEffort::None);
+    let tools = extract_tools(json);
+    GenerateRequest {
+        prompt,
+        max_tokens,
+        temperature,
+        top_p,
+        seed,
+        reasoning_effort,
+        tools,
+    }
+}
+
+fn handle_openai_chat(stream: &mut TcpStream, engine: &StrataServeEngine, body: &str) {
+    let json = match parse_json(body) {
+        Ok(v) => v,
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                400,
+                "Bad Request",
+                &JsonValue::Object(err).to_json_string(),
+            );
+            return;
+        }
+    };
+    let req_id = format!(
+        "chatcmpl-strata-{}",
+        REQ_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let model = json
+        .get("model")
+        .and_then(JsonValue::as_str)
+        .unwrap_or(&engine.model_id)
+        .to_owned();
+    let is_stream = json
+        .get("stream")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    let gen_req = build_generate_request(&json);
+
+    if is_stream {
+        if write_sse_headers(stream).is_err() {
+            return;
+        }
+        let gen_res = engine.generate_stream(&gen_req, |delta| {
+            let mut d = BTreeMap::new();
+            if delta.is_reasoning {
+                d.insert(
+                    "reasoning_content".to_owned(),
+                    JsonValue::Str(delta.text.clone()),
+                );
+            } else {
+                d.insert("content".to_owned(), JsonValue::Str(delta.text.clone()));
+            }
+            let mut ch = BTreeMap::new();
+            ch.insert("index".to_owned(), JsonValue::Int(0));
+            ch.insert("delta".to_owned(), JsonValue::Object(d));
+            ch.insert("finish_reason".to_owned(), JsonValue::Null);
+            let mut chunk = BTreeMap::new();
+            chunk.insert("id".to_owned(), JsonValue::Str(req_id.clone()));
+            chunk.insert(
+                "object".to_owned(),
+                JsonValue::Str("chat.completion.chunk".to_owned()),
+            );
+            chunk.insert("model".to_owned(), JsonValue::Str(model.clone()));
+            chunk.insert(
+                "choices".to_owned(),
+                JsonValue::Array(vec![JsonValue::Object(ch)]),
+            );
+            let line = format!("data: {}\n\n", JsonValue::Object(chunk).to_json_string());
+            let _ = stream.write_all(line.as_bytes());
+            let _ = stream.flush();
+        });
+
+        match gen_res {
+            Ok(resp) => {
+                let mut ch = BTreeMap::new();
+                ch.insert("index".to_owned(), JsonValue::Int(0));
+                ch.insert("delta".to_owned(), JsonValue::Object(BTreeMap::new()));
+                ch.insert(
+                    "finish_reason".to_owned(),
+                    JsonValue::Str(resp.finish_reason),
+                );
+                let mut fin = BTreeMap::new();
+                fin.insert("id".to_owned(), JsonValue::Str(req_id));
+                fin.insert(
+                    "object".to_owned(),
+                    JsonValue::Str("chat.completion.chunk".to_owned()),
+                );
+                fin.insert("model".to_owned(), JsonValue::Str(model));
+                fin.insert(
+                    "choices".to_owned(),
+                    JsonValue::Array(vec![JsonValue::Object(ch)]),
+                );
+                let _ = stream.write_all(
+                    format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        JsonValue::Object(fin).to_json_string()
+                    )
+                    .as_bytes(),
+                );
+                let _ = stream.flush();
+            }
+            Err(e) => {
+                let _ = stream.write_all(format!("data: {{\"error\":\"{e}\"}}\n\n").as_bytes());
+                let _ = stream.flush();
+            }
+        }
+        return;
+    }
+
+    match engine.generate_stream(&gen_req, |_| {}) {
+        Ok(resp) => {
+            let mut msg = BTreeMap::new();
+            msg.insert("role".to_owned(), JsonValue::Str("assistant".to_owned()));
+            msg.insert("content".to_owned(), JsonValue::Str(resp.content_text));
+            if !resp.reasoning_text.is_empty() {
+                msg.insert(
+                    "reasoning_content".to_owned(),
+                    JsonValue::Str(resp.reasoning_text),
+                );
+            }
+            if !resp.tool_calls.is_empty() {
+                let tcs: Vec<JsonValue> = resp
+                    .tool_calls
+                    .iter()
+                    .map(|tc| {
+                        let mut fn_m = BTreeMap::new();
+                        fn_m.insert("name".to_owned(), JsonValue::Str(tc.name.clone()));
+                        fn_m.insert(
+                            "arguments".to_owned(),
+                            JsonValue::Str(tc.arguments_json.clone()),
+                        );
+                        let mut obj = BTreeMap::new();
+                        obj.insert("id".to_owned(), JsonValue::Str(tc.id.clone()));
+                        obj.insert("type".to_owned(), JsonValue::Str("function".to_owned()));
+                        obj.insert("function".to_owned(), JsonValue::Object(fn_m));
+                        JsonValue::Object(obj)
+                    })
+                    .collect();
+                msg.insert("tool_calls".to_owned(), JsonValue::Array(tcs));
+            }
+
+            let mut choice = BTreeMap::new();
+            choice.insert("index".to_owned(), JsonValue::Int(0));
+            choice.insert("message".to_owned(), JsonValue::Object(msg));
+            choice.insert(
+                "finish_reason".to_owned(),
+                JsonValue::Str(resp.finish_reason),
+            );
+
+            let mut usage = BTreeMap::new();
+            usage.insert(
+                "prompt_tokens".to_owned(),
+                JsonValue::Int(resp.prompt_tokens as i64),
+            );
+            usage.insert(
+                "cached_tokens".to_owned(),
+                JsonValue::Int(resp.cached_prefix_tokens as i64),
+            );
+            usage.insert(
+                "completion_tokens".to_owned(),
+                JsonValue::Int(resp.generated_tokens.len() as i64),
+            );
+            usage.insert(
+                "total_tokens".to_owned(),
+                JsonValue::Int((resp.prompt_tokens + resp.generated_tokens.len()) as i64),
+            );
+
+            let mut tele = BTreeMap::new();
+            tele.insert("ttft_us".to_owned(), JsonValue::Int(resp.ttft_us as i64));
+            tele.insert("total_us".to_owned(), JsonValue::Int(resp.total_us as i64));
+            tele.insert(
+                "spec_drafted".to_owned(),
+                JsonValue::Int(resp.spec_drafted as i64),
+            );
+            tele.insert(
+                "spec_accepted".to_owned(),
+                JsonValue::Int(resp.spec_accepted as i64),
+            );
+            tele.insert(
+                "token_ids".to_owned(),
+                JsonValue::Array(
+                    resp.generated_tokens
+                        .iter()
+                        .map(|&t| JsonValue::Int(i64::from(t)))
+                        .collect(),
+                ),
+            );
+
+            let mut root = BTreeMap::new();
+            root.insert("id".to_owned(), JsonValue::Str(req_id));
+            root.insert(
+                "object".to_owned(),
+                JsonValue::Str("chat.completion".to_owned()),
+            );
+            root.insert("model".to_owned(), JsonValue::Str(model));
+            root.insert(
+                "choices".to_owned(),
+                JsonValue::Array(vec![JsonValue::Object(choice)]),
+            );
+            root.insert("usage".to_owned(), JsonValue::Object(usage));
+            root.insert("strata_telemetry".to_owned(), JsonValue::Object(tele));
+
+            let _ =
+                write_json_response(stream, 200, "OK", &JsonValue::Object(root).to_json_string());
+        }
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                503,
+                "Service Unavailable",
+                &JsonValue::Object(err).to_json_string(),
+            );
+        }
+    }
+}
+
+fn handle_anthropic_messages(stream: &mut TcpStream, engine: &StrataServeEngine, body: &str) {
+    let json = match parse_json(body) {
+        Ok(v) => v,
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                400,
+                "Bad Request",
+                &JsonValue::Object(err).to_json_string(),
+            );
+            return;
+        }
+    };
+    let msg_id = format!("msg_strata_{}", REQ_SEQ.fetch_add(1, Ordering::Relaxed));
+    let model = json
+        .get("model")
+        .and_then(JsonValue::as_str)
+        .unwrap_or(&engine.model_id)
+        .to_owned();
+    let is_stream = json
+        .get("stream")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    let gen_req = build_generate_request(&json);
+
+    if is_stream {
+        if write_sse_headers(stream).is_err() {
+            return;
+        }
+        let start_evt = format!(
+            "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"id\":\"{msg_id}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"{model}\",\"content\":[]}}}}\n\n\
+             event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n"
+        );
+        if stream.write_all(start_evt.as_bytes()).is_err() {
+            return;
+        }
+        let _ = stream.flush();
+
+        let gen_res = engine.generate_stream(&gen_req, |delta| {
+            let mut d = BTreeMap::new();
+            if delta.is_reasoning {
+                d.insert(
+                    "type".to_owned(),
+                    JsonValue::Str("thinking_delta".to_owned()),
+                );
+                d.insert("thinking".to_owned(), JsonValue::Str(delta.text.clone()));
+            } else {
+                d.insert("type".to_owned(), JsonValue::Str("text_delta".to_owned()));
+                d.insert("text".to_owned(), JsonValue::Str(delta.text.clone()));
+            }
+            let mut evt = BTreeMap::new();
+            evt.insert(
+                "type".to_owned(),
+                JsonValue::Str("content_block_delta".to_owned()),
+            );
+            evt.insert("index".to_owned(), JsonValue::Int(0));
+            evt.insert("delta".to_owned(), JsonValue::Object(d));
+            let chunk = format!(
+                "event: content_block_delta\ndata: {}\n\n",
+                JsonValue::Object(evt).to_json_string()
+            );
+            let _ = stream.write_all(chunk.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let out_tokens = gen_res.as_ref().map_or(0, |r| r.generated_tokens.len());
+        let end_evt = format!(
+            "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
+             event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":{out_tokens}}}}}\n\n\
+             event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+        );
+        let _ = stream.write_all(end_evt.as_bytes());
+        let _ = stream.flush();
+        return;
+    }
+
+    match engine.generate_stream(&gen_req, |_| {}) {
+        Ok(resp) => {
+            let mut content = Vec::new();
+            if !resp.reasoning_text.is_empty() {
+                let mut tb = BTreeMap::new();
+                tb.insert("type".to_owned(), JsonValue::Str("thinking".to_owned()));
+                tb.insert("thinking".to_owned(), JsonValue::Str(resp.reasoning_text));
+                content.push(JsonValue::Object(tb));
+            }
+            let mut txt = BTreeMap::new();
+            txt.insert("type".to_owned(), JsonValue::Str("text".to_owned()));
+            txt.insert("text".to_owned(), JsonValue::Str(resp.content_text));
+            content.push(JsonValue::Object(txt));
+
+            for tc in &resp.tool_calls {
+                let mut tu = BTreeMap::new();
+                tu.insert("type".to_owned(), JsonValue::Str("tool_use".to_owned()));
+                tu.insert("id".to_owned(), JsonValue::Str(tc.id.clone()));
+                tu.insert("name".to_owned(), JsonValue::Str(tc.name.clone()));
+                let input_val =
+                    parse_json(&tc.arguments_json).unwrap_or(JsonValue::Object(BTreeMap::new()));
+                tu.insert("input".to_owned(), input_val);
+                content.push(JsonValue::Object(tu));
+            }
+
+            let mut usage = BTreeMap::new();
+            usage.insert(
+                "input_tokens".to_owned(),
+                JsonValue::Int(resp.prompt_tokens as i64),
+            );
+            usage.insert(
+                "cache_read_input_tokens".to_owned(),
+                JsonValue::Int(resp.cached_prefix_tokens as i64),
+            );
+            usage.insert(
+                "output_tokens".to_owned(),
+                JsonValue::Int(resp.generated_tokens.len() as i64),
+            );
+
+            let mut root = BTreeMap::new();
+            root.insert("id".to_owned(), JsonValue::Str(msg_id));
+            root.insert("type".to_owned(), JsonValue::Str("message".to_owned()));
+            root.insert("role".to_owned(), JsonValue::Str("assistant".to_owned()));
+            root.insert("model".to_owned(), JsonValue::Str(model));
+            root.insert("content".to_owned(), JsonValue::Array(content));
+            root.insert(
+                "stop_reason".to_owned(),
+                JsonValue::Str(if resp.tool_calls.is_empty() {
+                    "end_turn".to_owned()
+                } else {
+                    "tool_use".to_owned()
+                }),
+            );
+            root.insert("usage".to_owned(), JsonValue::Object(usage));
+
+            let _ =
+                write_json_response(stream, 200, "OK", &JsonValue::Object(root).to_json_string());
+        }
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                503,
+                "Service Unavailable",
+                &JsonValue::Object(err).to_json_string(),
+            );
+        }
+    }
+}
+
+fn write_sse_headers(stream: &mut TcpStream) -> std::io::Result<()> {
+    let hdr = "HTTP/1.1 200 OK\r\n\
+               Content-Type: text/event-stream\r\n\
+               Cache-Control: no-cache\r\n\
+               Connection: close\r\n\r\n";
+    stream.write_all(hdr.as_bytes())?;
+    stream.flush()
+}
+
+fn write_json_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    body: &str,
+) -> std::io::Result<()> {
+    write_text_response(
+        stream,
+        status,
+        reason,
+        "application/json; charset=utf-8",
+        body,
+    )
+}
+
+fn write_text_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &str,
+) -> std::io::Result<()> {
+    let hdr = format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(hdr.as_bytes())?;
+    stream.write_all(body.as_bytes())?;
+    stream.flush()
+}

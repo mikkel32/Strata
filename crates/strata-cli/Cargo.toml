@@ -19,5 +19,8 @@ strata-codegen-cpu.workspace = true
 strata-codegen-ptx.workspace = true
 strata-runtime.workspace = true
 
+[dev-dependencies]
+strata-serve.workspace = true
+
 [lints]
 workspace = true

@@ -33,6 +33,7 @@ dependencies = [
  "strata-opt",
  "strata-roofline",
  "strata-runtime",
+ "strata-serve",
  "strata-syntax",
  "strata-types",
 ]
@@ -118,6 +119,14 @@ dependencies = [
  "strata-opt",
  "strata-roofline",
  "strata-syntax",
+ "strata-types",
+]
+
+[[package]]
+name = "strata-serve"
+version = "0.1.0"
+dependencies = [
+ "strata-runtime",
  "strata-types",
 ]
 

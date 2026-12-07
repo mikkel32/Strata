@@ -1217,49 +1217,66 @@ fn m49_zero_vram_engram_prefetch_and_pcie_hiding() {
 
     let n_runs = 20usize;
     let gemm_reps = 3usize;
-    // 1. Standalone Layer-0 + Layer-1 Tensor-Core GPU compute time (zero PCIe traffic).
-    let t_comp0 = std::time::Instant::now();
-    for _ in 0..n_runs {
-        for _ in 0..gemm_reps {
-            lib.gemm_tc_128x128_async(&a_l0, &b_l0, &c_l0, tm, tk, tn, false)
-                .unwrap();
-        }
-    }
-    compute_stream.synchronize().unwrap();
-    let compute_only_ms = t_comp0.elapsed().as_secs_f64() * 1000.0;
+    let median3 = |mut v: [f64; 3]| -> f64 {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[1]
+    };
 
-    // 2. Non-overlapped synchronous Engram H2D + Layer-0/1 compute (baseline).
-    let t_sync0 = std::time::Instant::now();
-    for _ in 0..n_runs {
-        sync_dev.copy_from_host_u8(&sync_bytes).unwrap();
-        for _ in 0..gemm_reps {
-            lib.gemm_tc_128x128_async(&a_l0, &b_l0, &c_l0, tm, tk, tn, false)
-                .unwrap();
+    // 1. Standalone Layer-0 + Layer-1 Tensor-Core GPU compute time (median of 3 runs, zero PCIe traffic).
+    let mut comp_trials = [0.0f64; 3];
+    for slot in &mut comp_trials {
+        let t_comp0 = std::time::Instant::now();
+        for _ in 0..n_runs {
+            for _ in 0..gemm_reps {
+                lib.gemm_tc_128x128_async(&a_l0, &b_l0, &c_l0, tm, tk, tn, false)
+                    .unwrap();
+            }
         }
         compute_stream.synchronize().unwrap();
+        *slot = t_comp0.elapsed().as_secs_f64() * 1000.0;
     }
-    let sync_total_ms = t_sync0.elapsed().as_secs_f64() * 1000.0;
+    let compute_only_ms = median3(comp_trials);
+
+    // 2. Non-overlapped synchronous Engram H2D + Layer-0/1 compute (median of 3 runs, baseline).
+    let mut sync_trials = [0.0f64; 3];
+    for slot in &mut sync_trials {
+        let t_sync0 = std::time::Instant::now();
+        for _ in 0..n_runs {
+            sync_dev.copy_from_host_u8(&sync_bytes).unwrap();
+            for _ in 0..gemm_reps {
+                lib.gemm_tc_128x128_async(&a_l0, &b_l0, &c_l0, tm, tk, tn, false)
+                    .unwrap();
+            }
+            compute_stream.synchronize().unwrap();
+        }
+        *slot = t_sync0.elapsed().as_secs_f64() * 1000.0;
+    }
+    let sync_total_ms = median3(sync_trials);
     let standalone_dma_ms = (sync_total_ms - compute_only_ms).max(0.05);
 
-    // 3. Double-buffered async EngramPrefetcher overlapped with Layer-0/1 GPU compute (zero host sync!).
-    let _ = ram_prefetcher.prefetch_tokens_async(&big_hist).unwrap();
-    ram_prefetcher.synchronize_dma().unwrap();
-    let t_ov0 = std::time::Instant::now();
-    for step in 0..n_runs {
-        let (slot_s, _) = ram_prefetcher.acquire_for_layer2(&compute_stream).unwrap();
-        for _ in 0..gemm_reps {
-            lib.gemm_tc_128x128_async(&a_l0, &b_l0, &c_l0, tm, tk, tn, false)
+    // 3. Double-buffered async EngramPrefetcher overlapped with Layer-0/1 GPU compute (median of 3 runs).
+    let mut ov_trials = [0.0f64; 3];
+    for slot in &mut ov_trials {
+        let _ = ram_prefetcher.prefetch_tokens_async(&big_hist).unwrap();
+        ram_prefetcher.synchronize_dma().unwrap();
+        let t_ov0 = std::time::Instant::now();
+        for step in 0..n_runs {
+            let (slot_s, _) = ram_prefetcher.acquire_for_layer2(&compute_stream).unwrap();
+            for _ in 0..gemm_reps {
+                lib.gemm_tc_128x128_async(&a_l0, &b_l0, &c_l0, tm, tk, tn, false)
+                    .unwrap();
+            }
+            ram_prefetcher
+                .release_after_layer2(slot_s, &compute_stream)
                 .unwrap();
+            if step + 1 < n_runs {
+                let _ = ram_prefetcher.prefetch_tokens_async(&big_hist).unwrap();
+            }
         }
-        ram_prefetcher
-            .release_after_layer2(slot_s, &compute_stream)
-            .unwrap();
-        if step + 1 < n_runs {
-            let _ = ram_prefetcher.prefetch_tokens_async(&big_hist).unwrap();
-        }
+        compute_stream.synchronize().unwrap();
+        *slot = t_ov0.elapsed().as_secs_f64() * 1000.0;
     }
-    compute_stream.synchronize().unwrap();
-    let overlapped_ms = t_ov0.elapsed().as_secs_f64() * 1000.0;
+    let overlapped_ms = median3(ov_trials);
 
     let exposed_dma_ms = (overlapped_ms - compute_only_ms).max(0.0);
     let hide_ratio = if standalone_dma_ms > 0.0 {

@@ -1,0 +1,16 @@
+[package]
+name = "strata-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "strata-serve"
+path = "src/main.rs"
+
+[dependencies]
+strata-types.workspace = true
+strata-runtime.workspace = true
+
+[lints]
+workspace = true

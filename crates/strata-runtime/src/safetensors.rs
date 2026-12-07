@@ -12,14 +12,17 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use strata_types::Bf16;
+use strata_types::{Bf16, Fp8E4m3};
 
 use crate::RuntimeError;
+use crate::cpu_cold_moe::f16_bits_to_f32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SafeDType {
     F32,
     Bf16,
+    F16,
+    F8E4m3,
     I32,
     U8,
 }
@@ -30,6 +33,8 @@ impl SafeDType {
         match self {
             Self::F32 => "F32",
             Self::Bf16 => "BF16",
+            Self::F16 => "F16",
+            Self::F8E4m3 => "F8_E4M3",
             Self::I32 => "I32",
             Self::U8 => "U8",
         }
@@ -39,8 +44,8 @@ impl SafeDType {
     pub const fn elem_bytes(self) -> usize {
         match self {
             Self::F32 | Self::I32 => 4,
-            Self::Bf16 => 2,
-            Self::U8 => 1,
+            Self::Bf16 | Self::F16 => 2,
+            Self::F8E4m3 | Self::U8 => 1,
         }
     }
 
@@ -48,6 +53,8 @@ impl SafeDType {
         match s {
             "F32" => Ok(Self::F32),
             "BF16" => Ok(Self::Bf16),
+            "F16" => Ok(Self::F16),
+            "F8_E4M3" => Ok(Self::F8E4m3),
             "I32" => Ok(Self::I32),
             "U8" => Ok(Self::U8),
             other => Err(RuntimeError::InvalidArgument(format!(
@@ -110,6 +117,46 @@ impl SafeTensorEntry {
             dtype: SafeDType::U8,
             shape,
             bytes,
+        }
+    }
+
+    #[must_use]
+    pub fn from_f16_bits(shape: Vec<usize>, bits: &[u16]) -> Self {
+        let mut bytes = Vec::with_capacity(bits.len() * 2);
+        for &b in bits {
+            bytes.extend_from_slice(&b.to_le_bytes());
+        }
+        Self {
+            dtype: SafeDType::F16,
+            shape,
+            bytes,
+        }
+    }
+
+    /// Decode any supported numeric safetensors dtype (`F32`, `BF16`, `F16`, `F8_E4M3`, `I32`, `U8`) to `Vec<f32>`.
+    pub fn to_f32_vec(&self) -> Result<Vec<f32>, RuntimeError> {
+        match self.dtype {
+            SafeDType::F32 => self.as_f32_vec(),
+            SafeDType::Bf16 => Ok(self.as_bf16_vec()?.into_iter().map(Bf16::to_f32).collect()),
+            SafeDType::F16 => {
+                if !self.bytes.len().is_multiple_of(2) {
+                    return Err(RuntimeError::InvalidArgument(
+                        "safetensors entry is not valid F16".to_owned(),
+                    ));
+                }
+                let mut out = Vec::with_capacity(self.bytes.len() / 2);
+                for &chunk in self.bytes.as_chunks::<2>().0 {
+                    out.push(f16_bits_to_f32(u16::from_le_bytes(chunk)));
+                }
+                Ok(out)
+            }
+            SafeDType::F8E4m3 => Ok(self
+                .bytes
+                .iter()
+                .map(|&b| Fp8E4m3::from_bits(b).to_f32())
+                .collect()),
+            SafeDType::I32 => Ok(self.as_i32_vec()?.into_iter().map(|v| v as f32).collect()),
+            SafeDType::U8 => Ok(self.bytes.iter().map(|&b| f32::from(b)).collect()),
         }
     }
 

@@ -39,14 +39,18 @@ def bench_cuda_graph_ms(fn, warmup: int = 12, reps: int = 20) -> float:
         g.replay()
         torch.cuda.synchronize()
     torch.cuda.synchronize()
-    ev0 = torch.cuda.Event(enable_timing=True)
-    ev1 = torch.cuda.Event(enable_timing=True)
-    ev0.record()
-    for _ in range(reps):
-        g.replay()
-    ev1.record()
-    torch.cuda.synchronize()
-    return float(ev0.elapsed_time(ev1)) / float(reps)
+    samples = []
+    for _ in range(5):
+        ev0 = torch.cuda.Event(enable_timing=True)
+        ev1 = torch.cuda.Event(enable_timing=True)
+        ev0.record()
+        for _ in range(reps):
+            g.replay()
+        ev1.record()
+        torch.cuda.synchronize()
+        samples.append(float(ev0.elapsed_time(ev1)) / float(reps))
+    samples.sort()
+    return samples[len(samples) // 2]
 
 
 def pack_w4_torch(w_f32: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:

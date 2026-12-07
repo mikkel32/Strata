@@ -120,6 +120,13 @@ if TORCH_OPS_REGISTERED:
         qwen4_spec_reject_sample,
         qwen4_w4a16_decode_moe,
     )
+    from .serve import (
+        GenerationResult,
+        HybridPrefixCache,
+        InferenceEngine,
+        StpkBundle,
+        StrataServeProcess,
+    )
     from .optim import (
         Strata8BitAdamW,
         Strata8BitMuon,
@@ -251,6 +258,11 @@ if TORCH_OPS_REGISTERED:
         "fp8_delayed_scale_update",
         "fp8_dequant",
         "StrataBasisMoE",
+        "GenerationResult",
+        "HybridPrefixCache",
+        "InferenceEngine",
+        "StpkBundle",
+        "StrataServeProcess",
         "Strata8BitAdamW",
         "Strata8BitMuon",
         "StrataSubspaceAdamW",
