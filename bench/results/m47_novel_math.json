@@ -5,8 +5,8 @@
     "compression_ratio": 1.4335,
     "effective_bpw": 11.162,
     "bitwise_mismatches": 0,
-    "gemv_ms": 0.2097,
-    "effective_uncompressed_gbs": 320.0,
+    "gemv_ms": 0.2096,
+    "effective_uncompressed_gbs": 320.1,
     "cublas_fp16_gemv_ms": 0.1848,
     "cublas_fp16_gbs": 363.1
   },

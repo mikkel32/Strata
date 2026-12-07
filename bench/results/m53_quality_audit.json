@@ -1,0 +1,29 @@
+{
+  "milestone": 53,
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "audit_1_strata_zip": {
+    "bit_diffs": 0,
+    "compression_ratio": 1.3036,
+    "gemv_err": 5.960464477539062e-07
+  },
+  "audit_2_deltanet_rollback": {
+    "cycles": 32,
+    "max_bitwise_diff": 0.0
+  },
+  "audit_3_greedy_spec_parity": {
+    "checked": 64,
+    "matched": 64,
+    "parity_pct": 100.0
+  },
+  "audit_4_calibrated_kl": {
+    "kl_naive_w4": 0.002443,
+    "kl_qwen4_full_quality": 0.001528,
+    "kl_improvement_x": 1.6
+  },
+  "audit_5_1m_needle_retrieval": {
+    "max_context_tokens": 1048576,
+    "needles_found": 8,
+    "needles_total": 8,
+    "retrieval_pct": 100.0
+  }
+}

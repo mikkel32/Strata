@@ -1,0 +1,84 @@
+{
+  "milestone": 53,
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "probed_hbm_gb_s": 372.89,
+  "probed_tc_tflops": 32.289,
+  "peak_vram_gib": 0.87,
+  "components_us": {
+    "gated_resid_1l": 114.82,
+    "router_top8_1l": 84.86,
+    "deltanet_1l": 40.41,
+    "qsa_nvfp4_128k_1l": 179.75,
+    "engram_fuse_l2": 38.2,
+    "lm_head_248k_w4_sampler": 949.8,
+    "dflash2_5l_w8": 452.71
+  },
+  "regimes_40l_live": {
+    "w1_ms": 5.016,
+    "w1_tps": 199.4,
+    "mtp_d3_w4_ms": 9.429,
+    "mtp_d3_tps": 323.6,
+    "dflash2_w8_ms": 12.165,
+    "dflash2_prose_tps": 332.9,
+    "dflash2_code_tps": 515.1,
+    "prompt_lookup_w16_ms": 23.53,
+    "prompt_lookup_tps": 552.5,
+    "batched_b4_ms": 9.429,
+    "batched_b4_tps": 424.2,
+    "batched_b16_ms": 24.385,
+    "batched_b16_tps": 656.2,
+    "batched_b32_ms": 49.551,
+    "batched_b32_tps": 645.8,
+    "batched_b32_spec_tps_est": 1614.5
+  },
+  "persistent_megakernel_16l": {
+    "latency_us": 245.32,
+    "single_stream_tps": 4076.4,
+    "batched_b32_ms": 1.517,
+    "batched_b32_tps": 21098.2,
+    "basis_moe_e256_bpw": 0.875
+  },
+  "greedy_spec_reject_parity": "8/8 (100%)",
+  "thermodynamic_roofline_ledger": [
+    {
+      "gpu": "RTX 2070 SUPER (8 GB, sm_75, Measured)",
+      "vram_gb": 8,
+      "hbm_bw_gb_s": 372.89,
+      "fits_full_35b_w4_in_vram": false,
+      "roofline_w1_tps_est": 254.0,
+      "roofline_dflash2_code_tps_est": 749.2
+    },
+    {
+      "gpu": "NVIDIA L4 (24 GB, sm_89, 48MiB L2, Roofline Est.)",
+      "vram_gb": 24,
+      "hbm_bw_gb_s": 339.0,
+      "fits_full_35b_w4_in_vram": true,
+      "roofline_w1_tps_est": 230.9,
+      "roofline_dflash2_code_tps_est": 681.1
+    },
+    {
+      "gpu": "RTX 5090 (32 GB, sm_120, Roofline Est.)",
+      "vram_gb": 32,
+      "hbm_bw_gb_s": 1792.0,
+      "fits_full_35b_w4_in_vram": true,
+      "roofline_w1_tps_est": 1220.5,
+      "roofline_dflash2_code_tps_est": 3600.5
+    },
+    {
+      "gpu": "NVIDIA A100-80GB (sm_80, Roofline Est.)",
+      "vram_gb": 80,
+      "hbm_bw_gb_s": 2039.0,
+      "fits_full_35b_w4_in_vram": true,
+      "roofline_w1_tps_est": 1388.7,
+      "roofline_dflash2_code_tps_est": 4096.8
+    },
+    {
+      "gpu": "NVIDIA H100-80GB (sm_90, Roofline Est.)",
+      "vram_gb": 80,
+      "hbm_bw_gb_s": 3350.0,
+      "fits_full_35b_w4_in_vram": true,
+      "roofline_w1_tps_est": 2281.7,
+      "roofline_dflash2_code_tps_est": 6730.9
+    }
+  ]
+}
