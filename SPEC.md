@@ -1014,3 +1014,13 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
     - `torch.autograd.gradcheck` on AdaLN-Zero, Gated Residual, and 3D Axial RoPE: **`3/3 PASS`**.
     - Tensor Core Video FlashAttention (`N=2048, H=16, D_h=64`): Dense parity **`1.53e-5`**, Sliding-3D(`w=1`) **`0.478 ms`** vs Masked PyTorch SDPA `1.635 ms` (**`3.42×` faster**, `3.05e-5` err).
     - Full **12-Layer Video-DiT** (`D=1024, H=16, N=2048`, 12 distinct layers `0 B` aliased, 12-Step Flow-Matching CFG): PyTorch `1,387.08 ms` vs Strata Exact **`668.70 ms` (`2.07×`, `cos=0.999999`)** & Strata+TaylorSeer **`238.28 ms` (`5.82×`, `cos=0.999989`)**; Peak Activation VRAM **`528.3 MiB`** vs PyTorch **`1,490.1 MiB` (`2.82×` lower VRAM!)**.
+
+
+## 62. Milestone 61 — Universal Multi-Hardware Backend I: Apple Silicon Metal 4 / MSL 4.0 Compiler (`crates/strata-codegen-metal`)
+
+- **`crates/strata-codegen-metal` (`#![forbid(unsafe_code)]`, inherits `[lints] workspace = true`):**
+  - Supports `MetalTarget::{AppleM4, AppleM5, AppleM6Metal4}` (`-std=metal3.2` / `metal4.0`, 32-lane SIMD, `32 KiB` hardware threadgroup SRAM ceiling).
+  - **Direct `TensorIR -> MSL 4.0` Lowering (`lower_ir.rs`):** Mandatory `strata_ir::verify` check followed by idiomatic `.metal` kernel emission for MatMul (dense + sub-byte `t1.58`/`u2`/`fp4` unpack), FWHT `B=128`, RMSNorm reductions, and fused SiLU/GELU epilogues.
+  - **13-Kernel Metal 4 Runtime Library (`emit_runtime_msl.rs`):** `strata_metal_gemm_mpp_f16` (Metal 4 `mpp::tensor_ops::matmul2d` + `simdgroup_half8x8` fallback), `w4a16`, `w5a16`, `t158_twobit`, `bitcos_sparse`, `fwht_b128`, `strata_zip_rans_decode_u8`, `flash_attn4_f16`, `deltanet_step_f32` + `rollback_slot`, `decode_moe_256e_top8`, `rmsnorm_swiglu`, `dit_adaln_zero`, plus `emit_mtl4_dflash2_command_plan` (`MTL4CommandBuffer`, `0` CPU-GPU syncs/step).
+  - **Pure-Rust Static MSL Verifier (`verify_msl.rs`):** Enforces `<metal_stdlib>`, balanced scopes, legal Metal pointer address spaces (`device`/`constant`/`threadgroup`), unique `[[buffer(N)]]` slots, exact static `threadgroup` SRAM `<= 32,768` bytes, and uniform `threadgroup_barrier` legality.
+  - **CLI & Turnkey macOS Runner:** `strata compile <file.str> --target m6-metal4 [-o <out.metal>] [--dflash2-plan]` and `tools/bench_macos_metal4.py` (`--local-check --dry-run` gated on all OSes; real `xcrun -sdk macosx metal` -> `.metallib` on macOS).

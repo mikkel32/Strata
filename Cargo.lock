@@ -28,6 +28,7 @@ version = "0.1.0"
 dependencies = [
  "strata-autodiff",
  "strata-codegen-cpu",
+ "strata-codegen-metal",
  "strata-codegen-ptx",
  "strata-ir",
  "strata-opt",
@@ -44,6 +45,15 @@ version = "0.1.0"
 dependencies = [
  "strata-ir",
  "strata-syntax",
+ "strata-types",
+]
+
+[[package]]
+name = "strata-codegen-metal"
+version = "0.1.0"
+dependencies = [
+ "strata-ir",
+ "strata-opt",
  "strata-types",
 ]
 

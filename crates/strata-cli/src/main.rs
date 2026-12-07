@@ -1,6 +1,7 @@
 mod arena;
 mod bench;
 mod commands;
+mod compile_cmd;
 mod pack_cmd;
 mod profile_cmd;
 mod quantize_cmd;
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
         "grad" => cmd_grad(&args[1..]),
         "roofline" => commands::cmd_roofline(&args[1..], use_color()),
         "opt" => commands::cmd_opt(&args[1..], use_color()),
+        "compile" => compile_cmd::cmd_compile(&args[1..], use_color()),
         "emit-ptx" => commands::cmd_emit_ptx(&args[1..], use_color()),
         "bench" => bench::cmd_bench(&args[1..], use_color()),
         "run" => run_cmd::cmd_run(&args[1..], use_color()),
@@ -69,6 +71,7 @@ USAGE:
     strata roofline <file.str> [--fn <name>] --target a100|h100|b200|m6-32gb [--dims M=...,K=...,N=...] [--world-size N] [--nvlink]
     strata opt <file.str> [--tile|--sched] [--target a100|h100|b200] [--dims ...]
     strata emit-ptx <file.str> --target sm_75|sm_80|sm_89|sm_90|sm_90a|sm_100a [--verify-cubin] [--dims ...]
+    strata compile <file.str> --target m6-metal4|m5-metal|m4-metal|sm_75..sm_100a [-o <out>] [--dflash2-plan]
     strata bench [suite_dir|--arena] [--format markdown|json] [--target ...]
     strata run <file.str> [--fn <name>] [--device auto|cpu|cuda]      Execute on GPU or CPU oracle
                           [--train-fn <fn>] [--vram-cap B] [--data <corpus>] [--steps N] [--save-checkpoint <ckpt>]

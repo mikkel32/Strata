@@ -1,0 +1,187 @@
+//! Milestone 61 — Universal Multi-Hardware `strata compile` Driver
+//! (`--target sm_75..sm_100a | m4-metal | m5-metal | m6-metal4`).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::process::ExitCode;
+
+use strata_cli::compile_source;
+use strata_codegen_metal::{
+    MetalTarget, emit_metal4_runtime_msl, emit_module_msl, emit_mtl4_dflash2_command_plan,
+};
+use strata_codegen_ptx::{PtxTarget, emit_module_ptx};
+
+pub fn cmd_compile(rest: &[String], use_color: bool) -> ExitCode {
+    let mut file_path: Option<String> = None;
+    let mut target_str: Option<String> = None;
+    let mut out_path: Option<String> = None;
+    let mut dims_map: BTreeMap<String, u64> = BTreeMap::new();
+    let mut emit_runtime = false;
+    let mut emit_plan = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--target" => {
+                let Some(val) = rest.get(i + 1) else {
+                    eprintln!("error: `--target` requires a hardware target name");
+                    return ExitCode::from(2);
+                };
+                target_str = Some(val.clone());
+                i += 2;
+            }
+            "-o" | "--out" => {
+                let Some(val) = rest.get(i + 1) else {
+                    eprintln!("error: `--out` requires a file path");
+                    return ExitCode::from(2);
+                };
+                out_path = Some(val.clone());
+                i += 2;
+            }
+            "--runtime" => {
+                emit_runtime = true;
+                i += 1;
+            }
+            "--dflash2-plan" => {
+                emit_plan = true;
+                i += 1;
+            }
+            "--dims" => {
+                let Some(val) = rest.get(i + 1) else {
+                    eprintln!("error: `--dims` requires `K=V,...` pairs");
+                    return ExitCode::from(2);
+                };
+                for pair in val.split(',').filter(|s| !s.is_empty()) {
+                    if let Some((k, v)) = pair.split_once('=')
+                        && let Ok(n) = v.trim().parse::<u64>()
+                    {
+                        dims_map.insert(k.trim().to_owned(), n);
+                    }
+                }
+                i += 2;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("error: unknown `strata compile` flag `{other}`");
+                return ExitCode::from(2);
+            }
+            path => {
+                file_path = Some(path.to_owned());
+                i += 1;
+            }
+        }
+    }
+
+    let tgt_raw = target_str.as_deref().unwrap_or("m6-metal4");
+
+    // 1. Apple Silicon Metal 4 / MSL target
+    if let Some(mt) = MetalTarget::parse_cli(tgt_raw) {
+        if emit_plan {
+            let plan = emit_mtl4_dflash2_command_plan(mt, 8, 40);
+            return write_or_print(&plan, out_path.as_deref());
+        }
+        let mut msl = if let Some(path) = file_path.as_deref() {
+            let source = match fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: failed to read `{path}`: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let module = match compile_source(path, &source, use_color) {
+                Ok(m) => m,
+                Err(rendered) => {
+                    eprint!("{rendered}");
+                    return ExitCode::from(1);
+                }
+            };
+            match emit_module_msl(&module, mt) {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("error: Metal codegen failed: {e}");
+                    return ExitCode::from(1);
+                }
+            }
+        } else {
+            match emit_metal4_runtime_msl(mt) {
+                Ok(rt) => rt,
+                Err(e) => {
+                    eprintln!("error: Metal runtime emission failed: {e}");
+                    return ExitCode::from(1);
+                }
+            }
+        };
+        if file_path.is_some() && emit_runtime {
+            match emit_metal4_runtime_msl(mt) {
+                Ok(rt) => {
+                    msl.push('\n');
+                    msl.push_str(&rt);
+                }
+                Err(e) => {
+                    eprintln!("error: Metal runtime emission failed: {e}");
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        return write_or_print(&msl, out_path.as_deref());
+    }
+
+    // 2. NVIDIA PTX targets (`sm_75..sm_100a`)
+    if let Some(pt) = parse_ptx_target(tgt_raw) {
+        let Some(path) = file_path.as_deref() else {
+            eprintln!("error: `strata compile --target {tgt_raw}` requires a `<file.str>` input");
+            return ExitCode::from(2);
+        };
+        let source = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: failed to read `{path}`: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let module = match compile_source(path, &source, use_color) {
+            Ok(m) => m,
+            Err(rendered) => {
+                eprint!("{rendered}");
+                return ExitCode::from(1);
+            }
+        };
+        let ptx = match emit_module_ptx(&module, pt, &dims_map) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("error: PTX codegen failed: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        return write_or_print(&ptx, out_path.as_deref());
+    }
+
+    eprintln!(
+        "error: unknown `--target` `{tgt_raw}` (expected `m6-metal4`, `m5-metal`, `m4-metal`, or `sm_75|sm_80|sm_89|sm_90|sm_90a|sm_100a`)"
+    );
+    ExitCode::from(2)
+}
+
+fn parse_ptx_target(s: &str) -> Option<PtxTarget> {
+    match s.to_ascii_lowercase().as_str() {
+        "sm_75" => Some(PtxTarget::Sm75),
+        "sm_80" => Some(PtxTarget::Sm80),
+        "sm_89" => Some(PtxTarget::Sm89),
+        "sm_90" => Some(PtxTarget::Sm90),
+        "sm_90a" => Some(PtxTarget::Sm90a),
+        "sm_100a" => Some(PtxTarget::Sm100a),
+        _ => None,
+    }
+}
+
+fn write_or_print(content: &str, out_path: Option<&str>) -> ExitCode {
+    if let Some(path) = out_path {
+        if let Err(e) = fs::write(path, content) {
+            eprintln!("error: failed to write `{path}`: {e}");
+            return ExitCode::from(1);
+        }
+        println!("wrote {} bytes -> `{path}`", content.len());
+    } else {
+        print!("{content}");
+    }
+    ExitCode::SUCCESS
+}

@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 110
+TOTAL_STEPS = 112
 
 
 def check_no_stubs() -> bool:
@@ -1019,6 +1019,23 @@ def main() -> int:
         (
             f"[104/{TOTAL_STEPS}] M60 Live RTX 2070 SUPER Video-DiT / Flux Race (3/3 gradcheck, 3.4x TC Video FA, 5.8x 12L DiT, 2.8x Less VRAM)",
             [torch_python, "bench/suites/race_m60_dit_and_vlm.py"],
+        ),
+        (
+            f"[105/{TOTAL_STEPS}] M61 Apple Silicon Metal 4 / MSL 4.0 Backend (`crates/strata-codegen-metal`, #![forbid(unsafe_code)], Static Verifier)",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m61_metal4_codegen",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[106/{TOTAL_STEPS}] M61 Turnkey macOS Metal 4 Runner (`tools/bench_macos_metal4.py --local-check --dry-run`)",
+            [sys.executable, "tools/bench_macos_metal4.py", "--local-check", "--dry-run"],
         ),
     ]
 
