@@ -5,10 +5,10 @@
     "compression_ratio": 1.4335,
     "effective_bpw": 11.162,
     "bitwise_mismatches": 0,
-    "gemv_ms": 0.1871,
-    "effective_uncompressed_gbs": 358.8,
-    "cublas_fp16_gemv_ms": 0.1642,
-    "cublas_fp16_gbs": 408.8
+    "gemv_ms": 0.1851,
+    "effective_uncompressed_gbs": 362.6,
+    "cublas_fp16_gemv_ms": 0.1641,
+    "cublas_fp16_gbs": 408.9
   },
   "basis_moe": {
     "bpw_e64_2048_r16": 1.0,

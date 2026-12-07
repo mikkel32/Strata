@@ -13,6 +13,8 @@ fn main() -> ExitCode {
     let mut port: u16 = 8080;
     let mut spec_mode = ServeSpecMode::Auto;
     let mut max_batch: usize = 64;
+    let mut eval_tokens: Option<Vec<u32>> = None;
+    let mut eval_gen: usize = 8;
 
     let mut idx = 0;
     while idx < args.len() {
@@ -83,6 +85,42 @@ fn main() -> ExitCode {
                 }
                 idx += 2;
             }
+            "--eval-logits" => {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("error: `--eval-logits` requires comma-separated token IDs");
+                    return ExitCode::from(2);
+                };
+                let mut toks = Vec::new();
+                for part in val.split(',').filter(|s| !s.is_empty()) {
+                    match part.trim().parse::<u32>() {
+                        Ok(t) => toks.push(t),
+                        Err(_) => {
+                            eprintln!("error: invalid token id `{part}`");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                if toks.is_empty() {
+                    eprintln!("error: `--eval-logits` requires at least one token ID");
+                    return ExitCode::from(2);
+                }
+                eval_tokens = Some(toks);
+                idx += 2;
+            }
+            "--generate" => {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("error: `--generate` requires a non-negative integer");
+                    return ExitCode::from(2);
+                };
+                match val.parse::<usize>() {
+                    Ok(n) => eval_gen = n,
+                    Err(_) => {
+                        eprintln!("error: invalid `--generate` `{val}`");
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
             other => {
                 eprintln!("error: unknown option `{other}`");
                 print_usage();
@@ -104,6 +142,20 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+
+    if let Some(prompt_ids) = eval_tokens {
+        let (logits, greedy_tokens) = engine.eval_family_greedy(&prompt_ids, eval_gen);
+        let logits_s: Vec<String> = logits.iter().map(|v| format!("{v:.8}")).collect();
+        let toks_s: Vec<String> = greedy_tokens.iter().map(ToString::to_string).collect();
+        println!(
+            "{{\"family\":\"{}\",\"model_type\":\"{}\",\"logits\":[{}],\"greedy_tokens\":[{}]}}",
+            engine.model_family().as_str(),
+            engine.config.model_type,
+            logits_s.join(","),
+            toks_s.join(",")
+        );
+        return ExitCode::SUCCESS;
+    }
 
     match serve_blocking(engine, &host, port) {
         Ok(()) => ExitCode::SUCCESS,

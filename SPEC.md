@@ -942,3 +942,18 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Zero-spill 6-arch ELF64 CUBINs (`sm_75..sm_100a`):
     - `strata_rt_apply_grammar_bitmask_f32`: 128-bit `st.global.v4.f32` fast-path with alignment guard executing in **`3.69 us`** (Python CUDA Graph) / **`8.76 us`** (Rust CUDA Graph) on `V = 248,320` (`< 20 us` hard gate!).
     - `strata_rt_lm_head_w4_grammar_topk_stage1`: L1-cached bitmask early-exit skipping disallowed HBM weight rows BEFORE W4A16 dot product (`904.7 us -> 175.7 us`, `5.15x` faster than unmasked LM head!), generating `50/50` valid nested JSON schemas directly on GPU with 0 CPU logit transfers and exact `M=8` speculative verification composition.
+
+
+## 57. Milestone 56 — Universal 5-Family Model Architecture Zoo (`DeepSeek-V3/V4 MLA`, `Llama-3/4`, `Qwen2.5/3/4`, `Gemma-3/4`, `Mamba-2`)
+
+- **Extended `ModelArchConfig` & Universal Weight Name Normalizer (`crates/strata-runtime/src/model_loader.rs`):**
+  - Added full architecture configuration fields (`kv_lora_rank`, `qk_rope_head_dim`, `qk_nope_head_dim`, `v_head_dim`, `n_shared_experts`, `attn_logit_softcapping`, `final_logit_softcapping`, `sliding_window`, `rms_norm_add_one`, `qk_norm`, `ssm_state_size`, `ssm_num_heads`, `ssm_head_dim`, `ssm_conv_kernel`, `rope_theta`) parsed from both HuggingFace `config.json` and `GGUF` metadata and serialized losslessly in `.stpk`.
+  - Added `normalize_tensor_name()` normalizing HuggingFace, GGUF (`blk.{L}.*`), and Mamba-2 (`backbone.layers.{L}.*`) tensor names into canonical keys, plus fixed `StpkPackPreset::Lossless` (without `--zip`) to store bit-exact `RawF32`.
+- **Declarative 5-Family Model Registry (`crates/strata-serve/src/architectures/` — `#![forbid(unsafe_code)]`):**
+  - Exhaustive `ModelFamily::{DeepSeekMla, Llama, QwenFamily, Gemma, Mamba2}` with exact `0.00e0` bitwise state snapshot & speculative rollback via `FamilyState`.
+  - Live PyTorch 2.6 CUDA parity (`bench/suites/race_m56_model_zoo.py`):
+    - `deepseek_mla`: `max_abs_err = 7.749e-7`, `8/8 (100%)` greedy parity
+    - `llama`: `max_abs_err = 8.345e-7`, `8/8 (100%)` greedy parity
+    - `qwen_family`: `max_abs_err = 4.768e-7`, `8/8 (100%)` greedy parity
+    - `gemma`: `max_abs_err = 4.768e-7`, `8/8 (100%)` greedy parity
+    - `mamba2`: `max_abs_err = 7.749e-7`, `8/8 (100%)` greedy parity

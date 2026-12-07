@@ -2,13 +2,13 @@
   "milestone": 52,
   "gpu": "NVIDIA GeForce RTX 2070 SUPER",
   "greedy_parity_tokens": "32/32",
-  "cold_ttft_ms": 1697.068,
-  "warm_ttft_ms": 0.744,
-  "prefix_cache_ttft_speedup": 2280.39,
+  "cold_ttft_ms": 1594.776,
+  "warm_ttft_ms": 0.719,
+  "prefix_cache_ttft_speedup": 2217.74,
   "cached_prefix_tokens": 518,
   "gpu_64_req_vram_leak_bytes": 0,
-  "http_64_concurrent_ms": 216.98,
-  "stpk_bytes": 921920,
+  "http_64_concurrent_ms": 219.62,
+  "stpk_bytes": 922240,
   "engram_bytes": 4160,
   "strata_torch_exports_inference_engine": true
 }

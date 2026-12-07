@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 100
+TOTAL_STEPS = 102
 
 
 def check_no_stubs() -> bool:
@@ -117,6 +117,7 @@ def check_python_baselines() -> bool:
         "bench/suites/race_m53_training_crucible.py",
         "bench/qwen4_quality_audit.py",
         "bench/m55_integrity_audit.py",
+        "bench/suites/race_m56_model_zoo.py",
         "bench/suites/full_block_arena.py",
         "bench/train_pytorch_vs_strata.py",
         "bench/train_dinov3_vs_pytorch.py",
@@ -930,6 +931,24 @@ def main() -> int:
         (
             f"[94/{TOTAL_STEPS}] M55 Live PyTorch GPU Audit: Anti-Aliasing, AdaptiveSpec (15%/50%/85%) & <20us GPU FSM Grammar (`V=248,320`)",
             [torch_python, "bench/m55_integrity_audit.py"],
+        ),
+        (
+            f"[95/{TOTAL_STEPS}] M56 Universal 5-Family Model Zoo (Auto-Detect, GGUF/HF Normalize, .stpk Pack & 0.00e0 Spec Rollback)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m56_universal_model_zoo",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[96/{TOTAL_STEPS}] M56 Live PyTorch CUDA 5-Family Parity (DeepSeek-MLA, Llama-4 MoE, Qwen4, Gemma-3 SoftCap, Mamba-2 SSD <=1e-5)",
+            [torch_python, "bench/suites/race_m56_model_zoo.py"],
         ),
     ]
 

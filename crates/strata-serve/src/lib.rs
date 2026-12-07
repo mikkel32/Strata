@@ -10,6 +10,7 @@
 //!   implementing OpenAI `/v1/chat/completions`, Anthropic `/v1/messages`, `/v1/models`,
 //!   `/metrics`, and `/health`.
 
+pub mod architectures;
 pub mod engine;
 pub mod grammar;
 pub mod http;

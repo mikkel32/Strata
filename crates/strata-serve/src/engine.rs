@@ -19,6 +19,7 @@ use strata_runtime::bpe::BpeTokenizer;
 use strata_runtime::model_loader::{ModelArchConfig, StpkFile};
 use strata_runtime::spec_decode::SuffixTriePromptLookup;
 
+use crate::architectures::{FamilyState, LoadedFamilyModel, ModelFamily};
 use crate::prefix_cache::{HybridRadixPrefixCache, HybridStateSnapshot, PrefixCacheStats};
 
 /// Speculative decoding strategy configured on the server.
@@ -196,6 +197,7 @@ pub struct StrataServeEngine {
     pub spec_mode: ServeSpecMode,
     pub max_batch: usize,
     pub engram_shard: Option<String>,
+    family_model: LoadedFamilyModel,
     weights: LoadedWeights,
     prefix_cache: Mutex<HybridRadixPrefixCache>,
     slots: Mutex<Vec<Option<BatchSlot>>>,
@@ -346,6 +348,8 @@ impl StrataServeEngine {
             ));
         }
 
+        let family_model = LoadedFamilyModel::from_stpk(stpk)?;
+
         let weights = LoadedWeights {
             vocab_size,
             d_model,
@@ -389,11 +393,43 @@ impl StrataServeEngine {
             spec_mode,
             max_batch: mb,
             engram_shard: stpk.engram_shard.clone(),
+            family_model,
             weights,
             prefix_cache: Mutex::new(HybridRadixPrefixCache::new(512, 64 * 1024 * 1024)),
             slots: Mutex::new(slots),
             metrics: ServerMetrics::default(),
         })
+    }
+
+    /// Detected frontier architecture family (`deepseek_mla | llama | qwen_family | gemma | mamba2`).
+    #[must_use]
+    pub const fn model_family(&self) -> ModelFamily {
+        self.family_model.family()
+    }
+
+    /// Evaluate exact final-position logits and `max_new_tokens` greedy tokens using the exact
+    /// architecture-specific executor (`DeepSeek-MLA`, `Llama-3/4`, `Qwen`, `Gemma-3/4`, `Mamba-2`).
+    #[must_use]
+    pub fn eval_family_greedy(
+        &self,
+        prompt_ids: &[u32],
+        max_new_tokens: usize,
+    ) -> (Vec<f32>, Vec<u32>) {
+        let mut st: FamilyState = self.family_model.new_state();
+        for (pos, &tok) in prompt_ids.iter().enumerate() {
+            self.family_model.forward_token(tok, pos, &mut st);
+        }
+        let first_logits = st.logits.clone();
+        let mut generated = Vec::with_capacity(max_new_tokens);
+        for step in 0..max_new_tokens {
+            let nxt = sample_token(&st.logits, 0.0, 1.0, step as u64);
+            generated.push(nxt);
+            if step + 1 < max_new_tokens {
+                self.family_model
+                    .forward_token(nxt, prompt_ids.len() + step, &mut st);
+            }
+        }
+        (first_logits, generated)
     }
 
     /// Snapshot current prefix cache statistics.

@@ -56,6 +56,24 @@ pub struct ModelArchConfig {
     pub engram_dim: usize,
     pub has_dflash2: bool,
     pub rms_norm_eps: f32,
+    pub rope_theta: f32,
+    // DeepSeek-V3 / V4 Multi-Head Latent Attention (MLA) & Fine-Grained MoE
+    pub kv_lora_rank: usize,
+    pub qk_rope_head_dim: usize,
+    pub qk_nope_head_dim: usize,
+    pub v_head_dim: usize,
+    pub n_shared_experts: usize,
+    // Gemma-3 / Gemma-4 & Llama-4 Attention / Norm Features
+    pub attn_logit_softcapping: f32,
+    pub final_logit_softcapping: f32,
+    pub sliding_window: usize,
+    pub rms_norm_add_one: bool,
+    pub qk_norm: bool,
+    // Mamba-2 / Jamba State-Space Duality (SSD)
+    pub ssm_state_size: usize,
+    pub ssm_num_heads: usize,
+    pub ssm_head_dim: usize,
+    pub ssm_conv_kernel: usize,
 }
 
 impl Default for ModelArchConfig {
@@ -76,6 +94,21 @@ impl Default for ModelArchConfig {
             engram_dim: 0,
             has_dflash2: false,
             rms_norm_eps: 1e-6,
+            rope_theta: 10_000.0,
+            kv_lora_rank: 0,
+            qk_rope_head_dim: 0,
+            qk_nope_head_dim: 0,
+            v_head_dim: 0,
+            n_shared_experts: 0,
+            attn_logit_softcapping: 0.0,
+            final_logit_softcapping: 0.0,
+            sliding_window: 0,
+            rms_norm_add_one: false,
+            qk_norm: false,
+            ssm_state_size: 0,
+            ssm_num_heads: 0,
+            ssm_head_dim: 0,
+            ssm_conv_kernel: 4,
         }
     }
 }
@@ -123,6 +156,7 @@ impl ModelArchConfig {
         if let Some(v) = json
             .get("num_experts")
             .or_else(|| json.get("num_local_experts"))
+            .or_else(|| json.get("n_routed_experts"))
             .and_then(JsonValue::as_u64)
         {
             cfg.num_experts = v as usize;
@@ -141,6 +175,71 @@ impl ModelArchConfig {
         }
         if let Some(eps) = json.get("rms_norm_eps").and_then(JsonValue::as_f64) {
             cfg.rms_norm_eps = eps as f32;
+        }
+        if let Some(theta) = json.get("rope_theta").and_then(JsonValue::as_f64) {
+            cfg.rope_theta = theta as f32;
+        }
+        if let Some(v) = json.get("kv_lora_rank").and_then(JsonValue::as_u64) {
+            cfg.kv_lora_rank = v as usize;
+        }
+        if let Some(v) = json.get("qk_rope_head_dim").and_then(JsonValue::as_u64) {
+            cfg.qk_rope_head_dim = v as usize;
+        }
+        if let Some(v) = json.get("qk_nope_head_dim").and_then(JsonValue::as_u64) {
+            cfg.qk_nope_head_dim = v as usize;
+        }
+        if let Some(v) = json.get("v_head_dim").and_then(JsonValue::as_u64) {
+            cfg.v_head_dim = v as usize;
+        }
+        if let Some(v) = json.get("n_shared_experts").and_then(JsonValue::as_u64) {
+            cfg.n_shared_experts = v as usize;
+        }
+        if let Some(c) = json
+            .get("attn_logit_softcapping")
+            .and_then(JsonValue::as_f64)
+        {
+            cfg.attn_logit_softcapping = c as f32;
+        }
+        if let Some(c) = json
+            .get("final_logit_softcapping")
+            .and_then(JsonValue::as_f64)
+        {
+            cfg.final_logit_softcapping = c as f32;
+        }
+        if let Some(w) = json.get("sliding_window").and_then(JsonValue::as_u64) {
+            cfg.sliding_window = w as usize;
+        }
+        if let Some(b) = json.get("rms_norm_add_one").and_then(JsonValue::as_bool) {
+            cfg.rms_norm_add_one = b;
+        } else if cfg.model_type.to_ascii_lowercase().starts_with("gemma") {
+            cfg.rms_norm_add_one = true;
+        }
+        if let Some(b) = json.get("qk_norm").and_then(JsonValue::as_bool) {
+            cfg.qk_norm = b;
+        }
+        if let Some(v) = json
+            .get("ssm_state_size")
+            .or_else(|| json.get("state_size"))
+            .and_then(JsonValue::as_u64)
+        {
+            cfg.ssm_state_size = v as usize;
+        }
+        if let Some(v) = json
+            .get("ssm_num_heads")
+            .or_else(|| json.get("num_heads"))
+            .and_then(JsonValue::as_u64)
+        {
+            cfg.ssm_num_heads = v as usize;
+        }
+        if let Some(v) = json.get("ssm_head_dim").and_then(JsonValue::as_u64) {
+            cfg.ssm_head_dim = v as usize;
+        }
+        if let Some(v) = json
+            .get("ssm_conv_kernel")
+            .or_else(|| json.get("conv_kernel"))
+            .and_then(JsonValue::as_u64)
+        {
+            cfg.ssm_conv_kernel = v as usize;
         }
         cfg
     }
@@ -190,6 +289,21 @@ impl ModelArchConfig {
         }
         if let Some(v) = meta_u64(&format!("{arch}.expert_used_count")) {
             cfg.num_experts_per_tok = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.attention.kv_lora_rank")) {
+            cfg.kv_lora_rank = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.attention.sliding_window")) {
+            cfg.sliding_window = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.ssm.state_size")) {
+            cfg.ssm_state_size = v as usize;
+        }
+        if let Some(v) = meta_u64(&format!("{arch}.ssm.conv_kernel")) {
+            cfg.ssm_conv_kernel = v as usize;
+        }
+        if arch.to_ascii_lowercase().starts_with("gemma") {
+            cfg.rms_norm_add_one = true;
         }
         cfg
     }
@@ -251,8 +365,130 @@ impl ModelArchConfig {
             "rms_norm_eps".to_owned(),
             JsonValue::Float(f64::from(self.rms_norm_eps)),
         );
+        m.insert(
+            "rope_theta".to_owned(),
+            JsonValue::Float(f64::from(self.rope_theta)),
+        );
+        m.insert(
+            "kv_lora_rank".to_owned(),
+            JsonValue::Int(self.kv_lora_rank as i64),
+        );
+        m.insert(
+            "qk_rope_head_dim".to_owned(),
+            JsonValue::Int(self.qk_rope_head_dim as i64),
+        );
+        m.insert(
+            "qk_nope_head_dim".to_owned(),
+            JsonValue::Int(self.qk_nope_head_dim as i64),
+        );
+        m.insert(
+            "v_head_dim".to_owned(),
+            JsonValue::Int(self.v_head_dim as i64),
+        );
+        m.insert(
+            "n_shared_experts".to_owned(),
+            JsonValue::Int(self.n_shared_experts as i64),
+        );
+        m.insert(
+            "attn_logit_softcapping".to_owned(),
+            JsonValue::Float(f64::from(self.attn_logit_softcapping)),
+        );
+        m.insert(
+            "final_logit_softcapping".to_owned(),
+            JsonValue::Float(f64::from(self.final_logit_softcapping)),
+        );
+        m.insert(
+            "sliding_window".to_owned(),
+            JsonValue::Int(self.sliding_window as i64),
+        );
+        m.insert(
+            "rms_norm_add_one".to_owned(),
+            JsonValue::Bool(self.rms_norm_add_one),
+        );
+        m.insert("qk_norm".to_owned(), JsonValue::Bool(self.qk_norm));
+        m.insert(
+            "ssm_state_size".to_owned(),
+            JsonValue::Int(self.ssm_state_size as i64),
+        );
+        m.insert(
+            "ssm_num_heads".to_owned(),
+            JsonValue::Int(self.ssm_num_heads as i64),
+        );
+        m.insert(
+            "ssm_head_dim".to_owned(),
+            JsonValue::Int(self.ssm_head_dim as i64),
+        );
+        m.insert(
+            "ssm_conv_kernel".to_owned(),
+            JsonValue::Int(self.ssm_conv_kernel as i64),
+        );
         JsonValue::Object(m)
     }
+
+    /// Validate essential architectural invariants before inference or packing.
+    pub fn validate(&self) -> Result<(), RuntimeError> {
+        if self.vocab_size == 0 || self.hidden_size == 0 || self.num_hidden_layers == 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid ModelArchConfig: vocab={}, hidden={}, layers={}",
+                self.vocab_size, self.hidden_size, self.num_hidden_layers
+            )));
+        }
+        if !self.rms_norm_eps.is_finite() || self.rms_norm_eps <= 0.0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid rms_norm_eps={}",
+                self.rms_norm_eps
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// M56 Universal Weight Name Normalizer mapping HuggingFace `safetensors` and `GGUF` tensor names
+/// across DeepSeek-V3/V4 MLA, Llama-3/4, Qwen2.5/3/4, Gemma-3/4, and Mamba-2 into canonical keys.
+#[must_use]
+pub fn normalize_tensor_name(raw: &str) -> String {
+    match raw {
+        "token_embd.weight" | "backbone.embeddings.weight" | "embed.weight" => {
+            return "model.embed_tokens.weight".to_owned();
+        }
+        "output_norm.weight" | "backbone.norm_f.weight" => {
+            return "model.norm.weight".to_owned();
+        }
+        "output.weight" => {
+            return "lm_head.weight".to_owned();
+        }
+        _ => {}
+    }
+    if let Some(rest) = raw.strip_prefix("backbone.layers.") {
+        return format!("model.layers.{rest}");
+    }
+    if let Some(rest) = raw.strip_prefix("blk.")
+        && let Some((layer_str, suffix)) = rest.split_once('.')
+    {
+        let mapped = match suffix {
+            "attn_norm.weight" => "input_layernorm.weight",
+            "ffn_norm.weight" => "post_attention_layernorm.weight",
+            "attn_q.weight" => "self_attn.q_proj.weight",
+            "attn_k.weight" => "self_attn.k_proj.weight",
+            "attn_v.weight" => "self_attn.v_proj.weight",
+            "attn_output.weight" => "self_attn.o_proj.weight",
+            "attn_kv_a_mqa.weight" => "self_attn.kv_a_proj_with_mqa.weight",
+            "attn_kv_a_norm.weight" => "self_attn.kv_a_layernorm.weight",
+            "attn_kv_b.weight" => "self_attn.kv_b_proj.weight",
+            "ffn_gate.weight" => "mlp.gate_proj.weight",
+            "ffn_up.weight" => "mlp.up_proj.weight",
+            "ffn_down.weight" => "mlp.down_proj.weight",
+            "ffn_gate_inp.weight" => "mlp.gate.weight",
+            "ssm_in.weight" => "mixer.in_proj.weight",
+            "ssm_conv1d.weight" => "mixer.conv1d.weight",
+            "ssm_out.weight" => "mixer.out_proj.weight",
+            "ssm_a" => "mixer.A_log",
+            "ssm_d" => "mixer.D",
+            other => other,
+        };
+        return format!("model.layers.{layer_str}.{mapped}");
+    }
+    raw.to_owned()
 }
 
 /// Source format discovered by [`LoadedCheckpoint::load`].
@@ -1128,11 +1364,8 @@ pub fn pack_model_to_stpk(opts: &PackOptions) -> Result<PackReport, RuntimeError
             && can_quant_g128
             && !is_norm_or_bias_name(name)
             && !is_embed_or_head_name(name);
-        let use_zip = (opts.enable_zip || opts.preset == StpkPackPreset::Lossless)
-            && !use_w4
-            && !use_w5
-            && can_zip
-            && !is_norm_or_bias_name(name);
+        let use_zip =
+            opts.enable_zip && !use_w4 && !use_w5 && can_zip && !is_norm_or_bias_name(name);
 
         if use_w5 {
             let mut vals = tensor.values_f32.clone();
@@ -1197,7 +1430,10 @@ pub fn pack_model_to_stpk(opts: &PackOptions) -> Result<PackReport, RuntimeError
                 },
             );
             zip_tensors += 1;
-        } else if is_norm_or_bias_name(name) || tensor.shape.len() <= 1 {
+        } else if opts.preset == StpkPackPreset::Lossless
+            || is_norm_or_bias_name(name)
+            || tensor.shape.len() <= 1
+        {
             let mut payload = Vec::with_capacity(tensor.values_f32.len() * 4);
             for &v in &tensor.values_f32 {
                 payload.extend_from_slice(&v.to_le_bytes());

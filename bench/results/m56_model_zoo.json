@@ -1,0 +1,37 @@
+{
+  "milestone": 56,
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "families_verified": 5,
+  "results": [
+    {
+      "family": "deepseek_mla",
+      "max_abs_err": 7.748603820800781e-07,
+      "greedy_parity": "8/8 (100%)",
+      "stpk_bytes": 114624
+    },
+    {
+      "family": "llama",
+      "max_abs_err": 8.344650268554688e-07,
+      "greedy_parity": "8/8 (100%)",
+      "stpk_bytes": 111488
+    },
+    {
+      "family": "qwen_family",
+      "max_abs_err": 4.76837158203125e-07,
+      "greedy_parity": "8/8 (100%)",
+      "stpk_bytes": 108992
+    },
+    {
+      "family": "gemma",
+      "max_abs_err": 4.76837158203125e-07,
+      "greedy_parity": "8/8 (100%)",
+      "stpk_bytes": 64000
+    },
+    {
+      "family": "mamba2",
+      "max_abs_err": 7.748603820800781e-07,
+      "greedy_parity": "8/8 (100%)",
+      "stpk_bytes": 52096
+    }
+  ]
+}
