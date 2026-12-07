@@ -1,0 +1,93 @@
+{
+  "version": "1.0.1-battle-tested",
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER (sm_75, 8.00 GiB VRAM)",
+  "v1_0_0_baseline_failures_reproduced": {
+    "gguf_q4_k_m_pack": "CRASH: unsupported GGUF tensor type id 6 (Q5_0 used on 133/291 tensors)",
+    "hf_safetensors_eval_logits": "0/11 greedy parity (gibberish tokens [3561, 33216, 103080, 110414] vs PyTorch [17, 488, 220, 17, 374, 6144, 311, 220, 19, 13, 151645]; 15.70s single-thread CPU)",
+    "hf_tokenizer_json": "Silent fallback to 256-byte tokenizer (no GPT-2 ByteLevel, no added_tokens, no UTF-16 surrogates)",
+    "strata_serve_generate": "Ignored FamilyModel, ran broken legacy LoadedWeights (clamped ffn_dim<=4096, no biases/RoPE/GQA/EOS/ChatML)"
+  },
+  "v1_0_1_live_real_checkpoints": {
+    "qwen2_5_0_5b_instruct_bf16_lossless": {
+      "source": "Qwen/Qwen2.5-0.5B-Instruct (model.safetensors, 942.29 MiB BF16, 24L, d=896, inter=4864, hd=64, V=151936)",
+      "stpk_mib": 945.42,
+      "pack_time_s": 4.77,
+      "gpu_vram_mib": 991.1,
+      "logit_max_abs_err_vs_pytorch": 0.00002,
+      "logit_cosine_vs_pytorch": 1.0,
+      "kl_divergence_vs_pytorch": 0.0,
+      "greedy_parity_vs_pytorch": "11/11 (100%)",
+      "live_http_openai_math": "2 + 2 is equal to 4. (finish_reason=stop, prompt_tokens=27)",
+      "live_http_anthropic_qa": "Paris is the capital of France. (stop_reason=end_turn)",
+      "live_sse_cold_ttft_ms": 329.1,
+      "live_sse_warm_prefix_ttft_ms": 120.7,
+      "live_sse_decode_tps": 99.4
+    },
+    "qwen2_5_0_5b_instruct_qwen4_fq_w4w5": {
+      "source": "Qwen/Qwen2.5-0.5B-Instruct (W4A16 + W5A16 down_proj + RawBf16 tied embed)",
+      "stpk_mib": 451.36,
+      "compression_ratio": 2.09,
+      "gpu_vram_mib": 497.0,
+      "logit_cosine_vs_pytorch": 0.901835,
+      "kl_divergence_vs_pytorch": 0.3017,
+      "greedy_parity_vs_pytorch": "11/11 (100%)",
+      "live_http_openai_math": "2 + 2 is equal to 4. (finish_reason=stop)",
+      "live_http_anthropic_qa": "The capital of France is Paris. (stop_reason=end_turn)",
+      "live_sse_cold_ttft_ms": 310.8,
+      "live_sse_warm_prefix_ttft_ms": 135.6,
+      "live_sse_decode_tps": 108.4
+    },
+    "qwen2_5_0_5b_instruct_gguf_q4_k_m": {
+      "source": "Qwen/Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q4_k_m.gguf (133 Q5_0 + Q4_K + Q6_K + Q8_0 + embedded GGUF tokenizer)",
+      "stpk_w4w5_mib": 711.01,
+      "stpk_lossless_f16_mib": 1205.07,
+      "gpu_vram_mib": 756.7,
+      "output_weight_preserved_f16": true,
+      "live_http_openai_qa": "The capital of France is Paris. (finish_reason=stop)",
+      "live_sse_cold_ttft_ms": 160.8,
+      "live_sse_warm_prefix_ttft_ms": 57.7,
+      "live_sse_decode_tps": 198.8
+    },
+    "qwen2_5_1_5b_instruct_bf16_lossless": {
+      "source": "Qwen/Qwen2.5-1.5B-Instruct (model.safetensors, 2944.40 MiB BF16, 28L, d=1536, inter=8960, hd=128, V=151936)",
+      "stpk_mib": 2947.68,
+      "gpu_vram_mib": 3057.4,
+      "logit_max_abs_err_vs_pytorch": 0.00005,
+      "logit_cosine_vs_pytorch": 1.0,
+      "kl_divergence_vs_pytorch": 0.0,
+      "greedy_parity_vs_pytorch": "9/9 (100%)",
+      "live_http_openai_qa": "The capital of France is Paris. (finish_reason=stop)",
+      "live_http_anthropic_math": "17 * 23 = 391 (stop_reason=end_turn)",
+      "live_sse_cold_ttft_ms": 387.0,
+      "live_sse_warm_prefix_ttft_ms": 206.6,
+      "live_sse_decode_tps": 59.1
+    },
+    "qwen2_5_1_5b_instruct_qwen4_fq_w4w5": {
+      "source": "Qwen/Qwen2.5-1.5B-Instruct (W4A16 + W5A16 down_proj + RawBf16 tied embed)",
+      "stpk_mib": 1138.9,
+      "compression_ratio": 2.59,
+      "gpu_vram_mib": 1248.6,
+      "vram_reduction_vs_bf16": 2.45,
+      "logit_cosine_vs_pytorch": 0.954584,
+      "kl_divergence_vs_pytorch": 0.0792,
+      "greedy_parity_vs_pytorch": "8/9 (88.9%, exact semantic parity)",
+      "live_http_openai_qa": "The capital of France is Paris. (finish_reason=stop)",
+      "live_http_anthropic_math": "The product of 17 and 23 is 391. (stop_reason=end_turn)",
+      "live_sse_cold_ttft_ms": 242.1,
+      "live_sse_warm_prefix_ttft_ms": 87.4,
+      "live_sse_decode_tps": 109.3
+    }
+  },
+  "pillar_1_anti_aliasing_audit": {
+    "strictly_distinct_40l_multitier_tps": 38.3,
+    "gpu_hot_expert_hit_rate_pct": 75.0,
+    "cold_expert_miss_rate_pct": 25.0,
+    "resident_16l_distinct_tps": 4356.9,
+    "banked_8_40l_proxy_ceiling_tps": 584.7,
+    "banked_proxy_is_full_21gb_distinct": false
+  },
+  "cloud_execution_status": {
+    "remote_cloud_gpu_attached": false,
+    "linux_wheel_status": "dist/strata_torch-0.8.0-py3-none-manylinux_2_17_x86_64.whl remains from v8.1 L4 cloud run; tools/strata_cloud_arena.py --gpu l4 --suite all fixed & ready to build strata_torch-1.0.1-py3-none-manylinux_2_17_x86_64.whl on next Linux L4/A100/H100 session"
+  }
+}

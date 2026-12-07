@@ -110,7 +110,9 @@ def detect_profile() -> str:
     return "rtx2070s"
 
 
-def build_execution_plan(profile: str, tp: int, strata_bin: pathlib.Path) -> list[dict[str, object]]:
+def build_execution_plan(
+    profile: str, tp: int, strata_bin: pathlib.Path, suite: str = "all"
+) -> list[dict[str, object]]:
     spec = PROFILES[profile]
     plan: list[dict[str, object]] = [
         {
@@ -137,31 +139,70 @@ def build_execution_plan(profile: str, tp: int, strata_bin: pathlib.Path) -> lis
                 "description": "Compile 13-kernel Metal 4 runtime via xcrun metal -> .metallib and benchmark",
             }
         )
-    else:
+        return plan
+
+    if suite in ("all", "wheel", "l4"):
+        plan.append(
+            {
+                "stage": "package_release_wheel",
+                "cmd": [sys.executable, "tools/package_release.py"],
+                "description": "Build release binaries & PEP 427 strata_torch wheel for this OS/arch",
+            }
+        )
+    if suite in ("all", "l4") and profile in ("l4", "a100", "h100", "b200", "rtx5090"):
         plan.extend(
             [
                 {
-                    "stage": "universal_crucible_v1",
-                    "cmd": [sys.executable, "bench/universal_crucible_v1.py"],
-                    "description": "Run all 6 Strata v1.0.0 Universal Singularity Crucible live pillars",
+                    "stage": "m45_l2_fp8_sm89",
+                    "cmd": [sys.executable, "bench/suites/race_m45_fp8_l2.py"],
+                    "description": "Live native block-scaled FP8 m16n8k32 & 48 MiB L2 persistence arena",
                 },
                 {
-                    "stage": "qwen4_cloud_arena",
-                    "cmd": [sys.executable, "tools/bench_qwen4_cloud.py", "--tp", str(tp)],
-                    "description": f"Run Qwen4-35B-A3B cloud arena on {profile} (TP={tp})",
+                    "stage": "m46_dense_fa4_convnext",
+                    "cmd": [sys.executable, "bench/suites/race_m46_fa4_convnext.py"],
+                    "description": "Live M46 Dense FA4 & ConvNeXt-V2 vs cuBLAS / torch.compile / Triton",
+                },
+                {
+                    "stage": "m64_torch_compile_backend",
+                    "cmd": [sys.executable, "bench/suites/race_m64_torch_compile_backend.py"],
+                    "description": "Live torch.compile(model, backend='strata') vs Linux Inductor/Triton",
                 },
             ]
+        )
+    if suite in ("all", "crucible", "l4"):
+        plan.append(
+            {
+                "stage": "universal_crucible_v1",
+                "cmd": [sys.executable, "bench/universal_crucible_v1.py"],
+                "description": "Run all 6 Strata v1.0.1 Universal Singularity Crucible live pillars",
+            }
+        )
+    if suite in ("all", "qwen4", "l4"):
+        plan.append(
+            {
+                "stage": "qwen4_cloud_arena",
+                "cmd": [sys.executable, "tools/bench_qwen4_cloud.py", "--tp", str(tp)],
+                "description": f"Run Qwen4-35B-A3B cloud arena on {profile} (TP={tp})",
+            }
         )
     return plan
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Strata v1.0.0 Unified Cloud & Metal 4 Arena Runner")
+    ap = argparse.ArgumentParser(description="Strata v1.0.1 Unified Cloud & Metal 4 Arena Runner")
     ap.add_argument(
         "--profile",
+        "--gpu",
+        dest="profile",
         default="auto",
         choices=["auto", *PROFILES.keys()],
-        help="Target hardware profile",
+        help="Target hardware profile (alias: --gpu)",
+    )
+    ap.add_argument(
+        "--suite",
+        default="all",
+        choices=["all", "crucible", "qwen4", "l4", "wheel"],
+        help="Benchmark suite selection",
     )
     ap.add_argument("--tp", type=int, default=1, help="Tensor-parallel world size for multi-GPU cloud runs")
     ap.add_argument("--local-check", action="store_true", help="Run live `strata doctor` + sub-runner dry checks")
@@ -171,7 +212,7 @@ def main() -> int:
     profile = detect_profile() if args.profile == "auto" else args.profile
     spec = PROFILES[profile]
     strata_bin = find_strata_bin()
-    plan = build_execution_plan(profile, max(1, args.tp), strata_bin)
+    plan = build_execution_plan(profile, max(1, args.tp), strata_bin, suite=args.suite)
 
     print(f"=== Strata v1.0.0 Unified Cloud & Metal 4 Arena ===")
     print(f"  Host OS        : {platform.system()} {platform.machine()}")

@@ -4,27 +4,27 @@
   "fa4_race": [
     {
       "shape": "B=8,T=512,H=8,D=64",
-      "pt_ms": 0.903,
-      "strata_ms": 0.729,
-      "speedup": 1.24
+      "pt_ms": 0.822,
+      "strata_ms": 0.656,
+      "speedup": 1.252
     },
     {
       "shape": "B=8,T=1024,H=8,D=64",
-      "pt_ms": 2.46,
-      "strata_ms": 1.88,
-      "speedup": 1.308
+      "pt_ms": 2.463,
+      "strata_ms": 1.837,
+      "speedup": 1.341
     },
     {
       "shape": "B=4,T=512,H=8,D=128",
-      "pt_ms": 0.877,
-      "strata_ms": 0.802,
-      "speedup": 1.093
+      "pt_ms": 0.832,
+      "strata_ms": 0.764,
+      "speedup": 1.089
     }
   ],
   "convnext_stage1": {
-    "pytorch_amp_ms": 52.953,
-    "strata_m46_ms": 14.355,
-    "speedup_vs_amp": 3.689,
+    "pytorch_amp_ms": 54.532,
+    "strata_m46_ms": 14.451,
+    "speedup_vs_amp": 3.774,
     "pytorch_peak_mib": 1689.3,
     "strata_peak_mib": 414.3
   }

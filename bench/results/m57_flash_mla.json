@@ -8,22 +8,22 @@
     {
       "seq_len": 16384,
       "n_heads": 64,
-      "pytorch_uncompressed_ms": 2.229,
-      "strata_flash_mla_fp16_ms": 0.284,
-      "strata_flash_mla_fp8_ms": 0.3232,
-      "speedup_fp16": 7.85,
-      "speedup_fp8": 6.9,
+      "pytorch_uncompressed_ms": 2.233,
+      "strata_flash_mla_fp16_ms": 0.2829,
+      "strata_flash_mla_fp8_ms": 0.3233,
+      "speedup_fp16": 7.89,
+      "speedup_fp8": 6.91,
       "kv_cache_cut_fp16": 35.56,
       "kv_cache_cut_fp8": 63.6
     },
     {
       "seq_len": 32768,
       "n_heads": 64,
-      "pytorch_uncompressed_ms": 4.4652,
-      "strata_flash_mla_fp16_ms": 0.5297,
-      "strata_flash_mla_fp8_ms": 0.5928,
-      "speedup_fp16": 8.43,
-      "speedup_fp8": 7.53,
+      "pytorch_uncompressed_ms": 4.4996,
+      "strata_flash_mla_fp16_ms": 0.5353,
+      "strata_flash_mla_fp8_ms": 0.6269,
+      "speedup_fp16": 8.41,
+      "speedup_fp8": 7.18,
       "kv_cache_cut_fp16": 35.56,
       "kv_cache_cut_fp8": 63.6
     }

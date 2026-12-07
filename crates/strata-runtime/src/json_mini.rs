@@ -370,7 +370,27 @@ impl<'a> Parser<'a> {
                     b't' => out.push('\t'),
                     b'u' => {
                         let code = self.parse_hex4()?;
-                        if let Some(ch) = char::from_u32(u32::from(code)) {
+                        if (0xD800..=0xDBFF).contains(&code)
+                            && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
+                        {
+                            let saved = self.pos;
+                            self.pos += 2;
+                            if let Ok(low) = self.parse_hex4()
+                                && (0xDC00..=0xDFFF).contains(&low)
+                            {
+                                let cp = 0x10000
+                                    + (((u32::from(code) - 0xD800) << 10)
+                                        | (u32::from(low) - 0xDC00));
+                                if let Some(ch) = char::from_u32(cp) {
+                                    out.push(ch);
+                                } else {
+                                    out.push('\u{FFFD}');
+                                }
+                            } else {
+                                self.pos = saved;
+                                out.push('\u{FFFD}');
+                            }
+                        } else if let Some(ch) = char::from_u32(u32::from(code)) {
                             out.push(ch);
                         } else {
                             out.push('\u{FFFD}');

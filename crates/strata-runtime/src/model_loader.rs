@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
 use strata_types::Bf16;
@@ -27,11 +28,11 @@ use crate::cpu_cold_moe::{
     PackedW4Matrix, PackedW5Matrix, f16_bits_to_f32, f32_to_f16_bits, pack_w4_matrix_f32,
     pack_w5_matrix_f32,
 };
-use crate::gguf::GgufFile;
+use crate::gguf::{GgufFile, GgufTensorType};
 use crate::json_mini::{JsonValue, parse_json};
 use crate::lossless_codec::{RansCompressedU16, encode_u16_rans};
 use crate::ngram_prefetch::write_engram_shard;
-use crate::safetensors::{SafeTensorsFile, read_safetensors};
+use crate::safetensors::{SafeDType, SafeTensorsFile, read_safetensors};
 
 /// Binary magic header for Strata packed model bundles (`.stpk`, 8 bytes).
 pub const STPK_MAGIC: &[u8; 8] = b"STPK0001";
@@ -74,6 +75,10 @@ pub struct ModelArchConfig {
     pub ssm_num_heads: usize,
     pub ssm_head_dim: usize,
     pub ssm_conv_kernel: usize,
+    // Real Checkpoint Tokenizer & Weight-Tying Metadata
+    pub tie_word_embeddings: bool,
+    pub bos_token_id: Option<u32>,
+    pub eos_token_ids: Vec<u32>,
 }
 
 impl Default for ModelArchConfig {
@@ -109,6 +114,9 @@ impl Default for ModelArchConfig {
             ssm_num_heads: 0,
             ssm_head_dim: 0,
             ssm_conv_kernel: 4,
+            tie_word_embeddings: false,
+            bos_token_id: None,
+            eos_token_ids: Vec::new(),
         }
     }
 }
@@ -160,6 +168,9 @@ impl ModelArchConfig {
             .and_then(JsonValue::as_u64)
         {
             cfg.num_experts = v as usize;
+        } else if !cfg.model_type.to_ascii_lowercase().contains("moe") {
+            cfg.num_experts = 0;
+            cfg.num_experts_per_tok = 0;
         }
         if let Some(v) = json.get("num_experts_per_tok").and_then(JsonValue::as_u64) {
             cfg.num_experts_per_tok = v as usize;
@@ -241,6 +252,36 @@ impl ModelArchConfig {
         {
             cfg.ssm_conv_kernel = v as usize;
         }
+        if let Some(b) = json.get("tie_word_embeddings").and_then(JsonValue::as_bool) {
+            cfg.tie_word_embeddings = b;
+        }
+        if let Some(v) = json.get("bos_token_id").and_then(JsonValue::as_u64) {
+            cfg.bos_token_id = Some(v as u32);
+        }
+        if let Some(eos_val) = json.get("eos_token_id") {
+            if let Some(v) = eos_val.as_u64() {
+                cfg.eos_token_ids.push(v as u32);
+            } else if let Some(arr) = eos_val.as_array() {
+                for item in arr {
+                    if let Some(v) = item.as_u64() {
+                        let id = v as u32;
+                        if !cfg.eos_token_ids.contains(&id) {
+                            cfg.eos_token_ids.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(arr) = json.get("eos_token_ids").and_then(JsonValue::as_array) {
+            for item in arr {
+                if let Some(v) = item.as_u64() {
+                    let id = v as u32;
+                    if !cfg.eos_token_ids.contains(&id) {
+                        cfg.eos_token_ids.push(id);
+                    }
+                }
+            }
+        }
         cfg
     }
 
@@ -253,6 +294,11 @@ impl ModelArchConfig {
                 .get(k)
                 .and_then(crate::gguf::GgufValue::as_u64)
         };
+        let meta_f32 = |k: &str| {
+            gguf.metadata
+                .get(k)
+                .and_then(crate::gguf::GgufValue::as_f32)
+        };
         let arch = gguf
             .metadata
             .get("general.architecture")
@@ -262,6 +308,18 @@ impl ModelArchConfig {
         cfg.model_type = arch.clone();
         if let Some(v) = meta_u64(&format!("{arch}.vocab_size")) {
             cfg.vocab_size = v as usize;
+        } else if let Some(arr) = gguf
+            .metadata
+            .get("tokenizer.ggml.tokens")
+            .and_then(crate::gguf::GgufValue::as_array)
+            && !arr.is_empty()
+        {
+            cfg.vocab_size = arr.len();
+        } else if let Some(emb) = gguf.tensors.get("token_embd.weight")
+            && let Some(&rows) = emb.shape.first()
+            && rows > 0
+        {
+            cfg.vocab_size = rows;
         }
         if let Some(v) = meta_u64(&format!("{arch}.embedding_length")) {
             cfg.hidden_size = v as usize;
@@ -277,7 +335,9 @@ impl ModelArchConfig {
         } else {
             cfg.num_key_value_heads = cfg.num_attention_heads;
         }
-        if let Some(d) = cfg.hidden_size.checked_div(cfg.num_attention_heads) {
+        if let Some(v) = meta_u64(&format!("{arch}.attention.key_length")) {
+            cfg.head_dim = v as usize;
+        } else if let Some(d) = cfg.hidden_size.checked_div(cfg.num_attention_heads) {
             cfg.head_dim = d.max(1);
         }
         if let Some(v) = meta_u64(&format!("{arch}.feed_forward_length")) {
@@ -286,9 +346,24 @@ impl ModelArchConfig {
         }
         if let Some(v) = meta_u64(&format!("{arch}.expert_count")) {
             cfg.num_experts = v as usize;
+        } else if !arch.to_ascii_lowercase().contains("moe") {
+            cfg.num_experts = 0;
+            cfg.num_experts_per_tok = 0;
         }
         if let Some(v) = meta_u64(&format!("{arch}.expert_used_count")) {
             cfg.num_experts_per_tok = v as usize;
+        }
+        if let Some(eps) = meta_f32(&format!("{arch}.attention.layer_norm_rms_epsilon"))
+            && eps.is_finite()
+            && eps > 0.0
+        {
+            cfg.rms_norm_eps = eps;
+        }
+        if let Some(theta) = meta_f32(&format!("{arch}.rope.freq_base"))
+            && theta.is_finite()
+            && theta > 0.0
+        {
+            cfg.rope_theta = theta;
         }
         if let Some(v) = meta_u64(&format!("{arch}.attention.kv_lora_rank")) {
             cfg.kv_lora_rank = v as usize;
@@ -304,6 +379,17 @@ impl ModelArchConfig {
         }
         if arch.to_ascii_lowercase().starts_with("gemma") {
             cfg.rms_norm_add_one = true;
+        }
+        if gguf.tensors.contains_key("token_embd.weight")
+            && !gguf.tensors.contains_key("output.weight")
+        {
+            cfg.tie_word_embeddings = true;
+        }
+        if let Some(bos) = meta_u64("tokenizer.ggml.bos_token_id") {
+            cfg.bos_token_id = Some(bos as u32);
+        }
+        if let Some(eos) = meta_u64("tokenizer.ggml.eos_token_id") {
+            cfg.eos_token_ids.push(eos as u32);
         }
         cfg
     }
@@ -422,6 +508,24 @@ impl ModelArchConfig {
             "ssm_conv_kernel".to_owned(),
             JsonValue::Int(self.ssm_conv_kernel as i64),
         );
+        m.insert(
+            "tie_word_embeddings".to_owned(),
+            JsonValue::Bool(self.tie_word_embeddings),
+        );
+        if let Some(bos) = self.bos_token_id {
+            m.insert("bos_token_id".to_owned(), JsonValue::Int(i64::from(bos)));
+        }
+        if !self.eos_token_ids.is_empty() {
+            m.insert(
+                "eos_token_ids".to_owned(),
+                JsonValue::Array(
+                    self.eos_token_ids
+                        .iter()
+                        .map(|&e| JsonValue::Int(i64::from(e)))
+                        .collect(),
+                ),
+            );
+        }
         JsonValue::Object(m)
     }
 
@@ -469,9 +573,15 @@ pub fn normalize_tensor_name(raw: &str) -> String {
             "attn_norm.weight" => "input_layernorm.weight",
             "ffn_norm.weight" => "post_attention_layernorm.weight",
             "attn_q.weight" => "self_attn.q_proj.weight",
+            "attn_q.bias" => "self_attn.q_proj.bias",
             "attn_k.weight" => "self_attn.k_proj.weight",
+            "attn_k.bias" => "self_attn.k_proj.bias",
             "attn_v.weight" => "self_attn.v_proj.weight",
+            "attn_v.bias" => "self_attn.v_proj.bias",
             "attn_output.weight" => "self_attn.o_proj.weight",
+            "attn_output.bias" => "self_attn.o_proj.bias",
+            "attn_q_norm.weight" => "self_attn.q_norm.weight",
+            "attn_k_norm.weight" => "self_attn.k_norm.weight",
             "attn_kv_a_mqa.weight" => "self_attn.kv_a_proj_with_mqa.weight",
             "attn_kv_a_norm.weight" => "self_attn.kv_a_layernorm.weight",
             "attn_kv_b.weight" => "self_attn.kv_b_proj.weight",
@@ -500,11 +610,21 @@ pub enum CheckpointFormat {
     StpkBundle,
 }
 
+/// Source floating-point storage hint for lossless `.stpk` re-encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceTensorDType {
+    F32,
+    Bf16,
+    F16,
+    Quantized,
+}
+
 /// Decoded floating-point tensor loaded from any supported checkpoint format.
 #[derive(Debug, Clone)]
 pub struct LoadedTensor {
     pub shape: Vec<usize>,
     pub orig_bytes: usize,
+    pub source_dtype: SourceTensorDType,
     pub values_f32: Vec<f32>,
 }
 
@@ -543,6 +663,17 @@ impl LoadedCheckpoint {
                         LoadedTensor {
                             shape: meta.shape.clone(),
                             orig_bytes: meta.byte_len,
+                            source_dtype: match meta.encoding {
+                                StpkEncoding::RawBf16 | StpkEncoding::StrataZipBf16 => {
+                                    SourceTensorDType::Bf16
+                                }
+                                StpkEncoding::RawF16 => SourceTensorDType::F16,
+                                StpkEncoding::RawF32 => SourceTensorDType::F32,
+                                StpkEncoding::W4Group128
+                                | StpkEncoding::W5Group128
+                                | StpkEncoding::BasisMoE
+                                | StpkEncoding::DFlash2W4 => SourceTensorDType::Quantized,
+                            },
                             values_f32,
                         },
                     );
@@ -570,11 +701,18 @@ impl LoadedCheckpoint {
         let mut tensors = BTreeMap::new();
         for (name, entry) in &sf.tensors {
             let values_f32 = entry.to_f32_vec()?;
+            let source_dtype = match entry.dtype {
+                SafeDType::Bf16 => SourceTensorDType::Bf16,
+                SafeDType::F16 => SourceTensorDType::F16,
+                SafeDType::F32 => SourceTensorDType::F32,
+                SafeDType::F8E4m3 | SafeDType::I32 | SafeDType::U8 => SourceTensorDType::Quantized,
+            };
             tensors.insert(
                 name.clone(),
                 LoadedTensor {
                     shape: entry.shape.clone(),
                     orig_bytes: entry.bytes.len(),
+                    source_dtype,
                     values_f32,
                 },
             );
@@ -656,11 +794,20 @@ impl LoadedCheckpoint {
             let sf = read_safetensors(shard_path)?;
             for (name, entry) in &sf.tensors {
                 let values_f32 = entry.to_f32_vec()?;
+                let source_dtype = match entry.dtype {
+                    SafeDType::Bf16 => SourceTensorDType::Bf16,
+                    SafeDType::F16 => SourceTensorDType::F16,
+                    SafeDType::F32 => SourceTensorDType::F32,
+                    SafeDType::F8E4m3 | SafeDType::I32 | SafeDType::U8 => {
+                        SourceTensorDType::Quantized
+                    }
+                };
                 tensors.insert(
                     name.clone(),
                     LoadedTensor {
                         shape: entry.shape.clone(),
                         orig_bytes: entry.bytes.len(),
+                        source_dtype,
                         values_f32,
                     },
                 );
@@ -687,17 +834,43 @@ impl LoadedCheckpoint {
 
     fn load_gguf(path: &Path) -> Result<Self, RuntimeError> {
         let gguf = GgufFile::read_from_path(path)?;
-        let config = ModelArchConfig::from_gguf(&gguf);
+        let mut config = ModelArchConfig::from_gguf(&gguf);
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let tokenizer = load_optional_tokenizer(parent);
+        let tokenizer =
+            BpeTokenizer::from_gguf(&gguf).unwrap_or_else(|| load_optional_tokenizer(parent));
+        for &eos in tokenizer.eos_token_ids() {
+            if !config.eos_token_ids.contains(&eos) {
+                config.eos_token_ids.push(eos);
+            }
+        }
+        if config.bos_token_id.is_none() {
+            config.bos_token_id = tokenizer.bos_token_id();
+        }
         let mut tensors = BTreeMap::new();
         for (name, tensor) in &gguf.tensors {
             let values_f32 = tensor.dequantize_f32()?;
+            let source_dtype = match tensor.ggml_type {
+                GgufTensorType::F32 => SourceTensorDType::F32,
+                GgufTensorType::F16 => SourceTensorDType::F16,
+                GgufTensorType::Bf16 => SourceTensorDType::Bf16,
+                GgufTensorType::Q4_0
+                | GgufTensorType::Q4_1
+                | GgufTensorType::Q5_0
+                | GgufTensorType::Q5_1
+                | GgufTensorType::Q8_0
+                | GgufTensorType::Q2K
+                | GgufTensorType::Q3K
+                | GgufTensorType::Q4K
+                | GgufTensorType::Q5K
+                | GgufTensorType::Q6K
+                | GgufTensorType::Iq4Xs => SourceTensorDType::Quantized,
+            };
             tensors.insert(
                 name.clone(),
                 LoadedTensor {
                     shape: tensor.shape.clone(),
                     orig_bytes: tensor.raw_bytes.len(),
+                    source_dtype,
                     values_f32,
                 },
             );
@@ -718,7 +891,37 @@ fn load_optional_config(dir: &Path, sf: &SafeTensorsFile) -> ModelArchConfig {
         && let Ok(text) = fs::read_to_string(&cfg_path)
         && let Ok(json) = parse_json(&text)
     {
-        return ModelArchConfig::from_hf_json(&json);
+        let mut cfg = ModelArchConfig::from_hf_json(&json);
+        // Merge optional `generation_config.json` (which often lists multiple `eos_token_id`s).
+        let gen_path = dir.join("generation_config.json");
+        if gen_path.is_file()
+            && let Ok(gen_txt) = fs::read_to_string(&gen_path)
+            && let Ok(gen_json) = parse_json(&gen_txt)
+        {
+            if cfg.bos_token_id.is_none()
+                && let Some(bos) = gen_json.get("bos_token_id").and_then(JsonValue::as_u64)
+            {
+                cfg.bos_token_id = Some(bos as u32);
+            }
+            if let Some(eos_v) = gen_json.get("eos_token_id") {
+                if let Some(v) = eos_v.as_u64() {
+                    let id = v as u32;
+                    if !cfg.eos_token_ids.contains(&id) {
+                        cfg.eos_token_ids.push(id);
+                    }
+                } else if let Some(arr) = eos_v.as_array() {
+                    for item in arr {
+                        if let Some(v) = item.as_u64() {
+                            let id = v as u32;
+                            if !cfg.eos_token_ids.contains(&id) {
+                                cfg.eos_token_ids.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return cfg;
     }
     let mut cfg = ModelArchConfig::default();
     if let Some(v) = sf.metadata.get("vocab_size").and_then(|s| s.parse().ok()) {
@@ -784,6 +987,7 @@ impl StpkPackPreset {
 pub enum StpkEncoding {
     RawF32,
     RawF16,
+    RawBf16,
     W4Group128,
     W5Group128,
     StrataZipBf16,
@@ -797,6 +1001,7 @@ impl StpkEncoding {
         match self {
             Self::RawF32 => "raw_f32",
             Self::RawF16 => "raw_f16",
+            Self::RawBf16 => "raw_bf16",
             Self::W4Group128 => "w4_g128",
             Self::W5Group128 => "w5_g128",
             Self::StrataZipBf16 => "strata_zip_bf16",
@@ -809,6 +1014,7 @@ impl StpkEncoding {
         match s {
             "raw_f32" => Ok(Self::RawF32),
             "raw_f16" => Ok(Self::RawF16),
+            "raw_bf16" => Ok(Self::RawBf16),
             "w4_g128" => Ok(Self::W4Group128),
             "w5_g128" => Ok(Self::W5Group128),
             "strata_zip_bf16" => Ok(Self::StrataZipBf16),
@@ -1260,7 +1466,10 @@ fn is_norm_or_bias_name(name: &str) -> bool {
 
 fn is_embed_or_head_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.contains("embed") || lower.contains("lm_head") || lower.contains("token_embd")
+    lower.contains("embed")
+        || lower.contains("lm_head")
+        || lower.contains("token_embd")
+        || lower == "output.weight"
 }
 
 fn is_engram_name(name: &str) -> bool {
@@ -1272,6 +1481,14 @@ fn is_engram_name(name: &str) -> bool {
 pub fn pack_model_to_stpk(opts: &PackOptions) -> Result<PackReport, RuntimeError> {
     let ckpt = LoadedCheckpoint::load(&opts.model_path)?;
     let mut config = ckpt.config.clone();
+    for &eos in ckpt.tokenizer.eos_token_ids() {
+        if !config.eos_token_ids.contains(&eos) {
+            config.eos_token_ids.push(eos);
+        }
+    }
+    if config.bos_token_id.is_none() {
+        config.bos_token_id = ckpt.tokenizer.bos_token_id();
+    }
 
     let mut entries = BTreeMap::new();
     let mut data_blob: Vec<u8> = Vec::new();
@@ -1431,6 +1648,51 @@ pub fn pack_model_to_stpk(opts: &PackOptions) -> Result<PackReport, RuntimeError
             );
             zip_tensors += 1;
         } else if opts.preset == StpkPackPreset::Lossless
+            && tensor.shape.len() >= 2
+            && !is_norm_or_bias_name(name)
+            && tensor.source_dtype == SourceTensorDType::Bf16
+        {
+            let mut payload = Vec::with_capacity(tensor.values_f32.len() * 2);
+            for &v in &tensor.values_f32 {
+                payload.extend_from_slice(&Bf16::from_f32(v).to_bits().to_le_bytes());
+            }
+            let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding: StpkEncoding::RawBf16,
+                    shape: tensor.shape.clone(),
+                    offset,
+                    byte_len,
+                    fwht_rotated: false,
+                },
+            );
+            raw_tensors += 1;
+        } else if opts.preset == StpkPackPreset::Lossless
+            && tensor.shape.len() >= 2
+            && !is_norm_or_bias_name(name)
+            && matches!(
+                tensor.source_dtype,
+                SourceTensorDType::F16 | SourceTensorDType::Quantized
+            )
+        {
+            let mut payload = Vec::with_capacity(tensor.values_f32.len() * 2);
+            for &v in &tensor.values_f32 {
+                payload.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
+            }
+            let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding: StpkEncoding::RawF16,
+                    shape: tensor.shape.clone(),
+                    offset,
+                    byte_len,
+                    fwht_rotated: false,
+                },
+            );
+            raw_tensors += 1;
+        } else if opts.preset == StpkPackPreset::Lossless
             || is_norm_or_bias_name(name)
             || tensor.shape.len() <= 1
         {
@@ -1443,6 +1705,23 @@ pub fn pack_model_to_stpk(opts: &PackOptions) -> Result<PackReport, RuntimeError
                 name.clone(),
                 StpkTensorEntry {
                     encoding: StpkEncoding::RawF32,
+                    shape: tensor.shape.clone(),
+                    offset,
+                    byte_len,
+                    fwht_rotated: false,
+                },
+            );
+            raw_tensors += 1;
+        } else if tensor.source_dtype == SourceTensorDType::Bf16 {
+            let mut payload = Vec::with_capacity(tensor.values_f32.len() * 2);
+            for &v in &tensor.values_f32 {
+                payload.extend_from_slice(&Bf16::from_f32(v).to_bits().to_le_bytes());
+            }
+            let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+            entries.insert(
+                name.clone(),
+                StpkTensorEntry {
+                    encoding: StpkEncoding::RawBf16,
                     shape: tensor.shape.clone(),
                     offset,
                     byte_len,
@@ -1574,6 +1853,20 @@ impl StpkFile {
             .collect();
         root.insert("bpe_merges".to_owned(), JsonValue::Array(merges_json));
 
+        let mut tok_blob: Option<Vec<u8>> = None;
+        let mut tok_pad_len = 0usize;
+        if self.tokenizer.has_hf_vocab() {
+            let blob = self.tokenizer.to_binary_blob();
+            let rem = self.data_blob.len() % STPK_ALIGN;
+            tok_pad_len = if rem == 0 { 0 } else { STPK_ALIGN - rem };
+            let tok_off = self.data_blob.len() + tok_pad_len;
+            let mut tb = BTreeMap::new();
+            tb.insert("offset".to_owned(), JsonValue::Int(tok_off as i64));
+            tb.insert("byte_len".to_owned(), JsonValue::Int(blob.len() as i64));
+            root.insert("tokenizer_blob".to_owned(), JsonValue::Object(tb));
+            tok_blob = Some(blob);
+        }
+
         let mut tensors_obj = BTreeMap::new();
         for (name, ent) in &self.entries {
             let mut t = BTreeMap::new();
@@ -1602,14 +1895,6 @@ impl StpkFile {
         let prefix_len = 8 + 4 + 8 + manifest_bytes.len();
         let pad = (STPK_ALIGN - (prefix_len % STPK_ALIGN)) % STPK_ALIGN;
 
-        let mut out = Vec::with_capacity(prefix_len + pad + self.data_blob.len());
-        out.extend_from_slice(STPK_MAGIC);
-        out.extend_from_slice(&1_u32.to_le_bytes());
-        out.extend_from_slice(&(manifest_bytes.len() as u64).to_le_bytes());
-        out.extend_from_slice(manifest_bytes);
-        out.resize(prefix_len + pad, 0);
-        out.extend_from_slice(&self.data_blob);
-
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1620,10 +1905,35 @@ impl StpkFile {
                 ))
             })?;
         }
-        fs::write(path, &out).map_err(|e| {
-            RuntimeError::InvalidArgument(format!("failed to write `{}`: {e}", path.display()))
+        let file = fs::File::create(path).map_err(|e| {
+            RuntimeError::InvalidArgument(format!("failed to create `{}`: {e}", path.display()))
         })?;
-        Ok(out.len())
+        let mut writer = BufWriter::new(file);
+        let write_err = |e: std::io::Error| {
+            RuntimeError::InvalidArgument(format!("failed to write `{}`: {e}", path.display()))
+        };
+        writer.write_all(STPK_MAGIC).map_err(write_err)?;
+        writer.write_all(&1_u32.to_le_bytes()).map_err(write_err)?;
+        writer
+            .write_all(&(manifest_bytes.len() as u64).to_le_bytes())
+            .map_err(write_err)?;
+        writer.write_all(manifest_bytes).map_err(write_err)?;
+        if pad > 0 {
+            let zeros = [0u8; STPK_ALIGN];
+            writer.write_all(&zeros[..pad]).map_err(write_err)?;
+        }
+        writer.write_all(&self.data_blob).map_err(write_err)?;
+        let mut total_written = prefix_len + pad + self.data_blob.len();
+        if let Some(blob) = &tok_blob {
+            if tok_pad_len > 0 {
+                let zeros = [0u8; STPK_ALIGN];
+                writer.write_all(&zeros[..tok_pad_len]).map_err(write_err)?;
+            }
+            writer.write_all(blob).map_err(write_err)?;
+            total_written += tok_pad_len + blob.len();
+        }
+        writer.flush().map_err(write_err)?;
+        Ok(total_written)
     }
 
     /// Read and validate a `.stpk` (`STPK0001`) bundle from disk.
@@ -1674,19 +1984,6 @@ impl StpkFile {
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
 
-        let mut merges = Vec::new();
-        if let Some(arr) = root.get("bpe_merges").and_then(JsonValue::as_array) {
-            for item in arr {
-                if let Some(pair) = item.as_array()
-                    && pair.len() == 2
-                    && let (Some(a), Some(b)) = (pair[0].as_u64(), pair[1].as_u64())
-                {
-                    merges.push((a as u32, b as u32));
-                }
-            }
-        }
-        let tokenizer = BpeTokenizer::from_merges(merges)?;
-
         let pad = (STPK_ALIGN - (manifest_end % STPK_ALIGN)) % STPK_ALIGN;
         let data_start = manifest_end + pad;
         if data_start > bytes.len() {
@@ -1695,6 +1992,37 @@ impl StpkFile {
             ));
         }
         let data_blob = bytes[data_start..].to_vec();
+
+        let tokenizer = if let Some(tb) = root.get("tokenizer_blob")
+            && let (Some(off), Some(len)) = (
+                tb.get("offset").and_then(JsonValue::as_u64),
+                tb.get("byte_len").and_then(JsonValue::as_u64),
+            ) {
+            let off_u = off as usize;
+            let len_u = len as usize;
+            let end_u = off_u.checked_add(len_u).ok_or_else(|| {
+                RuntimeError::InvalidArgument(".stpk tokenizer_blob overflow".to_owned())
+            })?;
+            if end_u > data_blob.len() {
+                return Err(RuntimeError::InvalidArgument(
+                    ".stpk tokenizer_blob out of bounds".to_owned(),
+                ));
+            }
+            BpeTokenizer::from_binary_blob(&data_blob[off_u..end_u])?
+        } else {
+            let mut merges = Vec::new();
+            if let Some(arr) = root.get("bpe_merges").and_then(JsonValue::as_array) {
+                for item in arr {
+                    if let Some(pair) = item.as_array()
+                        && pair.len() == 2
+                        && let (Some(a), Some(b)) = (pair[0].as_u64(), pair[1].as_u64())
+                    {
+                        merges.push((a as u32, b as u32));
+                    }
+                }
+            }
+            BpeTokenizer::from_merges(merges)?
+        };
 
         let mut entries = BTreeMap::new();
         let tensors_obj = root
@@ -1825,6 +2153,18 @@ impl StpkFile {
                 }
                 out
             }
+            StpkEncoding::RawBf16 => {
+                if !slice.len().is_multiple_of(2) {
+                    return Err(RuntimeError::InvalidArgument(
+                        "RawBf16 byte len not multiple of 2".to_owned(),
+                    ));
+                }
+                let mut out = Vec::with_capacity(slice.len() / 2);
+                for &ch in slice.as_chunks::<2>().0 {
+                    out.push(Bf16::from_bits(u16::from_le_bytes(ch)).to_f32());
+                }
+                out
+            }
             StpkEncoding::W4Group128 | StpkEncoding::DFlash2W4 => {
                 let m = deserialize_w4(slice)?;
                 decode_w4_f32(&m)
@@ -1884,5 +2224,62 @@ impl StpkFile {
             )));
         }
         deserialize_w5(&self.data_blob[ent.offset..ent.offset + ent.byte_len])
+    }
+
+    /// Decode a raw BF16 or `strata_zip_bf16` tensor directly to `Vec<u16>` BF16 bits without FP32 expansion.
+    pub fn decode_bf16_bits(&self, name: &str) -> Result<Vec<u16>, RuntimeError> {
+        let ent = self.entries.get(name).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("tensor `{name}` not found in .stpk"))
+        })?;
+        let slice = &self.data_blob[ent.offset..ent.offset + ent.byte_len];
+        match ent.encoding {
+            StpkEncoding::RawBf16 => {
+                if !slice.len().is_multiple_of(2) {
+                    return Err(RuntimeError::InvalidArgument(
+                        "RawBf16 byte len not multiple of 2".to_owned(),
+                    ));
+                }
+                Ok(slice
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&ch| u16::from_le_bytes(ch))
+                    .collect())
+            }
+            StpkEncoding::StrataZipBf16 => {
+                let rans = deserialize_rans(slice)?;
+                Ok(rans.decode_cpu())
+            }
+            _ => {
+                let f32s = self.decode_tensor_f32(name)?;
+                Ok(f32s
+                    .into_iter()
+                    .map(|v| Bf16::from_f32(v).to_bits())
+                    .collect())
+            }
+        }
+    }
+
+    /// Decode a raw F16 tensor directly to `Vec<u16>` FP16 bits without FP32 expansion.
+    pub fn decode_f16_bits(&self, name: &str) -> Result<Vec<u16>, RuntimeError> {
+        let ent = self.entries.get(name).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("tensor `{name}` not found in .stpk"))
+        })?;
+        let slice = &self.data_blob[ent.offset..ent.offset + ent.byte_len];
+        if ent.encoding == StpkEncoding::RawF16 {
+            if !slice.len().is_multiple_of(2) {
+                return Err(RuntimeError::InvalidArgument(
+                    "RawF16 byte len not multiple of 2".to_owned(),
+                ));
+            }
+            return Ok(slice
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&ch| u16::from_le_bytes(ch))
+                .collect());
+        }
+        let f32s = self.decode_tensor_f32(name)?;
+        Ok(f32s.into_iter().map(f32_to_f16_bits).collect())
     }
 }

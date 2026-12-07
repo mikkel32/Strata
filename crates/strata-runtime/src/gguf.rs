@@ -35,7 +35,13 @@ pub const KVALUES_IQ4NL: [i8; 16] = [
 pub enum GgufTensorType {
     F32,
     F16,
+    Q4_0,
+    Q4_1,
+    Q5_0,
+    Q5_1,
     Q8_0,
+    Q2K,
+    Q3K,
     Q4K,
     Q5K,
     Q6K,
@@ -48,7 +54,13 @@ impl GgufTensorType {
         match id {
             0 => Ok(Self::F32),
             1 => Ok(Self::F16),
+            2 => Ok(Self::Q4_0),
+            3 => Ok(Self::Q4_1),
+            6 => Ok(Self::Q5_0),
+            7 => Ok(Self::Q5_1),
             8 => Ok(Self::Q8_0),
+            10 => Ok(Self::Q2K),
+            11 => Ok(Self::Q3K),
             12 => Ok(Self::Q4K),
             13 => Ok(Self::Q5K),
             14 => Ok(Self::Q6K),
@@ -65,7 +77,13 @@ impl GgufTensorType {
         match self {
             Self::F32 => 0,
             Self::F16 => 1,
+            Self::Q4_0 => 2,
+            Self::Q4_1 => 3,
+            Self::Q5_0 => 6,
+            Self::Q5_1 => 7,
             Self::Q8_0 => 8,
+            Self::Q2K => 10,
+            Self::Q3K => 11,
             Self::Q4K => 12,
             Self::Q5K => 13,
             Self::Q6K => 14,
@@ -78,8 +96,8 @@ impl GgufTensorType {
     pub const fn block_elems(self) -> usize {
         match self {
             Self::F32 | Self::F16 | Self::Bf16 => 1,
-            Self::Q8_0 => 32,
-            Self::Q4K | Self::Q5K | Self::Q6K | Self::Iq4Xs => 256,
+            Self::Q4_0 | Self::Q4_1 | Self::Q5_0 | Self::Q5_1 | Self::Q8_0 => 32,
+            Self::Q2K | Self::Q3K | Self::Q4K | Self::Q5K | Self::Q6K | Self::Iq4Xs => 256,
         }
     }
 
@@ -88,7 +106,13 @@ impl GgufTensorType {
         match self {
             Self::F32 => 4,
             Self::F16 | Self::Bf16 => 2,
+            Self::Q4_0 => 18,
+            Self::Q4_1 => 20,
+            Self::Q5_0 => 22,
+            Self::Q5_1 => 24,
             Self::Q8_0 => 34,
+            Self::Q2K => 84,
+            Self::Q3K => 110,
             Self::Q4K => 144,
             Self::Q5K => 176,
             Self::Q6K => 210,
@@ -155,6 +179,42 @@ impl GgufValue {
             | Self::F64(_) => None,
         }
     }
+
+    #[must_use]
+    pub fn as_f32(&self) -> Option<f32> {
+        match *self {
+            Self::F32(v) => Some(v),
+            Self::F64(v) => Some(v as f32),
+            Self::U8(v) => Some(f32::from(v)),
+            Self::I8(v) => Some(f32::from(v)),
+            Self::U16(v) => Some(f32::from(v)),
+            Self::I16(v) => Some(f32::from(v)),
+            Self::U32(v) => Some(v as f32),
+            Self::I32(v) => Some(v as f32),
+            Self::U64(v) => Some(v as f32),
+            Self::I64(v) => Some(v as f32),
+            Self::Bool(_) | Self::String(_) | Self::Array(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_array(&self) -> Option<&[GgufValue]> {
+        match self {
+            Self::Array(arr) => Some(arr.as_slice()),
+            Self::U8(_)
+            | Self::I8(_)
+            | Self::U16(_)
+            | Self::I16(_)
+            | Self::U32(_)
+            | Self::I32(_)
+            | Self::F32(_)
+            | Self::Bool(_)
+            | Self::String(_)
+            | Self::U64(_)
+            | Self::I64(_)
+            | Self::F64(_) => None,
+        }
+    }
 }
 
 /// Parsed tensor descriptor & payload inside a GGUF file.
@@ -211,6 +271,62 @@ impl GgufTensor {
                     *dst = Bf16::from_bits(u16::from_le_bytes(src)).to_f32();
                 }
             }
+            GgufTensorType::Q4_0 => {
+                for b in 0..n_blocks {
+                    let blk = &self.raw_bytes[b * 18..(b + 1) * 18];
+                    let d = f16_bits_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                    for j in 0..16 {
+                        let lo = i32::from(blk[2 + j] & 0x0f) - 8;
+                        let hi = i32::from(blk[2 + j] >> 4) - 8;
+                        out[b * 32 + j] = d * (lo as f32);
+                        out[b * 32 + 16 + j] = d * (hi as f32);
+                    }
+                }
+            }
+            GgufTensorType::Q4_1 => {
+                for b in 0..n_blocks {
+                    let blk = &self.raw_bytes[b * 20..(b + 1) * 20];
+                    let d = f16_bits_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                    let m = f16_bits_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                    for j in 0..16 {
+                        let lo = f32::from(blk[4 + j] & 0x0f);
+                        let hi = f32::from(blk[4 + j] >> 4);
+                        out[b * 32 + j] = d * lo + m;
+                        out[b * 32 + 16 + j] = d * hi + m;
+                    }
+                }
+            }
+            GgufTensorType::Q5_0 => {
+                for b in 0..n_blocks {
+                    let blk = &self.raw_bytes[b * 22..(b + 1) * 22];
+                    let d = f16_bits_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                    let qh = u32::from_le_bytes([blk[2], blk[3], blk[4], blk[5]]);
+                    for j in 0..16 {
+                        let xh0 = ((qh >> j) & 1) << 4;
+                        let xh1 = ((qh >> (j + 16)) & 1) << 4;
+                        let x0 = (u32::from(blk[6 + j] & 0x0f) | xh0) as i32 - 16;
+                        let x1 = (u32::from(blk[6 + j] >> 4) | xh1) as i32 - 16;
+                        out[b * 32 + j] = d * (x0 as f32);
+                        out[b * 32 + 16 + j] = d * (x1 as f32);
+                    }
+                }
+            }
+            GgufTensorType::Q5_1 => {
+                for b in 0..n_blocks {
+                    let blk = &self.raw_bytes[b * 24..(b + 1) * 24];
+                    let d = f16_bits_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                    let m = f16_bits_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                    let qh = u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]);
+                    for j in 0..16 {
+                        let xh0 = ((qh >> j) & 1) << 4;
+                        let xh1 = ((qh >> (j + 16)) & 1) << 4;
+                        let x0 = (u32::from(blk[8 + j] & 0x0f) | xh0) as f32;
+                        let x1 = (u32::from(blk[8 + j] >> 4) | xh1) as f32;
+                        out[b * 32 + j] = d * x0 + m;
+                        out[b * 32 + 16 + j] = d * x1 + m;
+                    }
+                }
+            }
             GgufTensorType::Q8_0 => {
                 for b in 0..n_blocks {
                     let blk = &self.raw_bytes[b * 34..(b + 1) * 34];
@@ -218,6 +334,22 @@ impl GgufTensor {
                     for j in 0..32 {
                         out[b * 32 + j] = d * f32::from(blk[2 + j] as i8);
                     }
+                }
+            }
+            GgufTensorType::Q2K => {
+                for b in 0..n_blocks {
+                    dequant_q2_k_block(
+                        &self.raw_bytes[b * 84..(b + 1) * 84],
+                        &mut out[b * 256..(b + 1) * 256],
+                    );
+                }
+            }
+            GgufTensorType::Q3K => {
+                for b in 0..n_blocks {
+                    dequant_q3_k_block(
+                        &self.raw_bytes[b * 110..(b + 1) * 110],
+                        &mut out[b * 256..(b + 1) * 256],
+                    );
                 }
             }
             GgufTensorType::Q4K => {
@@ -254,6 +386,79 @@ impl GgufTensor {
             }
         }
         Ok(out)
+    }
+}
+
+fn dequant_q2_k_block(blk: &[u8], out: &mut [f32]) {
+    let scales = &blk[0..16];
+    let qs = &blk[16..80];
+    let d = f16_bits_to_f32(u16::from_le_bytes([blk[80], blk[81]]));
+    let dmin = f16_bits_to_f32(u16::from_le_bytes([blk[82], blk[83]]));
+    let mut y_off = 0usize;
+    let mut is = 0usize;
+    for n in 0..2 {
+        let q = &qs[n * 32..(n + 1) * 32];
+        for shift in [0u8, 2, 4, 6] {
+            let sc1 = scales[is];
+            let dl1 = d * f32::from(sc1 & 0x0f);
+            let ml1 = dmin * f32::from(sc1 >> 4);
+            for l in 0..16 {
+                out[y_off + l] = dl1 * f32::from((q[l] >> shift) & 3) - ml1;
+            }
+            let sc2 = scales[is + 1];
+            let dl2 = d * f32::from(sc2 & 0x0f);
+            let ml2 = dmin * f32::from(sc2 >> 4);
+            for l in 0..16 {
+                out[y_off + 16 + l] = dl2 * f32::from((q[16 + l] >> shift) & 3) - ml2;
+            }
+            y_off += 32;
+            is += 2;
+        }
+    }
+}
+
+fn dequant_q3_k_block(blk: &[u8], out: &mut [f32]) {
+    let hmask = &blk[0..32];
+    let qs = &blk[32..96];
+    let sc_bytes = &blk[96..108];
+    let d_all = f16_bits_to_f32(u16::from_le_bytes([blk[108], blk[109]]));
+    let mut scales = [0i8; 16];
+    for j in 0..4 {
+        let lo = sc_bytes[j] & 0x0f;
+        let hi = (sc_bytes[8 + j] & 0x03) << 4;
+        scales[j] = ((lo | hi) as i8) - 32;
+        let lo2 = sc_bytes[j + 4] & 0x0f;
+        let hi2 = ((sc_bytes[8 + j] >> 2) & 0x03) << 4;
+        scales[j + 4] = ((lo2 | hi2) as i8) - 32;
+        let lo3 = sc_bytes[j] >> 4;
+        let hi3 = ((sc_bytes[8 + j] >> 4) & 0x03) << 4;
+        scales[j + 8] = ((lo3 | hi3) as i8) - 32;
+        let lo4 = sc_bytes[j + 4] >> 4;
+        let hi4 = ((sc_bytes[8 + j] >> 6) & 0x03) << 4;
+        scales[j + 12] = ((lo4 | hi4) as i8) - 32;
+    }
+    let mut y_off = 0usize;
+    let mut is = 0usize;
+    let mut m: u8 = 1;
+    for n in 0..2 {
+        let q = &qs[n * 32..(n + 1) * 32];
+        for shift in [0u8, 2, 4, 6] {
+            let dl1 = d_all * f32::from(scales[is]);
+            for l in 0..16 {
+                let q2 = i32::from((q[l] >> shift) & 3);
+                let h = if (hmask[l] & m) != 0 { 0 } else { 4 };
+                out[y_off + l] = dl1 * ((q2 - h) as f32);
+            }
+            let dl2 = d_all * f32::from(scales[is + 1]);
+            for l in 0..16 {
+                let q2 = i32::from((q[16 + l] >> shift) & 3);
+                let h = if (hmask[16 + l] & m) != 0 { 0 } else { 4 };
+                out[y_off + 16 + l] = dl2 * ((q2 - h) as f32);
+            }
+            y_off += 32;
+            is += 2;
+            m = m.wrapping_shl(1);
+        }
     }
 }
 

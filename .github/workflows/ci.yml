@@ -60,7 +60,7 @@ jobs:
               if "workspace = true" not in toml:
                   print(f"FAIL: crate {crate_dir.name} does not inherit workspace lints")
                   sys.exit(1)
-          print("OK: zero stubs & #![forbid(unsafe_code)] inheritance verified.")
+          print("OK: zero stubs & #![forbid(unsafe_code)] inheritance verified across all 13 compiler/CLI/LSP/serve crates.")
           PY
 
       - name: Check Rust formatting
@@ -119,7 +119,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run library, compiler & serving crate tests
+      - name: Run library, 4-backend compiler & serving crate tests
         run: cargo test --workspace --exclude strata-cli
 
       - name: Run CPU-compatible strata-cli integration tests
@@ -144,11 +144,21 @@ jobs:
           --test m50_w4a16_sampler_hetero
           --test m51_dflash2_spec_megakernel
           --test m52_loader_pack_serve
+          --test m56_universal_model_zoo
+          --test m61_metal4_codegen
+
+      - name: Run CPU-compatible M62-M64 SPIR-V, PipeLink & Language 2.0 tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p strata-cli --test m62_spirv_and_cpu m62_cli_compile_spirv_and_run_cpu_and_multicore_simd_perf
+          cargo test -p strata-cli --test m63_evolve_pipelink_fences m63_pipelink_
+          cargo test -p strata-cli --test m64_lang2_and_doctor m64_lang2_
 
       - name: Build CLI, LSP, Serving Engine & C-ABI cdylib
         run: cargo build -p strata-cli -p strata-lsp -p strata-serve -p strata-py
 
-      - name: Run end-to-end CLI smoke & PTX invariants
+      - name: Run end-to-end CLI smoke, 4-backend & PTX invariants
         shell: bash
         run: |
           set -euo pipefail
@@ -157,6 +167,8 @@ jobs:
             STRATA="./target/debug/strata.exe"
           fi
 
+          "$STRATA" --version
+          "$STRATA" doctor --json
           "$STRATA" check examples/matmul.str
           "$STRATA" check examples/dinov3_block_native.str
           "$STRATA" check examples/hybrid_moe_block_native.str
@@ -168,6 +180,8 @@ jobs:
           "$STRATA" roofline examples/matmul.str --fn matmul_silu_bf16 --target m6-32gb --dims M=4096,K=4096,N=4096 > /dev/null
           "$STRATA" roofline examples/moe_ep_distributed.str --fn ep_moe_distributed_loss --target h100 --world-size 4 --nvlink > /dev/null
           "$STRATA" opt examples/matmul.str --tile --target h100 --dims M=4096,K=4096,N=4096 > /dev/null
+          "$STRATA" compile examples/matmul.str --target m6-metal4 > /dev/null
+          "$STRATA" compile examples/matmul.str --target spirv-coopmat -o ./target/matmul_ci.spv
           "$STRATA" run examples/moe_jagged.str --device cpu > /dev/null
           "$STRATA" grad examples/moe_jagged.str --fn moe_loss > /dev/null
           "$STRATA" emit-ptx examples/matmul.str --target sm_80 --dims M=4096,K=4096,N=4096 > /dev/null
@@ -210,3 +224,5 @@ jobs:
 
           python tools/headless_cloud.py --local-check --dry-run
           python tools/bench_qwen4_cloud.py --local-check --dry-run
+          python tools/bench_macos_metal4.py --local-check --dry-run
+          python tools/strata_cloud_arena.py --local-check --dry-run

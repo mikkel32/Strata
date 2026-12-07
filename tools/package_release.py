@@ -28,7 +28,7 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 
 def platform_tag() -> str:
@@ -91,7 +91,7 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         f"Metadata-Version: 2.1\n"
         f"Name: strata-torch\n"
         f"Version: {VERSION}\n"
-        f"Summary: Zero-copy PyTorch custom_op & torch.compile(backend='strata') bridge for Strata v1.0.0 Project OMNISCIENCE\n"
+        f"Summary: Zero-copy PyTorch custom_op & torch.compile(backend='strata') bridge for Strata v1.0.1 Battle-Tested\n"
         f"License: MIT\n"
         f"Requires-Python: >=3.9\n"
         f"\n"

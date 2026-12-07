@@ -1089,3 +1089,25 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Workspace bumped cleanly to `version = "1.0.0"` across all 15 Rust crates, `strata --version`, `strata-serve --version`, `strata-lsp`, `python/strata_torch/pyproject.toml`, and `editors/vscode-strata/package.json` (TextMate grammar updated with `@target` & `static_assert`).
   - Verified SHA-256 `dist/` release artifacts: `strata.exe`, `strata-lsp.exe`, `strata-serve.exe`, `strata_py.dll`, `strata_torch-1.0.0-py3-none-win_amd64.whl` (bundling all 16 Python modules + `strata_py.dll` with verified PEP 427 `RECORD`), `strata-lang-1.0.0.vsix`, and `SHA256SUMS.txt`.
   - Live `pip install --force-reinstall --no-deps dist/strata_torch-1.0.0-py3-none-win_amd64.whl` verified end-to-end with `torch.compile(..., backend="strata")` and `dist/strata.exe doctor`.
+
+
+## 68. `v1.0.1-battle-tested` — Real Third-Party Checkpoint Reality Contact & GPU Dense LLM Serving
+
+- **Real Open-Weight Tokenizer & Binary `.stpk` Embedding (`crates/strata-runtime/src/bpe.rs`, `bpe_hf.rs`, `json_mini.rs`, `model_loader.rs`):**
+  - Fixed RFC 8259 UTF-16 surrogate pair decoding (`\uD800..\uDBFF` + `\uDC00..\uDFFF`) in `json_mini.rs`.
+  - Added full zero-dependency HuggingFace `tokenizer.json` (GPT-2/Qwen2/Llama-3 ByteLevel BPE, exact regex-equivalent pre-tokenizer with Qwen2 single-digit `\p{N}` vs Llama-3 `\p{N}{1,3}` detection, longest-first atomic `added_tokens`, special-token filtering) AND embedded GGUF `tokenizer.ggml.*` (`gpt2` ByteLevel + `llama` SentencePiece) extraction.
+  - Serializes full HF/GGUF tokenizers inside 64B-aligned `.stpk` bundles via compact binary `STTK0001` (`tokenizer_blob`, `< 15 ms` load for 151,936-token vocab) while remaining 100% backward compatible with `strata-bpe-v1`.
+- **Expanded GGUF v3 & Lossless BF16/F16 `.stpk` Packing (`gguf.rs`, `model_loader.rs`):**
+  - Added exact llama.cpp dequantizers for `Q4_0` (2), `Q4_1` (3), `Q5_0` (6 — used on 133/291 tensors in official `qwen2.5-0.5b-instruct-q4_k_m.gguf`), `Q5_1` (7), `Q2_K` (10), and `Q3_K` (11).
+  - Fixed `ModelArchConfig::from_hf_json` & `from_gguf` for dense `num_experts = 0`, `tie_word_embeddings`, `bos_token_id`, multi-ID `eos_token_id` + sibling `generation_config.json`, `{arch}.rope.freq_base` (`1,000,000.0`), `{arch}.attention.layer_norm_rms_epsilon`, `{arch}.attention.key_length`, `vocab_size` fallback (`tokenizer.ggml.tokens.len()` / `token_embd.weight`), GGUF `attn_{q,k,v,output}.bias` normalization, and preserving GGUF `output.weight` in `RawF16` under `qwen4-full-quality`.
+  - Added `StpkEncoding::RawBf16` (`"raw_bf16"`) for bit-exact `0.00e0` 2-byte/param BF16 packing + streaming `BufWriter` `.stpk` writes.
+- **Zero-Spill GPU Dense LLM Decode Suite & Unified `strata-serve` (`emit_llm_decode.rs`, `gpu_llm.rs`, `strata-serve`):**
+  - 12 pure-Rust zero-spill PTX kernels (`strata_rt_llm_*`, verified 0-spill ELF64 CUBINs across all 6 arches `sm_75..sm_100a`) powering a `Send + Sync` worker-thread `GpuDenseLlmHandle` in `strata-runtime` (keeping `strata-serve` `#![forbid(unsafe_code)]`).
+  - Eliminated broken legacy `LoadedWeights` in `StrataServeEngine`; wired real `GpuDenseLlmHandle` + multi-core `LoadedFamilyModel` with Qwen2/Llama attention biases, zero-duplication tied `lm_head`, ChatML / Llama-3 / Gemma chat templates, EOS stop-token termination (`finish_reason = "stop"`), custom `stop` sequences, and built-in exact GPU KV prefix reuse.
+- **Live Real Third-Party Checkpoints Verified on RTX 2070 SUPER (`bench/results/v101_real_checkpoints.json`):**
+  - `Qwen/Qwen2.5-0.5B-Instruct` BF16 Lossless (`991.1 MiB VRAM`): `max_abs_err = 0.00002`, `cosine = 1.000000`, `KL = 0.00000`, `11/11 (100%)` greedy parity vs PyTorch, `99.4 tok/s` live localhost SSE (`329 -> 121 ms` warm prefix TTFT).
+  - `Qwen/Qwen2.5-0.5B-Instruct` Qwen4-FQ W4+W5 (`497.0 MiB VRAM`): `11/11 (100%)` greedy parity, `108.4 tok/s` live localhost SSE.
+  - `qwen2.5-0.5b-instruct-q4_k_m.gguf` (`756.7 MiB VRAM`): live localhost SSE at `198.8 tok/s` (`161 -> 58 ms` warm prefix TTFT).
+  - `Qwen/Qwen2.5-1.5B-Instruct` BF16 Lossless (`3,057.4 MiB VRAM`): `max_abs_err = 0.00005`, `cosine = 1.000000`, `KL = 0.00000`, `9/9 (100%)` greedy parity vs PyTorch, `59.1 tok/s` live localhost SSE.
+  - `Qwen/Qwen2.5-1.5B-Instruct` Qwen4-FQ W4+W5 (`1,248.6 MiB VRAM`, `2.45×` VRAM cut): `cosine = 0.9546`, `KL = 0.0792`, `109.3 tok/s` live localhost SSE (`242 -> 87 ms` warm prefix TTFT).
+- **Pillar 1 Audit & Cloud Arena Fixes:** Upgraded `universal_crucible_v1.py` Pillar 1 to audit 40 distinct layers (`0 B` aliased) and explicitly disclose the true distinct 40L multi-tier throughput (`38.3 tok/s` @ `25.0%` cold-expert miss rate) separately from the 8-bank kernel ceiling; fixed `tools/strata_cloud_arena.py --gpu l4 --suite all` & `tools/bench_qwen4_cloud.py --tp`.

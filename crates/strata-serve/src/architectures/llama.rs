@@ -4,8 +4,8 @@ use strata_runtime::RuntimeError;
 use strata_runtime::model_loader::{ModelArchConfig, StpkFile};
 
 use super::{
-    FamilyState, apply_rope_half, load_norm_or_ones, load_tensor_opt, load_tensor_or_det, matvec,
-    rmsnorm, silu,
+    FamilyState, add_bias_opt, apply_rope_half, load_norm_or_ones, load_tensor_opt,
+    load_tensor_or_det, matvec, rmsnorm, silu,
 };
 
 #[derive(Debug)]
@@ -35,6 +35,10 @@ struct LlamaLayer {
     w_k: Vec<f32>,
     w_v: Vec<f32>,
     w_o: Vec<f32>,
+    b_q: Option<Vec<f32>>,
+    b_k: Option<Vec<f32>>,
+    b_v: Option<Vec<f32>>,
+    b_o: Option<Vec<f32>>,
     q_norm: Option<Vec<f32>>,
     k_norm: Option<Vec<f32>>,
     ffn: LlamaFfn,
@@ -49,7 +53,7 @@ pub struct LlamaModel {
     d_h: usize,
     embed: Vec<f32>,
     norm_f: Vec<f32>,
-    lm_head: Vec<f32>,
+    lm_head: Option<Vec<f32>>,
     layers: Vec<LlamaLayer>,
 }
 
@@ -74,16 +78,7 @@ impl LlamaModel {
             101,
         );
         let norm_f = load_norm_or_ones(stpk, &["model.norm.weight".to_owned()], d);
-        let lm_head = load_tensor_or_det(
-            stpk,
-            &[
-                "lm_head.weight".to_owned(),
-                "model.embed_tokens.weight".to_owned(),
-            ],
-            v * d,
-            d,
-            202,
-        );
+        let lm_head = load_tensor_opt(stpk, &["lm_head.weight".to_owned()], v * d);
 
         let mut layers = Vec::with_capacity(n_layers);
         for l in 0..n_layers {
@@ -124,6 +119,26 @@ impl LlamaModel {
                 d * n_q * d_h,
                 n_q * d_h,
                 4000 + l as u64,
+            );
+            let b_q = load_tensor_opt(
+                stpk,
+                &[format!("model.layers.{l}.self_attn.q_proj.bias")],
+                n_q * d_h,
+            );
+            let b_k = load_tensor_opt(
+                stpk,
+                &[format!("model.layers.{l}.self_attn.k_proj.bias")],
+                n_kv * d_h,
+            );
+            let b_v = load_tensor_opt(
+                stpk,
+                &[format!("model.layers.{l}.self_attn.v_proj.bias")],
+                n_kv * d_h,
+            );
+            let b_o = load_tensor_opt(
+                stpk,
+                &[format!("model.layers.{l}.self_attn.o_proj.bias")],
+                d,
             );
             let q_norm = if cfg.qk_norm {
                 Some(load_norm_or_ones(
@@ -257,6 +272,10 @@ impl LlamaModel {
                 w_k,
                 w_v,
                 w_o,
+                b_q,
+                b_k,
+                b_v,
+                b_o,
                 q_norm,
                 k_norm,
                 ffn,
@@ -282,7 +301,7 @@ impl LlamaModel {
 
     pub fn forward_token(&self, tok: u32, pos: usize, state: &mut FamilyState) {
         let d = self.cfg.hidden_size;
-        let eps = self.cfg.rms_norm_eps.max(1e-6);
+        let eps = self.cfg.rms_norm_eps.max(1e-12);
         let theta = self.cfg.rope_theta.max(10.0);
         let gqa_group = (self.n_q / self.n_kv).max(1);
         let scale = 1.0_f32 / (self.d_h as f32).sqrt();
@@ -308,8 +327,11 @@ impl LlamaModel {
                 &mut state.normed,
             );
             matvec(&layer.w_q, &state.normed, &mut q, self.n_q * self.d_h, d);
+            add_bias_opt(&mut q, layer.b_q.as_deref());
             matvec(&layer.w_k, &state.normed, &mut k, self.n_kv * self.d_h, d);
+            add_bias_opt(&mut k, layer.b_k.as_deref());
             matvec(&layer.w_v, &state.normed, &mut v, self.n_kv * self.d_h, d);
+            add_bias_opt(&mut v, layer.b_v.as_deref());
 
             for h in 0..self.n_q {
                 let qh = &mut q[h * self.d_h..(h + 1) * self.d_h];
@@ -373,6 +395,7 @@ impl LlamaModel {
                 }
             }
             matvec(&layer.w_o, &attn, &mut o_out, d, self.n_q * self.d_h);
+            add_bias_opt(&mut o_out, layer.b_o.as_deref());
             for (h_val, &o_val) in state.hidden.iter_mut().zip(&o_out) {
                 *h_val += o_val;
             }
@@ -452,8 +475,9 @@ impl LlamaModel {
         }
 
         rmsnorm(&state.hidden, &self.norm_f, eps, false, &mut state.normed);
+        let lm_w = self.lm_head.as_deref().unwrap_or(&self.embed);
         matvec(
-            &self.lm_head,
+            lm_w,
             &state.normed,
             &mut state.logits,
             self.cfg.vocab_size,

@@ -275,23 +275,75 @@ pub(crate) fn rmsnorm(x: &[f32], w: &[f32], eps: f32, add_one: bool, out: &mut [
     }
 }
 
-/// Exact FP32 matrix-vector product `out[rows] = W[rows, cols] @ x[cols]`.
+/// Exact FP32 matrix-vector product `out[rows] = W[rows, cols] @ x[cols]` (multi-core for large mats).
 pub(crate) fn matvec(w: &[f32], x: &[f32], out: &mut [f32], rows: usize, cols: usize) {
-    for r in 0..rows {
-        let row = &w[r * cols..(r + 1) * cols];
-        let mut acc = 0.0_f32;
-        for c in 0..cols {
-            acc += row[c] * x[c];
+    // Only fork scoped OS threads when work per call is large enough (>= 1M MACs) to amortize
+    // thread creation; small/medium matrices run much faster single-threaded (especially under
+    // 64-stream concurrent HTTP serving where spawning per-matmul threads causes severe oversubscription).
+    if rows * cols >= 1_048_576 && rows >= 256 {
+        let threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .clamp(1, 16)
+            .min(rows / 64);
+        if threads > 1 {
+            let chunk_rows = rows.div_ceil(threads);
+            std::thread::scope(|s| {
+                for (t_idx, out_chunk) in out[..rows].chunks_mut(chunk_rows).enumerate() {
+                    let row_start = t_idx * chunk_rows;
+                    let w_slice = &w[row_start * cols..(row_start + out_chunk.len()) * cols];
+                    s.spawn(move || {
+                        matvec_range(w_slice, x, out_chunk, cols);
+                    });
+                }
+            });
+            return;
         }
-        out[r] = acc;
+    }
+    matvec_range(&w[..rows * cols], x, &mut out[..rows], cols);
+}
+
+#[inline]
+fn matvec_range(w_slice: &[f32], x: &[f32], out_chunk: &mut [f32], cols: usize) {
+    let n4 = cols & !3;
+    for (local_r, dst) in out_chunk.iter_mut().enumerate() {
+        let row = &w_slice[local_r * cols..(local_r + 1) * cols];
+        let mut acc0 = 0.0_f32;
+        let mut acc1 = 0.0_f32;
+        let mut acc2 = 0.0_f32;
+        let mut acc3 = 0.0_f32;
+        let mut c = 0;
+        while c < n4 {
+            acc0 += row[c] * x[c];
+            acc1 += row[c + 1] * x[c + 1];
+            acc2 += row[c + 2] * x[c + 2];
+            acc3 += row[c + 3] * x[c + 3];
+            c += 4;
+        }
+        let mut acc = (acc0 + acc1) + (acc2 + acc3);
+        while c < cols {
+            acc += row[c] * x[c];
+            c += 1;
+        }
+        *dst = acc;
+    }
+}
+
+/// Add an optional bias vector in-place (`out[i] += bias[i]`).
+pub(crate) fn add_bias_opt(out: &mut [f32], bias: Option<&[f32]>) {
+    if let Some(b) = bias {
+        for (dst, &bv) in out.iter_mut().zip(b.iter()) {
+            *dst += bv;
+        }
     }
 }
 
 /// Apply standard half-split Rotary Position Embedding (RoPE) in place on `vec[0..rot_dim]`.
 pub(crate) fn apply_rope_half(vec: &mut [f32], rot_dim: usize, pos: usize, theta: f32) {
     let half = rot_dim / 2;
+    let theta_f64 = f64::from(theta);
     for i in 0..half {
-        let freq = 1.0_f32 / theta.powf((2 * i) as f32 / (rot_dim as f32));
+        let freq = (1.0_f64 / theta_f64.powf((2 * i) as f64 / (rot_dim as f64))) as f32;
         let angle = (pos as f32) * freq;
         let (s, c) = angle.sin_cos();
         let x0 = vec[i];

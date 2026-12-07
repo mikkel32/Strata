@@ -180,6 +180,14 @@ fn handle_connection(mut stream: TcpStream, engine: &StrataServeEngine) {
             m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
             m.insert("model".to_owned(), JsonValue::Str(engine.model_id.clone()));
             m.insert(
+                "backend".to_owned(),
+                JsonValue::Str(engine.backend_summary()),
+            );
+            m.insert(
+                "vram_bytes".to_owned(),
+                JsonValue::Int(engine.gpu_vram_bytes() as i64),
+            );
+            m.insert(
                 "active_slots".to_owned(),
                 JsonValue::Int(engine.active_slots() as i64),
             );
@@ -234,46 +242,130 @@ fn handle_connection(mut stream: TcpStream, engine: &StrataServeEngine) {
     }
 }
 
-fn extract_prompt_from_messages(json: &JsonValue) -> String {
-    let mut prompt = String::new();
+fn extract_message_content(msg: &JsonValue) -> String {
+    let mut out = String::new();
+    if let Some(s) = msg.get("content").and_then(JsonValue::as_str) {
+        out.push_str(s);
+    } else if let Some(blocks) = msg.get("content").and_then(JsonValue::as_array) {
+        for b in blocks {
+            if let Some(t) = b.get("text").and_then(JsonValue::as_str) {
+                out.push_str(t);
+            } else if let Some(img_obj) = b.get("image_url") {
+                let url_opt = img_obj
+                    .as_str()
+                    .or_else(|| img_obj.get("url").and_then(JsonValue::as_str));
+                if let Some(url) = url_opt
+                    && let Ok(enc) = crate::multimodal::ingest_openai_image_url(url, 224, 6, 64)
+                {
+                    out.push_str(&enc.cache_key_marker);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn extract_prompt_from_messages(json: &JsonValue, engine: &StrataServeEngine) -> String {
+    if let Some(p) = json.get("prompt").and_then(JsonValue::as_str)
+        && json.get("messages").is_none()
+    {
+        return p.to_owned();
+    }
+
+    let tok = &engine.tokenizer;
+    let is_chatml = tok.token_id("<|im_start|>").is_some() && tok.token_id("<|im_end|>").is_some();
+    let is_llama3 = !is_chatml
+        && tok.token_id("<|start_header_id|>").is_some()
+        && tok.token_id("<|eot_id|>").is_some();
+    let is_gemma = !is_chatml
+        && !is_llama3
+        && tok.token_id("<start_of_turn>").is_some()
+        && tok.token_id("<end_of_turn>").is_some();
+
+    let mut pairs: Vec<(String, String)> = Vec::new();
     if let Some(sys) = json.get("system").and_then(JsonValue::as_str) {
-        prompt.push_str("system: ");
-        prompt.push_str(sys);
-        prompt.push('\n');
+        pairs.push(("system".to_owned(), sys.to_owned()));
     }
     if let Some(msgs) = json.get("messages").and_then(JsonValue::as_array) {
         for msg in msgs {
             let role = msg
                 .get("role")
                 .and_then(JsonValue::as_str)
-                .unwrap_or("user");
+                .unwrap_or("user")
+                .to_owned();
+            pairs.push((role, extract_message_content(msg)));
+        }
+    }
+
+    let mut prompt = String::new();
+    if is_chatml {
+        let has_system = pairs.iter().any(|(r, _)| r == "system");
+        if !has_system {
+            prompt.push_str("<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n");
+        }
+        for (role, content) in &pairs {
+            prompt.push_str("<|im_start|>");
+            prompt.push_str(role);
+            prompt.push('\n');
+            prompt.push_str(content);
+            prompt.push_str("<|im_end|>\n");
+        }
+        prompt.push_str("<|im_start|>assistant\n");
+    } else if is_llama3 {
+        prompt.push_str("<|begin_of_text|>");
+        for (role, content) in &pairs {
+            prompt.push_str("<|start_header_id|>");
+            prompt.push_str(role);
+            prompt.push_str("<|end_header_id|>\n\n");
+            prompt.push_str(content);
+            prompt.push_str("<|eot_id|>");
+        }
+        prompt.push_str("<|start_header_id|>assistant<|end_header_id|>\n\n");
+    } else if is_gemma {
+        for (role, content) in &pairs {
+            let g_role = if role == "assistant" {
+                "model"
+            } else {
+                role.as_str()
+            };
+            prompt.push_str("<start_of_turn>");
+            prompt.push_str(g_role);
+            prompt.push('\n');
+            prompt.push_str(content);
+            prompt.push_str("<end_of_turn>\n");
+        }
+        prompt.push_str("<start_of_turn>model\n");
+    } else {
+        for (role, content) in &pairs {
             prompt.push_str(role);
             prompt.push_str(": ");
-            if let Some(s) = msg.get("content").and_then(JsonValue::as_str) {
-                prompt.push_str(s);
-            } else if let Some(blocks) = msg.get("content").and_then(JsonValue::as_array) {
-                for b in blocks {
-                    if let Some(t) = b.get("text").and_then(JsonValue::as_str) {
-                        prompt.push_str(t);
-                    } else if let Some(img_obj) = b.get("image_url") {
-                        let url_opt = img_obj
-                            .as_str()
-                            .or_else(|| img_obj.get("url").and_then(JsonValue::as_str));
-                        if let Some(url) = url_opt
-                            && let Ok(enc) =
-                                crate::multimodal::ingest_openai_image_url(url, 224, 6, 64)
-                        {
-                            prompt.push_str(&enc.cache_key_marker);
-                        }
+            prompt.push_str(content);
+            prompt.push('\n');
+        }
+    }
+    prompt
+}
+
+fn extract_stop_sequences(json: &JsonValue) -> Vec<String> {
+    let mut stops = Vec::new();
+    for key in ["stop", "stop_sequences"] {
+        if let Some(val) = json.get(key) {
+            if let Some(s) = val.as_str() {
+                if !s.is_empty() {
+                    stops.push(s.to_owned());
+                }
+            } else if let Some(arr) = val.as_array() {
+                for item in arr {
+                    if let Some(s) = item.as_str()
+                        && !s.is_empty()
+                    {
+                        stops.push(s.to_owned());
                     }
                 }
             }
-            prompt.push('\n');
         }
-    } else if let Some(p) = json.get("prompt").and_then(JsonValue::as_str) {
-        prompt.push_str(p);
     }
-    prompt
+    stops
 }
 
 fn extract_tools(json: &JsonValue) -> Vec<ToolSpec> {
@@ -315,13 +407,16 @@ fn extract_tools(json: &JsonValue) -> Vec<ToolSpec> {
     out
 }
 
-fn build_generate_request(json: &JsonValue) -> GenerateRequest {
-    let prompt = extract_prompt_from_messages(json);
+fn build_generate_request(
+    json: &JsonValue,
+    engine: &StrataServeEngine,
+) -> (GenerateRequest, Vec<String>) {
+    let prompt = extract_prompt_from_messages(json, engine);
     let max_tokens = json
         .get("max_tokens")
         .or_else(|| json.get("max_completion_tokens"))
         .and_then(JsonValue::as_u64)
-        .unwrap_or(32) as usize;
+        .unwrap_or(256) as usize;
     let temperature = json
         .get("temperature")
         .and_then(JsonValue::as_f64)
@@ -349,15 +444,19 @@ fn build_generate_request(json: &JsonValue) -> GenerateRequest {
         })
         .unwrap_or(ReasoningEffort::None);
     let tools = extract_tools(json);
-    GenerateRequest {
-        prompt,
-        max_tokens,
-        temperature,
-        top_p,
-        seed,
-        reasoning_effort,
-        tools,
-    }
+    let stops = extract_stop_sequences(json);
+    (
+        GenerateRequest {
+            prompt,
+            max_tokens,
+            temperature,
+            top_p,
+            seed,
+            reasoning_effort,
+            tools,
+        },
+        stops,
+    )
 }
 
 fn handle_openai_chat(stream: &mut TcpStream, engine: &StrataServeEngine, body: &str) {
@@ -388,13 +487,13 @@ fn handle_openai_chat(stream: &mut TcpStream, engine: &StrataServeEngine, body: 
         .get("stream")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
-    let gen_req = build_generate_request(&json);
+    let (gen_req, stops) = build_generate_request(&json, engine);
 
     if is_stream {
         if write_sse_headers(stream).is_err() {
             return;
         }
-        let gen_res = engine.generate_stream(&gen_req, |delta| {
+        let gen_res = engine.generate_stream_with_stops(&gen_req, &stops, |delta| {
             let mut d = BTreeMap::new();
             if delta.is_reasoning {
                 d.insert(
@@ -461,7 +560,7 @@ fn handle_openai_chat(stream: &mut TcpStream, engine: &StrataServeEngine, body: 
         return;
     }
 
-    match engine.generate_stream(&gen_req, |_| {}) {
+    match engine.generate_stream_with_stops(&gen_req, &stops, |_| {}) {
         Ok(resp) => {
             let mut msg = BTreeMap::new();
             msg.insert("role".to_owned(), JsonValue::Str("assistant".to_owned()));
@@ -595,7 +694,7 @@ fn handle_anthropic_messages(stream: &mut TcpStream, engine: &StrataServeEngine,
         .get("stream")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
-    let gen_req = build_generate_request(&json);
+    let (gen_req, stops) = build_generate_request(&json, engine);
 
     if is_stream {
         if write_sse_headers(stream).is_err() {
@@ -610,7 +709,7 @@ fn handle_anthropic_messages(stream: &mut TcpStream, engine: &StrataServeEngine,
         }
         let _ = stream.flush();
 
-        let gen_res = engine.generate_stream(&gen_req, |delta| {
+        let gen_res = engine.generate_stream_with_stops(&gen_req, &stops, |delta| {
             let mut d = BTreeMap::new();
             if delta.is_reasoning {
                 d.insert(
@@ -648,7 +747,7 @@ fn handle_anthropic_messages(stream: &mut TcpStream, engine: &StrataServeEngine,
         return;
     }
 
-    match engine.generate_stream(&gen_req, |_| {}) {
+    match engine.generate_stream_with_stops(&gen_req, &stops, |_| {}) {
         Ok(resp) => {
             let mut content = Vec::new();
             if !resp.reasoning_text.is_empty() {

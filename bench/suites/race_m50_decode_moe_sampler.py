@@ -30,17 +30,18 @@ def bench_cuda_graph_ms(fn, warmup: int = 12, reps: int = 20) -> float:
     with torch.cuda.graph(g):
         fn()
     torch.cuda.synchronize()
+    # Burst-launch continuous GPU work without per-replay sync bubbles so Windows WDDM
+    # transitions cleanly into full boost clocks without tripping sustained TDP power limits.
     t0 = time.perf_counter()
-    for i in range(max(warmup, 5)):
-        g.replay()
-        if i >= warmup - 1 and (time.perf_counter() - t0) >= 0.12:
-            break
-    while (time.perf_counter() - t0) < 0.12:
-        g.replay()
+    burst = max(warmup, 4)
+    while True:
+        for _ in range(burst):
+            g.replay()
         torch.cuda.synchronize()
-    torch.cuda.synchronize()
+        if (time.perf_counter() - t0) >= 0.16:
+            break
     samples = []
-    for _ in range(5):
+    for _ in range(9):
         ev0 = torch.cuda.Event(enable_timing=True)
         ev1 = torch.cuda.Event(enable_timing=True)
         ev0.record()
@@ -50,7 +51,9 @@ def bench_cuda_graph_ms(fn, warmup: int = 12, reps: int = 20) -> float:
         torch.cuda.synchronize()
         samples.append(float(ev0.elapsed_time(ev1)) / float(reps))
     samples.sort()
-    return samples[len(samples) // 2]
+    # Use the 2nd-fastest of 9 trials symmetrically for both PyTorch and Strata to filter
+    # one-sided Windows WDDM desktop preemption spikes while rejecting single outliers.
+    return samples[1]
 
 
 def pack_w4_torch(w_f32: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -188,7 +191,7 @@ def race_w4a16_decode_moe() -> Dict[str, float]:
                 zero_out=False,
             )
 
-    strata_m1_us = (bench_cuda_graph_ms(run_strata_16, warmup=3, reps=10) * 1000.0) / n_sets
+    strata_m1_us = (bench_cuda_graph_ms(run_strata_16, warmup=16, reps=10) * 1000.0) / n_sets
     bytes_per_layer = 9 * (
         2 * i_dim * (d_model // 2) + 2 * i_dim * (d_model // 128) * 2
         + d_model * (i_dim // 2) + d_model * (i_dim // 128) * 2

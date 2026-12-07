@@ -30,6 +30,7 @@ mod emit_hw_probe;
 mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;
 mod emit_koleo;
+mod emit_llm_decode;
 mod emit_megakernel;
 mod emit_mma;
 mod emit_mma_splitk;
@@ -91,6 +92,7 @@ pub use emit_grammar_mask::emit_grammar_mask_only_ptx;
 pub use emit_hw_probe::emit_hw_probe_only_ptx;
 pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
 pub use emit_koleo::emit_koleo_only_ptx;
+pub use emit_llm_decode::emit_llm_decode_only_ptx;
 pub use emit_megakernel::{
     TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_l2_pinned_megakernel_v2_ptx,
     emit_taskgraph_megakernel_ptx,

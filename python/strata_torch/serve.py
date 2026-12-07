@@ -208,6 +208,9 @@ class StpkBundle:
             arr = np.frombuffer(raw, dtype=np.float32).reshape(shape).copy()
         elif enc == "raw_f16":
             arr = np.frombuffer(raw, dtype=np.float16).astype(np.float32).reshape(shape).copy()
+        elif enc == "raw_bf16":
+            u16 = np.frombuffer(raw, dtype=np.uint16)
+            arr = (u16.astype(np.uint32) << 16).view(np.float32).reshape(shape).copy()
         elif enc in ("w4_g128", "dflash2_w4"):
             qw, sc, r, c = _decode_w4_blob(raw)
             arr = _dequant_w4(qw, sc, r, c).reshape(shape)

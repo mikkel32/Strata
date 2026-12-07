@@ -1,10 +1,27 @@
-# Strata 10.0 (`v1.0.0`) — Project OMNISCIENCE Live Silicon Scoreboard & Anti-Cheat Ledger
+# Strata 10.0 (`v1.0.1-battle-tested`) — Reality Contact & Project OMNISCIENCE Live Silicon Scoreboard
 
 Every performance number in the live tables below is **measured directly on real GPU hardware** via hardware CUDA events
-(`cuEventElapsedTime` / `torch.cuda.Event(enable_timing=True)`). Zero estimates, zero extrapolations,
-and zero Python-loop strawman baselines. Multi-layer benchmarks are audited via `verify_distinct_layer_allocations()`
-(`aliased_bytes == 0`), explicitly separating true distinct multi-tier runs from VRAM-resident distinct models and
-8-bank kernel ceilings.
+(`cuEventElapsedTime` / `torch.cuda.Event(enable_timing=True)`) or end-to-end HTTP wall-clock SSE timers. Zero estimates,
+zero extrapolations, and zero Python-loop strawman baselines. Multi-layer benchmarks are audited via
+`verify_distinct_layer_allocations()` (`aliased_bytes == 0`), explicitly separating true distinct multi-tier runs
+(`38.3 tok/s` @ `25.0%` cold-expert miss rate across 40 distinct layers) from VRAM-resident distinct models and
+explicitly-labeled 8-bank kernel ceilings.
+
+## `v1.0.1-battle-tested` Real Third-Party Open-Weight Checkpoint Scoreboard (Live RTX 2070 SUPER, `localhost` HTTP/SSE)
+
+Every row below packed real unmodified HuggingFace SafeTensors or llama.cpp GGUF files via `strata pack` and served them live via `strata-serve.exe` over OpenAI `/v1/chat/completions` & Anthropic `/v1/messages` (`bench/results/v101_real_checkpoints.json`):
+
+| Real Checkpoint | Pack Format / Size | GPU VRAM | Parity vs PyTorch BF16 (Exact Real Weights) | Cold -> Warm TTFT | Live SSE Decode |
+|---|---|---:|---|---:|---:|
+| **`Qwen/Qwen2.5-0.5B-Instruct`** (`SafeTensors` BF16, 24L) | `lossless` (`RawBf16`, `945.4 MiB`) | `991.1 MiB` | **`max_err=0.00002`, `cos=1.000000`, `KL=0.00000`, `11/11 (100%)` greedy** | `329.1 -> 120.7 ms` | **`99.4 tok/s`** |
+| **`Qwen/Qwen2.5-0.5B-Instruct`** (`SafeTensors` -> W4+W5) | `qwen4-full-quality` (`451.4 MiB`, `2.09×`) | `497.0 MiB` | `cos=0.9018`, `KL=0.3017`, **`11/11 (100%)` greedy** | `310.8 -> 135.6 ms` | **`108.4 tok/s`** |
+| **`qwen2.5-0.5b-instruct-q4_k_m.gguf`** (`133 Q5_0 + Q4_K/Q6_K/Q8_0`) | `qwen4-full-quality` (`output.weight` F16, `711.0 MiB`) | `756.7 MiB` | Exact Q5_0/Q4_K/Q6_K/Q8_0 dequant + embedded GGUF tokenizer; exact QA/code | `160.8 -> 57.7 ms` | **`198.8 tok/s`** |
+| **`Qwen/Qwen2.5-1.5B-Instruct`** (`SafeTensors` BF16, 28L, `hd=128`) | `lossless` (`RawBf16`, `2,947.7 MiB`) | `3,057.4 MiB` | **`max_err=0.00005`, `cos=1.000000`, `KL=0.00000`, `9/9 (100%)` greedy** | `387.0 -> 206.6 ms` | **`59.1 tok/s`** |
+| **`Qwen/Qwen2.5-1.5B-Instruct`** (`SafeTensors` -> W4+W5) | `qwen4-full-quality` (`1,138.9 MiB`, `2.59×`) | `1,248.6 MiB` (`2.45×` cut) | `cos=0.9546`, `KL=0.0792`, `8/9` greedy (exact semantic & coding parity) | `242.1 -> 87.4 ms` (`2.77×`) | **`109.3 tok/s`** (`1.85×`) |
+
+> **Honest Cloud Hardware Disclosure:** No remote cloud L4 (`sm_89`) or A100/H100 (`sm_80`/`sm_90a`) host is attached to this local Windows workstation; therefore `dist/strata_torch-0.8.0-py3-none-manylinux_2_17_x86_64.whl` remains from the `v8.1` L4 cloud run. `tools/strata_cloud_arena.py --gpu l4 --suite all` and `tools/bench_qwen4_cloud.py --tp` have been fixed and gated (`--local-check --dry-run`) to build `strata_torch-1.0.1-py3-none-manylinux_2_17_x86_64.whl` and run native `sm_89` FP8/L2/FA4/Inductor suites on the next cloud session.
+
+---
 
 ## Strata 10.0 — Project OMNISCIENCE Live Silicon Scoreboard (M55–M66, RTX 2070 SUPER)
 

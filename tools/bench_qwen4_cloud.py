@@ -237,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", type=str, default=None, help="Optional real HuggingFace/GGUF checkpoint to pack")
     ap.add_argument("--dflash2", type=str, default=None, help="Optional real RadixArk DFlash 2 checkpoint")
     ap.add_argument("--skip-build", action="store_true", help="Skip cargo build --release")
+    ap.add_argument("--tp", type=int, default=1, help="Tensor-parallel world size (1..8)")
     ap.add_argument("--python", type=str, default=None, help="Python executable containing PyTorch")
     args = ap.parse_args(argv)
 

@@ -29,7 +29,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--version" => {
-                println!("strata-serve 1.0.0 (Strata 10.0 — Project OMNISCIENCE)");
+                println!("strata-serve 1.0.1 (Strata 10.0 — Battle-Tested)");
                 return ExitCode::SUCCESS;
             }
             "--model" => {
@@ -246,6 +246,17 @@ fn main() -> ExitCode {
         }
     }
 
+    if eval_tokens.is_none() {
+        eprintln!(
+            "strata-serve: loaded `{}` | family={} | backend={} | vocab={} | eos={:?}",
+            engine.model_id,
+            engine.model_family().as_str(),
+            engine.backend_summary(),
+            engine.tokenizer.vocab_size(),
+            engine.effective_eos_ids(),
+        );
+    }
+
     match serve_blocking(engine, &host, port) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -258,7 +269,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata-serve 1.0.0 (Strata 10.0 — Project OMNISCIENCE Universal Inference Server)
+strata-serve 1.0.1 (Strata 10.0 — Battle-Tested Universal Inference Server)
 
 USAGE:
     strata-serve --model <model.stpk> [--host 127.0.0.1] [--port 8080]

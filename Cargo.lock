@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "strata-autodiff"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-codegen-cpu",
  "strata-ir",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "strata-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-autodiff",
  "strata-codegen-cpu",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "strata-codegen-cpu"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-ir",
  "strata-syntax",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "strata-codegen-metal"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-ir",
  "strata-opt",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "strata-codegen-ptx"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-ir",
  "strata-opt",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "strata-codegen-spirv"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-ir",
  "strata-opt",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "strata-ir"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-syntax",
  "strata-types",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "strata-lsp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-ir",
  "strata-roofline",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "strata-opt"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-autodiff",
  "strata-codegen-cpu",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "strata-py"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-ir",
  "strata-opt",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "strata-roofline"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-ir",
  "strata-syntax",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "strata-runtime"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-autodiff",
  "strata-codegen-cpu",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "strata-serve"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-runtime",
  "strata-types",
@@ -152,14 +152,14 @@ dependencies = [
 
 [[package]]
 name = "strata-syntax"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ariadne",
 ]
 
 [[package]]
 name = "strata-types"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "strata-syntax",
 ]

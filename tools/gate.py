@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 121
+TOTAL_STEPS = 122
 
 
 def check_no_stubs() -> bool:
@@ -1099,8 +1099,21 @@ def main() -> int:
             [torch_python, "bench/universal_crucible_v1.py"],
         ),
         (
-            f"[115/{TOTAL_STEPS}] M66 Unified Cloud & Metal 4 Arena (`tools/strata_cloud_arena.py --local-check --dry-run`)",
-            [sys.executable, "tools/strata_cloud_arena.py", "--local-check", "--dry-run"],
+            f"[115/{TOTAL_STEPS}] M66 Unified Cloud & Metal 4 Arena (`tools/strata_cloud_arena.py --gpu l4 --suite all --local-check --dry-run`)",
+            [sys.executable, "tools/strata_cloud_arena.py", "--gpu", "l4", "--suite", "all", "--local-check", "--dry-run"],
+        ),
+        (
+            f"[116/{TOTAL_STEPS}] v1.0.1 Reality-Contact Proof Suite (6-Arch 0-Spill LLM PTX, HF/GGUF Tokenizer, Q5_0/Q4_0, Qwen2 GPU/CPU Parity & ChatML/EOS)",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "strata-cli",
+                "--test",
+                "v101_reality_contact",
+                "--",
+                "--test-threads=1",
+            ],
         ),
     ]
 
@@ -1231,7 +1244,7 @@ def check_v2_release_binaries() -> bool:
 
 def check_m26_release_package() -> bool:
     """Verify packaged Strata release artifacts in dist/ (binaries, PEP 427 wheel, OPC VSIX)."""
-    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26/M31/M36/M44/M54/M66 Strata v1.0.0 release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
+    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26/M31/M36/M44/M54/M66 Strata v1.0.1 release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
     print(f"\n==> {label}", flush=True)
     dist_dir = ROOT / "dist"
     if not dist_dir.is_dir():

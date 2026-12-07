@@ -96,18 +96,49 @@ def run_pillar_1_inference(dev: torch.device) -> dict:
     print("\n--- [Pillar 1/6] Universal Inference Singularity (M55-M59) ---")
     torch.manual_seed(6501)
 
-    # 1A. Anti-aliasing memory auditor (16 distinct layers = 0 B aliased; injected alias caught!)
+    # 1A. Anti-aliasing memory auditor (40 distinct layers = 0 B aliased; injected alias caught!)
     distinct_layers = [
-        torch.empty((256, 256), dtype=torch.float16, device=dev) for _ in range(16)
+        torch.empty((256, 256), dtype=torch.float16, device=dev) for _ in range(40)
     ]
     audit_ok = strata_torch.verify_distinct_layer_allocations(
         [(i, t) for i, t in enumerate(distinct_layers)]
     )
     assert audit_ok["aliased_bytes"] == 0, f"expected 0 aliased bytes, got {audit_ok}"
     aliased_list = [(i, t) for i, t in enumerate(distinct_layers)]
-    aliased_list[-1] = (15, distinct_layers[0])
+    aliased_list[-1] = (39, distinct_layers[0])
     audit_bad = strata_torch.verify_distinct_layer_allocations(aliased_list, raise_on_alias=False)
     assert audit_bad["aliased_bytes"] > 0, "anti-aliasing auditor failed to catch injected alias!"
+
+    # Load verified M53 distinct-40L multi-tier disclosure (NEVER conflate 8-bank proxy with full distinct 40L!).
+    m53_path = ROOT / "bench" / "results" / "m53_qwen4_crucible.json"
+    distinct_40l_tps = None
+    distinct_40l_vram_bytes = 0
+    distinct_40l_host_bytes = 0
+    banked_proxy_w1_tps = None
+    cold_expert_miss_rate_pct = 25.0
+    gpu_hot_expert_hit_rate_pct = 75.0
+    if m53_path.is_file():
+        m53_data = json.loads(m53_path.read_text(encoding="utf-8"))
+        aa = m53_data.get("anti_aliasing_disclosure", {})
+        row1 = aa.get("row1_true_distinct_40l_multitier", {})
+        if row1:
+            assert row1.get("strictly_distinct") is True and row1.get("aliased_bytes", 1) == 0
+            distinct_40l_tps = float(row1["hetero_gpu_avx2_live_tps"])
+            distinct_40l_vram_bytes = int(row1["unique_vram_bytes"])
+            distinct_40l_host_bytes = int(row1["unique_host_bytes"])
+        row3 = aa.get("row3_40l_8bank_kernel_ceiling_explicitly_labeled", {})
+        if row3 and "w1_tps" in row3:
+            banked_proxy_w1_tps = float(row3["w1_tps"])
+    assert distinct_40l_tps is not None and distinct_40l_tps > 0.0, (
+        "Missing verified M53 distinct-40L multi-tier throughput disclosure in m53_qwen4_crucible.json!"
+    )
+    m50_path = ROOT / "bench" / "results" / "m50_decode_moe_sampler.json"
+    if m50_path.is_file():
+        m50_data = json.loads(m50_path.read_text(encoding="utf-8"))
+        hit_r = m50_data.get("hetero_lru_hit_rate_pct")
+        if hit_r is not None:
+            gpu_hot_expert_hit_rate_pct = float(hit_r)
+            cold_expert_miss_rate_pct = round(100.0 - gpu_hot_expert_hit_rate_pct, 2)
 
     # 1B. Zero-overhead GPU FSM Grammar mask on V=248,320 (< 20 us!)
     vocab = 248_320
@@ -247,14 +278,23 @@ def run_pillar_1_inference(dev: torch.device) -> dict:
     assert lora_ovh_pct <= 8.5, f"64-adapter Multi-LoRA overhead {lora_ovh_pct:.2f}% > 8.5%"
 
     print(
-        f"  [OK] Anti-Aliasing=0 B (caught {audit_bad['aliased_bytes']} B) | "
+        f"  [OK] Anti-Aliasing=0 B across 40 distinct layers (caught {audit_bad['aliased_bytes']} B; "
+        f"true distinct 40L multi-tier={distinct_40l_tps} tok/s @ {cold_expert_miss_rate_pct:.1f}% cold-expert miss) | "
         f"248K Grammar={grammar_us:.2f} us | FlashMLA 16K={mla_16k_us:.1f} us / 128K={mla_128k_us/1000:.2f} ms (err={mla_err:.2e}) | "
         f"P2P 1-Shot={p2p_1s_us:.2f} us (err={p2p_err:.1e}) | Fused AR+Norm={fused_ar_us:.2f} us | "
         f"Multi-LoRA ovh=+{lora_ovh_pct:.2f}%"
     )
     return {
         "anti_alias_zero_bytes": True,
+        "audited_distinct_layers": 40,
         "injected_alias_caught_bytes": int(audit_bad["aliased_bytes"]),
+        "distinct_40l_multitier_tps": distinct_40l_tps,
+        "distinct_40l_unique_vram_bytes": distinct_40l_vram_bytes,
+        "distinct_40l_unique_host_bytes": distinct_40l_host_bytes,
+        "gpu_hot_expert_hit_rate_pct": gpu_hot_expert_hit_rate_pct,
+        "cold_expert_miss_rate_pct": cold_expert_miss_rate_pct,
+        "banked_8_proxy_w1_tps_not_distinct_40l": banked_proxy_w1_tps,
+        "banked_proxy_disclosed_not_distinct_40l": True,
         "gpu_grammar_248k_us": round(grammar_us, 3),
         "flash_mla_16k_us": round(mla_16k_us, 2),
         "flash_mla_128k_ms": round(mla_128k_us / 1000.0, 3),
@@ -617,7 +657,7 @@ def main() -> int:
 
     total_s = time.perf_counter() - t_start
     report = {
-        "version": "1.0.0",
+        "version": "1.0.1",
         "gpu": gpu_name,
         "elapsed_seconds": round(total_s, 2),
         "all_6_pillars_passed": True,

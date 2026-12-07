@@ -7,29 +7,29 @@
       "family": "deepseek_mla",
       "max_abs_err": 7.748603820800781e-07,
       "greedy_parity": "8/8 (100%)",
-      "stpk_bytes": 114624
+      "stpk_bytes": 114688
     },
     {
       "family": "llama",
-      "max_abs_err": 8.344650268554688e-07,
+      "max_abs_err": 4.76837158203125e-07,
       "greedy_parity": "8/8 (100%)",
       "stpk_bytes": 111488
     },
     {
       "family": "qwen_family",
-      "max_abs_err": 4.76837158203125e-07,
+      "max_abs_err": 3.5762786865234375e-07,
       "greedy_parity": "8/8 (100%)",
-      "stpk_bytes": 108992
+      "stpk_bytes": 109056
     },
     {
       "family": "gemma",
       "max_abs_err": 4.76837158203125e-07,
       "greedy_parity": "8/8 (100%)",
-      "stpk_bytes": 64000
+      "stpk_bytes": 64064
     },
     {
       "family": "mamba2",
-      "max_abs_err": 7.748603820800781e-07,
+      "max_abs_err": 9.5367431640625e-07,
       "greedy_parity": "8/8 (100%)",
       "stpk_bytes": 52096
     }
