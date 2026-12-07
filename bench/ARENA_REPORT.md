@@ -15,6 +15,7 @@ and zero Python-loop strawman baselines. Multi-layer benchmarks are audited via 
 | **M55 GPU Grammar** | Zero-Overhead GPU FSM JSON/Regex Bitmask (`V = 248,320`) | **`3.58 us`** standalone \| **`162.7 us`** fused W4+FSM (**`5.33×`** faster!) | `< 20 us` gate / unmasked `866.7 us` | **0-spill 6-arch CUBINs**, **`50/50` RFC 8259 JSON valid**, `M=8` spec-verify PASS |
 | **M56 Model Zoo** | Universal 5-Family `.stpk` Pack + `strata-serve` (`DeepSeek-MLA`, `Llama-4`, `Qwen4`, `Gemma-3`, `Mamba-2`) | **`4.77e-7 – 8.35e-7` FP32 err** | PyTorch 2.6 CUDA refs (`<= 1e-5` gate) | **`5/5` families `8/8 (100%)` greedy parity**, **`0.00e0` bitwise rollback** |
 | **M57 FlashMLA + Tiers** | 32-Head/CTA TC Absorbed `FlashMLA` (`H=64`, `T=16K / 32K / 128K`) + 3-Tier Radix + Sarathi | **`0.267 / 0.526 / 1.990 ms`** (`9.37× / 8.21×` FP16, `8.17× / 7.38×` FP8) | PyTorch Uncomp `2.499 / 4.320 ms` (`>= 3.0×`, `>= 10×` KV cut) | **0-spill 6-arch CUBINs**, **`35.6× / 63.6×` less KV**, `4.74e-6` parity, **`0.00e0` NVMe restart**, **`20.0 ms` p99 ITL** |
+| **M58 Quant + Zip2 + LoRA** | `FWHT+GPTQ` Auto-Quant + `strata-zip v2` + Dual-TC 64-Adapter Multi-LoRA (`r in {4..64}`) | **`7.66×` MSE cut (`KL=0.0045`)** \| **`+6.35%` ovh (`0.566 ms`, `18.10×`)** | RTN 4b / `KL<0.01` \| Base `9.296 ms` / PT loop `10.248 ms` | **0-spill 6-arch CUBINs**, **`0.00e0` zip v2 (FP8/W4/W5/KV)**, `4.88e-4` parity, **0-restart HTTP `/v1/lora/*`** |
 
 ---
 

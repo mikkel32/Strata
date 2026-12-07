@@ -8,27 +8,27 @@
     {
       "seq_len": 16384,
       "n_heads": 64,
-      "pytorch_uncompressed_ms": 2.204,
+      "pytorch_uncompressed_ms": 2.1596,
       "strata_flash_mla_fp16_ms": 0.2683,
-      "strata_flash_mla_fp8_ms": 0.306,
-      "speedup_fp16": 8.21,
-      "speedup_fp8": 7.2,
+      "strata_flash_mla_fp8_ms": 0.3061,
+      "speedup_fp16": 8.05,
+      "speedup_fp8": 7.05,
       "kv_cache_cut_fp16": 35.56,
       "kv_cache_cut_fp8": 63.6
     },
     {
       "seq_len": 32768,
       "n_heads": 64,
-      "pytorch_uncompressed_ms": 4.3382,
-      "strata_flash_mla_fp16_ms": 0.5149,
+      "pytorch_uncompressed_ms": 4.376,
+      "strata_flash_mla_fp16_ms": 0.5176,
       "strata_flash_mla_fp8_ms": 0.5935,
-      "speedup_fp16": 8.42,
-      "speedup_fp8": 7.31,
+      "speedup_fp16": 8.45,
+      "speedup_fp8": 7.37,
       "kv_cache_cut_fp16": 35.56,
       "kv_cache_cut_fp8": 63.6
     }
   ],
-  "context_128k_live_ms": 2.035,
+  "context_128k_live_ms": 2.015,
   "context_128k_kv_mib": 144.0,
   "hard_gate_m57a_passed": true
 }

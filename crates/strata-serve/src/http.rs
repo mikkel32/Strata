@@ -220,6 +220,9 @@ fn handle_connection(mut stream: TcpStream, engine: &StrataServeEngine) {
         }
         ("POST", "/v1/chat/completions") => handle_openai_chat(&mut stream, engine, &body_str),
         ("POST", "/v1/messages") => handle_anthropic_messages(&mut stream, engine, &body_str),
+        ("POST", "/v1/lora/load") => handle_lora_load(&mut stream, engine, &body_str),
+        ("POST", "/v1/lora/unload") => handle_lora_unload(&mut stream, engine, &body_str),
+        ("GET", "/v1/lora/list") => handle_lora_list(&mut stream, engine),
         _ => {
             let _ = write_json_response(
                 &mut stream,
@@ -704,6 +707,138 @@ fn handle_anthropic_messages(stream: &mut TcpStream, engine: &StrataServeEngine,
             );
         }
     }
+}
+
+fn handle_lora_load(stream: &mut TcpStream, engine: &StrataServeEngine, body: &str) {
+    let Ok(json) = parse_json(body) else {
+        let _ = write_json_response(stream, 400, "Bad Request", r#"{"error":"invalid JSON"}"#);
+        return;
+    };
+    let adapter_id = json
+        .get("adapter_id")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let rank = json
+        .get("rank")
+        .and_then(JsonValue::as_i64)
+        .map_or(16, |v| v.max(0) as u32);
+    let alpha = json
+        .get("alpha")
+        .and_then(JsonValue::as_f64)
+        .unwrap_or(f64::from(rank) * 2.0) as f32;
+    let in_features = json
+        .get("in_features")
+        .and_then(JsonValue::as_i64)
+        .map_or(engine.config.hidden_size, |v| v.max(0) as usize);
+    let out_features = json
+        .get("out_features")
+        .and_then(JsonValue::as_i64)
+        .map_or(engine.config.hidden_size, |v| v.max(0) as usize);
+    let source_path = json
+        .get("path")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+        .to_owned();
+
+    match engine.lora_registry.load_adapter(
+        adapter_id,
+        rank,
+        alpha,
+        in_features,
+        out_features,
+        source_path,
+        Vec::new(),
+        Vec::new(),
+    ) {
+        Ok(info) => {
+            let mut m = BTreeMap::new();
+            m.insert("status".to_owned(), JsonValue::Str("loaded".to_owned()));
+            m.insert("adapter_id".to_owned(), JsonValue::Str(info.adapter_id));
+            m.insert(
+                "slot_index".to_owned(),
+                JsonValue::Int(i64::from(info.slot_index)),
+            );
+            m.insert("rank".to_owned(), JsonValue::Int(i64::from(info.rank)));
+            m.insert(
+                "active_adapters".to_owned(),
+                JsonValue::Int(engine.lora_registry.len() as i64),
+            );
+            let _ = write_json_response(stream, 200, "OK", &JsonValue::Object(m).to_json_string());
+        }
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                400,
+                "Bad Request",
+                &JsonValue::Object(err).to_json_string(),
+            );
+        }
+    }
+}
+
+fn handle_lora_unload(stream: &mut TcpStream, engine: &StrataServeEngine, body: &str) {
+    let Ok(json) = parse_json(body) else {
+        let _ = write_json_response(stream, 400, "Bad Request", r#"{"error":"invalid JSON"}"#);
+        return;
+    };
+    let adapter_id = json
+        .get("adapter_id")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
+    match engine.lora_registry.unload_adapter(adapter_id) {
+        Ok(removed) => {
+            let mut m = BTreeMap::new();
+            m.insert(
+                "status".to_owned(),
+                JsonValue::Str(if removed { "unloaded" } else { "not_found" }.to_owned()),
+            );
+            m.insert(
+                "adapter_id".to_owned(),
+                JsonValue::Str(adapter_id.to_owned()),
+            );
+            m.insert(
+                "active_adapters".to_owned(),
+                JsonValue::Int(engine.lora_registry.len() as i64),
+            );
+            let _ = write_json_response(stream, 200, "OK", &JsonValue::Object(m).to_json_string());
+        }
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                500,
+                "Internal Server Error",
+                &JsonValue::Object(err).to_json_string(),
+            );
+        }
+    }
+}
+
+fn handle_lora_list(stream: &mut TcpStream, engine: &StrataServeEngine) {
+    let adapters = engine.lora_registry.list_adapters().unwrap_or_default();
+    let arr: Vec<JsonValue> = adapters
+        .into_iter()
+        .map(|a| {
+            let mut o = BTreeMap::new();
+            o.insert("adapter_id".to_owned(), JsonValue::Str(a.adapter_id));
+            o.insert(
+                "slot_index".to_owned(),
+                JsonValue::Int(i64::from(a.slot_index)),
+            );
+            o.insert("rank".to_owned(), JsonValue::Int(i64::from(a.rank)));
+            o.insert("alpha".to_owned(), JsonValue::Float(f64::from(a.alpha)));
+            o.insert("path".to_owned(), JsonValue::Str(a.source_path));
+            JsonValue::Object(o)
+        })
+        .collect();
+    let mut root = BTreeMap::new();
+    root.insert("count".to_owned(), JsonValue::Int(arr.len() as i64));
+    root.insert("adapters".to_owned(), JsonValue::Array(arr));
+    let _ = write_json_response(stream, 200, "OK", &JsonValue::Object(root).to_json_string());
 }
 
 fn write_sse_headers(stream: &mut TcpStream) -> std::io::Result<()> {

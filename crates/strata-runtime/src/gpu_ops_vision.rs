@@ -3254,6 +3254,44 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// M58 (`strata-zip v2`) GPU-Parallel Lossless rANS Byte-Stream Decoder (`FP8`, `W4/W5`, cold KV).
+    #[allow(clippy::too_many_arguments)]
+    pub fn zip_rans_decode_bytes_async(
+        &self,
+        lut_u32: &DeviceBuffer,
+        init_states_u32: &DeviceBuffer,
+        word_offsets_u32: &DeviceBuffer,
+        rans_words_u16: &DeviceBuffer,
+        out_bytes_u8: &DeviceBuffer,
+        num_chunks: u32,
+        chunk_bytes: u32,
+    ) -> Result<(), RuntimeError> {
+        if num_chunks == 0 || chunk_bytes == 0 {
+            return Ok(());
+        }
+        let mut p0 = lut_u32.as_device_ptr();
+        let mut p1 = init_states_u32.as_device_ptr();
+        let mut p2 = word_offsets_u32.as_device_ptr();
+        let mut p3 = rans_words_u16.as_device_ptr();
+        let mut p4 = out_bytes_u8.as_device_ptr();
+        let (mut pnc, mut pcb) = (num_chunks, chunk_bytes);
+        let mut params: [*mut c_void; 7] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut pnc as *mut u32).cast(),
+            (&mut pcb as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_zip_rans_decode_bytes",
+            (num_chunks.div_ceil(8), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
     /// M47 Fused In-Register Lossless rANS Decompress + BF16/FP16 GEMV (`y = W_zip @ x`).
     #[allow(clippy::too_many_arguments)]
     pub fn zip_rans_gemv_u16_async(

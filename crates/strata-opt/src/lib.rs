@@ -1,6 +1,7 @@
 pub mod autotune;
 pub mod fuse_gpu;
 pub mod passes;
+pub mod quantizer;
 mod rewrite;
 pub mod sched_lower;
 pub mod superopt;
@@ -30,6 +31,12 @@ pub use fuse_gpu::{
     plan_module_gpu_fusion_with_config,
 };
 pub use passes::{cse, dce, eliminate_redundant_moves_and_fuse, sink_bit_unpack};
+pub use quantizer::{
+    LayerQuantStats, LayerSensitivity, QuantFormat, QuantizationReport, QuantizeConfig,
+    QuantizedWeightMatrix, assign_auto_precisions, effective_fwht_block, fwht_block_inplace,
+    fwht_rows, is_protected_layer_name, kl_divergence_logits, output_mse_and_sqnr_db,
+    quantize_rtn_dequant, quantize_weight_fwht_gptq, score_layer_sensitivity,
+};
 pub use sched_lower::{SchedLowerError, lower_to_sched_ir};
 pub use tc_fusion::{
     BroadcastMode, FusedNormCluster, FusedTcGemmCluster, NormKind, TcEpilogueInput, TcEpilogueOp,

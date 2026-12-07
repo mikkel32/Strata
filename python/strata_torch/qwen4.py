@@ -1156,3 +1156,130 @@ def flash_mla_decode(
         "strata_py_flash_mla_decode",
     )
     return out
+
+
+def multi_lora_bgmv(
+    x_f16: torch.Tensor,
+    y_f16: torch.Tensor,
+    a_pool_f16: torch.Tensor,
+    b_pool_f16: torch.Tensor,
+    adapter_ids_i32: torch.Tensor,
+    a_offsets_u64: torch.Tensor,
+    b_offsets_u64: torch.Tensor,
+    ranks_u32: torch.Tensor,
+    scales_f32: torch.Tensor,
+    max_rank: int = 64,
+    tmp_f32: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """M58 Fused Segmented Batched Multi-LoRA (`Punica`/`S-LoRA` BGMV) in-place onto `y_f16`.
+
+    Computes `y_f16[b] += scales[aid] * (x_f16[b] @ A[aid]^T) @ B[aid]` across heterogeneous-rank
+    adapters (`r in {4, 8, 16, 32, 64}`) with zero intermediate `[B, N]` delta materialization!
+    """
+    b_tok, k_in = int(x_f16.shape[0]), int(x_f16.shape[1])
+    n_out = int(y_f16.shape[1])
+    if tmp_f32 is None:
+        tmp_f32 = torch.empty((b_tok, int(max_rank)), dtype=torch.float32, device=x_f16.device)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_multi_lora_bgmv(
+            x_f16.contiguous().data_ptr(),
+            a_pool_f16.contiguous().data_ptr(),
+            b_pool_f16.contiguous().data_ptr(),
+            y_f16.data_ptr(),
+            adapter_ids_i32.contiguous().data_ptr(),
+            a_offsets_u64.contiguous().data_ptr(),
+            b_offsets_u64.contiguous().data_ptr(),
+            ranks_u32.contiguous().data_ptr(),
+            scales_f32.contiguous().data_ptr(),
+            tmp_f32.data_ptr(),
+            b_tok,
+            k_in,
+            n_out,
+            int(max_rank),
+            _stream_ptr(x_f16),
+        ),
+        "strata_py_multi_lora_bgmv",
+    )
+    return y_f16
+
+
+def build_lora_tile_schedule(
+    adapter_ids_list: list,
+    device: torch.device,
+    tile_m: int = 16,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Group arbitrary token-to-adapter assignments into `tile_m=16` S-LoRA segments for 16x weight reuse."""
+    by_aid: dict = {}
+    for tok_idx, aid in enumerate(adapter_ids_list):
+        if aid >= 0:
+            by_aid.setdefault(int(aid), []).append(tok_idx)
+    tile_aids = []
+    tile_starts = []
+    tile_lens = []
+    seg_toks = []
+    for aid in sorted(by_aid.keys()):
+        toks = by_aid[aid]
+        for off in range(0, len(toks), tile_m):
+            chunk = toks[off : off + tile_m]
+            tile_aids.append(aid)
+            tile_starts.append(len(seg_toks))
+            tile_lens.append(len(chunk))
+            seg_toks.extend(chunk)
+    return (
+        torch.tensor(tile_aids, dtype=torch.int32, device=device),
+        torch.tensor(tile_starts, dtype=torch.int32, device=device),
+        torch.tensor(tile_lens, dtype=torch.int32, device=device),
+        torch.tensor(seg_toks, dtype=torch.int32, device=device),
+    )
+
+
+def multi_lora_grouped_bgmv(
+    x_f16: torch.Tensor,
+    y_f16: torch.Tensor,
+    a_pool_f16: torch.Tensor,
+    b_pool_f16: torch.Tensor,
+    tile_aids_u32: torch.Tensor,
+    tile_starts_u32: torch.Tensor,
+    tile_lens_u32: torch.Tensor,
+    seg_tok_ids_u32: torch.Tensor,
+    a_offsets_u64: torch.Tensor,
+    b_offsets_u64: torch.Tensor,
+    ranks_u32: torch.Tensor,
+    scales_f32: torch.Tensor,
+    max_rank: int = 64,
+    tmp_f32: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """M58 S-LoRA 8-Token Tile-Grouped Multi-LoRA MBGMM (reads each adapter's A/B ONCE per 8 tokens!)."""
+    b_tok, k_in = int(x_f16.shape[0]), int(x_f16.shape[1])
+    n_out = int(y_f16.shape[1])
+    num_tiles = int(tile_aids_u32.numel())
+    if num_tiles == 0:
+        return y_f16
+    if tmp_f32 is None:
+        tmp_f32 = torch.empty((b_tok, int(max_rank)), dtype=torch.float32, device=x_f16.device)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_multi_lora_grouped_bgmv(
+            x_f16.contiguous().data_ptr(),
+            a_pool_f16.contiguous().data_ptr(),
+            b_pool_f16.contiguous().data_ptr(),
+            y_f16.data_ptr(),
+            tile_aids_u32.contiguous().data_ptr(),
+            tile_starts_u32.contiguous().data_ptr(),
+            tile_lens_u32.contiguous().data_ptr(),
+            seg_tok_ids_u32.contiguous().data_ptr(),
+            a_offsets_u64.contiguous().data_ptr(),
+            b_offsets_u64.contiguous().data_ptr(),
+            ranks_u32.contiguous().data_ptr(),
+            scales_f32.contiguous().data_ptr(),
+            tmp_f32.data_ptr(),
+            num_tiles,
+            k_in,
+            n_out,
+            int(max_rank),
+            _stream_ptr(x_f16),
+        ),
+        "strata_py_multi_lora_grouped_bgmv",
+    )
+    return y_f16

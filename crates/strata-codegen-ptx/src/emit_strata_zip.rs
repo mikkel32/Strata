@@ -22,11 +22,13 @@ pub fn emit_strata_zip_only_ptx(target: PtxTarget) -> Result<String, PtxError> {
     Ok(out)
 }
 
-/// Emit all M47 `strata-zip` rANS GPU kernels into the vision/runtime module.
+/// Emit all M47/M58 `strata-zip` (`v1` + `v2`) rANS GPU kernels into the vision/runtime module.
 pub(crate) fn emit_strata_zip_kernels(target: PtxTarget, out: &mut String) {
     emit_zip_rans_decode_u16(target, out);
     out.push('\n');
     emit_zip_rans_gemv_u16(target, out);
+    out.push('\n');
+    emit_zip_rans_decode_bytes(target, out);
 }
 
 /// Cooperative 256-thread CTA loader for the 256-entry 8-bit rANS LUT (`1 KiB` -> `smem_lut`).
@@ -679,6 +681,165 @@ fn emit_zip_rans_gemv_u16(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    st.global.f32 [%rd11], %f0;");
 
     let _ = writeln!(out, "L_ZGEMV_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
+}
+
+/// Milestone 58 (`strata-zip v2`): Universal Arbitrary-Byte-Stream GPU-Parallel Lossless rANS
+/// Decoder (`FP8 E4M3FN`, `W4/W5` packed blocks/scales, cold paged KV cache blocks, `0.00e0` exact!).
+///
+/// Each warp decodes one independent `chunk_bytes` chunk (`chunk_bytes % 128 == 0`) using 64
+/// independent 32-bit rANS streams (`2x ILP`) with `1 KiB` SRAM LUT + `1 KiB`/warp `v4.u32` SRAM
+/// staging window, writing coalesced `u32` (4 decoded bytes per lane = 128B/warp/iter) directly
+/// into `out_bytes`!
+fn emit_zip_rans_decode_bytes(target: PtxTarget, out: &mut String) {
+    let _ = writeln!(
+        out,
+        "// Strata M58 (strata-zip v2) SRAM-Buffered 2x-ILP rANS Byte-Stream Decoder (target={})",
+        target.sm_str()
+    );
+    let _ = writeln!(out, ".visible .entry strata_rt_zip_rans_decode_bytes(");
+    let _ = writeln!(out, "    .param .u64 p_lut,");
+    let _ = writeln!(out, "    .param .u64 p_init_states,");
+    let _ = writeln!(out, "    .param .u64 p_word_offsets,");
+    let _ = writeln!(out, "    .param .u64 p_rans_words,");
+    let _ = writeln!(out, "    .param .u64 p_out_bytes,");
+    let _ = writeln!(out, "    .param .u32 p_num_chunks,");
+    let _ = writeln!(out, "    .param .u32 p_chunk_bytes");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<4>;");
+    let _ = writeln!(out, "    .reg .u32 %r<34>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<13>;");
+    let _ = writeln!(out, "    .shared .align 16 .b8 smem_lut[1024];");
+    let _ = writeln!(out, "    .shared .align 16 .b8 smem_w[8192];");
+
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_lut];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_init_states];");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_word_offsets];");
+    let _ = writeln!(out, "    ld.param.u64 %rd3, [p_rans_words];");
+    let _ = writeln!(out, "    ld.param.u64 %rd4, [p_out_bytes];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_num_chunks];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_chunk_bytes];");
+
+    let _ = writeln!(out, "    mov.u32 %r2, %tid.x;");
+    let _ = writeln!(out, "    mov.u32 %r30, smem_lut;");
+    emit_load_rans_lut_1k("%r2", "%rd0", "%r30", "%r3", "%r4", "%rd6", out);
+
+    let _ = writeln!(out, "    mov.u32 %r3, %ctaid.x;");
+    let _ = writeln!(out, "    shr.u32 %r4, %r2, 5;");
+    let _ = writeln!(out, "    and.b32 %r5, %r2, 31;");
+    let _ = writeln!(out, "    shl.b32 %r7, %r3, 3;");
+    let _ = writeln!(out, "    add.u32 %r7, %r7, %r4;");
+    let _ = writeln!(out, "    setp.ge.u32 %p0, %r7, %r0;");
+    let _ = writeln!(out, "    @%p0 bra L_ZBY_EXIT;");
+
+    let _ = writeln!(out, "    mov.u32 %r6, 1;");
+    let _ = writeln!(out, "    shl.b32 %r6, %r6, %r5;");
+    let _ = writeln!(out, "    sub.u32 %r6, %r6, 1;");
+    let _ = writeln!(out, "    shr.u32 %r8, %r1, 7;");
+    let _ = writeln!(out, "    mov.u32 %r31, smem_w;");
+    let _ = writeln!(out, "    shl.b32 %r32, %r4, 10;");
+    let _ = writeln!(out, "    add.u32 %r31, %r31, %r32;");
+    let _ = writeln!(out, "    shl.b32 %r32, %r5, 4;");
+
+    let _ = writeln!(out, "    shl.b32 %r9, %r7, 6;");
+    let _ = writeln!(out, "    add.u32 %r9, %r9, %r5;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd6, %r9, 4;");
+    let _ = writeln!(out, "    add.u64 %rd6, %rd1, %rd6;");
+    let _ = writeln!(out, "    ld.global.u32 %r10, [%rd6];");
+    let _ = writeln!(out, "    ld.global.u32 %r11, [%rd6+128];");
+    let _ = writeln!(out, "    mul.wide.u32 %rd6, %r7, 4;");
+    let _ = writeln!(out, "    add.u64 %rd6, %rd2, %rd6;");
+    let _ = writeln!(out, "    ld.global.u32 %r12, [%rd6];");
+    let _ = writeln!(out, "    ld.global.u32 %r13, [%rd6+4];");
+    let _ = writeln!(out, "    mul.wide.u32 %rd7, %r12, 2;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd3, %rd7;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd12, %r13, 2;");
+    let _ = writeln!(out, "    add.u64 %rd12, %rd3, %rd12;");
+
+    emit_stage_warp_words_1k(
+        "%r32",
+        "%r31",
+        "%rd7",
+        "%rd12",
+        "%rd11",
+        "%r21",
+        ["%r22", "%r23", "%r24", "%r25"],
+        "%p1",
+        out,
+    );
+    let _ = writeln!(out, "    mov.u32 %r33, 0;");
+
+    let _ = writeln!(out, "    mul.lo.u32 %r13, %r7, %r1;");
+    let _ = writeln!(out, "    shl.b32 %r14, %r5, 2;");
+    let _ = writeln!(out, "    add.u32 %r13, %r13, %r14;");
+    let _ = writeln!(out, "    cvt.u64.u32 %rd8, %r13;");
+    let _ = writeln!(out, "    add.u64 %rd10, %rd4, %rd8;");
+    let _ = writeln!(out, "    mov.u32 %r15, 0;");
+
+    let _ = writeln!(out, "L_ZBY_LOOP:");
+    let _ = writeln!(out, "    setp.lt.u32 %p0, %r15, %r8;");
+    let _ = writeln!(out, "    @!%p0 bra L_ZBY_EXIT;");
+    let _ = writeln!(out, "    setp.ge.u32 %p1, %r33, 448;");
+    let _ = writeln!(out, "    @!%p1 bra L_ZBY_NOSTAGE;");
+    let _ = writeln!(out, "    and.b32 %r21, %r33, 4294967288;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd11, %r21, 2;");
+    let _ = writeln!(out, "    add.u64 %rd7, %rd7, %rd11;");
+    let _ = writeln!(out, "    and.b32 %r33, %r33, 7;");
+    emit_stage_warp_words_1k(
+        "%r32",
+        "%r31",
+        "%rd7",
+        "%rd12",
+        "%rd11",
+        "%r21",
+        ["%r22", "%r23", "%r24", "%r25"],
+        "%p1",
+        out,
+    );
+    let _ = writeln!(out, "L_ZBY_NOSTAGE:");
+
+    let step_tmps = ["%r21", "%r22", "%r23", "%r24"];
+    emit_dual_rans32_step(
+        Dual32StepRegs {
+            st0: "%r10",
+            st1: "%r11",
+            e0_out: "%r17",
+            e1_out: "%r18",
+            sbase_u32: "%r30",
+            tmps: step_tmps,
+        },
+        out,
+    );
+    emit_dual_rans32_step(
+        Dual32StepRegs {
+            st0: "%r10",
+            st1: "%r11",
+            e0_out: "%r19",
+            e1_out: "%r20",
+            sbase_u32: "%r30",
+            tmps: step_tmps,
+        },
+        out,
+    );
+    emit_rans32_refill_sram_u16(
+        "%r10", "%r33", "%r31", "%r6", "%r21", "%r22", "%r23", "%p1", out,
+    );
+    emit_rans32_refill_sram_u16(
+        "%r11", "%r33", "%r31", "%r6", "%r21", "%r22", "%r23", "%p2", out,
+    );
+
+    // Pack low bytes of (e0=%r17, e1=%r18, e2=%r19, e3=%r20) into one little-endian u32 via prmt!
+    let _ = writeln!(out, "    prmt.b32 %r21, %r17, %r18, 0x0040;");
+    let _ = writeln!(out, "    prmt.b32 %r22, %r19, %r20, 0x4000;");
+    let _ = writeln!(out, "    prmt.b32 %r25, %r21, %r22, 0x7610;");
+    let _ = writeln!(out, "    st.global.u32 [%rd10], %r25;");
+    let _ = writeln!(out, "    add.u64 %rd10, %rd10, 128;");
+    let _ = writeln!(out, "    add.u32 %r15, %r15, 1;");
+    let _ = writeln!(out, "    bra L_ZBY_LOOP;");
+
+    let _ = writeln!(out, "L_ZBY_EXIT:");
     let _ = writeln!(out, "    ret;");
     let _ = writeln!(out, "}}");
 }

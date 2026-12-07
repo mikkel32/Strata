@@ -974,3 +974,16 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Strictly prioritizes all active decode tokens before slicing long prefill prompts into `max_num_batched_tokens` chunks; proven under 32K prompt + 32 active decode streams with `p99 ITL = 20.00 ms` (`< 25 ms`).
 - **3-Tier Hierarchical Radix Cache (`crates/strata-runtime/src/radix_tiers.rs`):**
   - Automatic LRU cascade `Tier 1 (GPU VRAM DeviceBuffer)` -> `Tier 2 (Host RAM Ring)` -> `Tier 3 (Persistent NVMe .kvcache with STRKV001 magic & FNV-1a checksum)` surviving full process restart with **`0.00e0` bitwise state equivalence** (`204 us` reload).
+
+
+## 59. Milestone 58 — Inference Breakthrough II: `FWHT+GPTQ` Auto-Sensitivity Quantizer, `strata-zip v2` & Fused 64-Adapter Multi-LoRA
+
+- **`FWHT+GPTQ` Auto-Sensitivity Quantizer & `strata quantize` CLI (`crates/strata-opt/src/quantizer.rs`, `crates/strata-cli/src/quantize_cmd.rs`, `#![forbid(unsafe_code)]`):**
+  - Scores per-layer Hessian/Fisher sensitivity (`trace(H) * ||W||_F^2 * (1 + 0.05 * kurtosis)`) and automatically protects critical layers (`embed`, `lm_head`, `norm`, `router`) in `BF16` while promoting the top-15% sensitive linears one tier up (`W5A16`/`INT8`).
+  - Applies exact orthogonal Sylvester FWHT rotation (`1/sqrt(B) * H_B`) followed by Cholesky-stabilized GPTQ (`H = (2/N) X^T X + damp*I`) error propagation across remaining columns, outputting a full JSON quality report (`mse_reduction_factor`, `sqnr_db`, `kl_divergence_vs_bf16`, `compression_ratio`).
+  - Verified live: `strata quantize --fwht --gptq` achieved **`43.15×`** mean MSE cut (`39.44 dB` SQNR, `KL = 0.000691`); live GPU `256×256` outlier projection achieved **`7.66×`** MSE cut vs RTN 4-bit (`35.86 dB` vs `27.02 dB`) & **`KL = 0.004458 < 0.01`** vs BF16.
+- **`strata-zip v2` Universal GPU-Parallel Lossless rANS Codec (`crates/strata-codegen-ptx/src/emit_strata_zip.rs`, `crates/strata-runtime/src/lossless_codec.rs`):**
+  - Adds `strata_rt_zip_rans_decode_bytes` (64 independent 32-bit rANS streams/warp, `1 KiB` SRAM LUT + `1 KiB`/warp `v4.u32` staging window, 0-spill 6-arch ELF64 CUBINs) supporting **BF16, FP16, FP8 E4M3FN (`1.51×`), W4 blocks (`1.51×`), W5 blocks (`1.86×`), and Cold KV blocks (`1.86×`)** with **`0.00e0` exact bitwise GPU reconstruction**.
+- **Fused 64-Adapter Heterogeneous-Rank Multi-LoRA (`crates/strata-codegen-ptx/src/emit_multi_lora.rs`, `crates/strata-serve/src/lora.rs`, `strata_torch.multi_lora_grouped_bgmv`):**
+  - Dual Tensor Core (`mma.sync.aligned.m16n8k8`) S-LoRA MBGMM: 4-warp K-parallel `TILE_K=128` Shrink (100% warp utilization even at `r=4`/`r=8`, `Split-K=8`, `6.06 KiB` SRAM) + 128-col/CTA Expand+Add with CUTLASS-style coalesced 128-bit SRAM epilogue (`0` stack / `0` spills across all 6 arches `sm_75..sm_100a`).
+  - Live RTX 2070 SUPER (`B=2048, K=14336, N=5120`, 64 active adapters spanning `r in {4,8,16,32,64}`): **`2.44e-4 / 4.88e-4`** FP16 parity (`<= 1e-3`), **`+6.35%`** interleaved overhead (`<= 8.0%`), **`0.566 ms`** vs PyTorch 64-adapter eager loop **`10.248 ms` (`18.10×` faster!)**, plus zero-restart HTTP `POST /v1/lora/load`, `POST /v1/lora/unload`, `GET /v1/lora/list`.

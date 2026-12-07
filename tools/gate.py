@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 104
+TOTAL_STEPS = 106
 
 
 def check_no_stubs() -> bool:
@@ -119,6 +119,7 @@ def check_python_baselines() -> bool:
         "bench/m55_integrity_audit.py",
         "bench/suites/race_m56_model_zoo.py",
         "bench/suites/race_m57_flash_mla_and_tiers.py",
+        "bench/suites/race_m58_quant_zip_multilora.py",
         "bench/suites/full_block_arena.py",
         "bench/train_pytorch_vs_strata.py",
         "bench/train_dinov3_vs_pytorch.py",
@@ -967,6 +968,23 @@ def main() -> int:
         (
             f"[98/{TOTAL_STEPS}] M57 Live RTX 2070 SUPER Absorbed TC FlashMLA Race (FP16/FP8, >=10x KV Cut, >=3x Speedup, 128K Context Live)",
             [torch_python, "bench/suites/race_m57_flash_mla_and_tiers.py"],
+        ),
+        (
+            f"[99/{TOTAL_STEPS}] M58 FWHT+GPTQ CLI Quantizer, strata-zip v2 (0.00e0) & 64-LoRA 6-Arch 0-Spill CUBINs + HTTP Hot-Swap",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m58_quantize_zip_v2_multilora",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[100/{TOTAL_STEPS}] M58 Live RTX 2070 SUPER FWHT+GPTQ (>=4x MSE Cut, KL<0.01) & 64-Adapter S-LoRA Race (<=8% Ovh, >=5x vs PyTorch)",
+            [torch_python, "bench/suites/race_m58_quant_zip_multilora.py"],
         ),
     ]
 

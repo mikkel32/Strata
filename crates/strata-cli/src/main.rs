@@ -3,6 +3,7 @@ mod bench;
 mod commands;
 mod pack_cmd;
 mod profile_cmd;
+mod quantize_cmd;
 mod run_cmd;
 mod sample_cmd;
 mod train_cmd;
@@ -46,6 +47,7 @@ fn main() -> ExitCode {
         "superopt" => tune_cmd::cmd_superopt(&args[1..]),
         "profile" => profile_cmd::cmd_profile(&args[1..], use_color()),
         "pack" => pack_cmd::cmd_pack(&args[1..]),
+        "quantize" => quantize_cmd::cmd_quantize(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`\n");
             print_usage();
@@ -76,6 +78,7 @@ USAGE:
     strata chat <ckpt.safetensors> [--tokenizer <tok.json>] [--prompt <text>] [--tokens N] [--temperature T]
     strata sample <ckpt.safetensors> [--prompt <text>] [--tokens N] [--temperature T] [--top-k K] [--device auto|cuda|cpu]
     strata pack --model <path> [--dflash2 <path>] --out <model.stpk> [--preset qwen4-full-quality|w4a16|lossless] [--zip] [--fwht] [--basis-moe]
+    strata quantize --model <path> [--out <model.stpk>] [--fwht] [--gptq] [--format w4a16|w5a16|nvfp4|fp8|int8] [--report <json>]
     strata tune <file.str> [--kind fp32|tc|t158|jagged_moe] [--dims M=...,K=...,N=...] [--iters N] [--cache <path>]
     strata hw-probe [--force] [--json] [--cache <path>]               Probe live GPU silicon ceilings & VRAM
     strata superopt <kernel> --dims M=...,K=...,N=... [--budget-ms N] [--iters N] [--force]

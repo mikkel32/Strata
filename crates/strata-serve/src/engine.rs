@@ -20,6 +20,7 @@ use strata_runtime::model_loader::{ModelArchConfig, StpkFile};
 use strata_runtime::spec_decode::SuffixTriePromptLookup;
 
 use crate::architectures::{FamilyState, LoadedFamilyModel, ModelFamily};
+use crate::lora::LoraRegistry;
 use crate::prefix_cache::{HybridRadixPrefixCache, HybridStateSnapshot, PrefixCacheStats};
 
 /// Speculative decoding strategy configured on the server.
@@ -201,6 +202,7 @@ pub struct StrataServeEngine {
     weights: LoadedWeights,
     prefix_cache: Mutex<HybridRadixPrefixCache>,
     slots: Mutex<Vec<Option<BatchSlot>>>,
+    pub lora_registry: LoraRegistry,
     pub metrics: ServerMetrics,
 }
 
@@ -397,6 +399,7 @@ impl StrataServeEngine {
             weights,
             prefix_cache: Mutex::new(HybridRadixPrefixCache::new(512, 64 * 1024 * 1024)),
             slots: Mutex::new(slots),
+            lora_registry: LoraRegistry::new(),
             metrics: ServerMetrics::default(),
         })
     }

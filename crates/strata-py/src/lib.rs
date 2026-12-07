@@ -2743,3 +2743,108 @@ pub unsafe extern "C" fn strata_py_flash_mla_decode(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// Milestone 58: Segmented Batched Multi-LoRA (`shrink` + in-place `expand_add` for 64+
+/// heterogeneous-rank adapters `r in {4, 8, 16, 32, 64}`).
+///
+/// # Safety
+/// All non-zero GPU device pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_multi_lora_bgmv(
+    x_f16: u64,
+    a_pool_f16: u64,
+    b_pool_f16: u64,
+    y_f16: u64,
+    adapter_ids_i32: u64,
+    a_offsets_u64: u64,
+    b_offsets_u64: u64,
+    ranks_u32: u64,
+    scales_f32: u64,
+    tmp_f32: u64,
+    batch_tokens: u32,
+    k_in: u32,
+    n_out: u32,
+    max_rank: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .multi_lora_bgmv_async(strata_runtime::qwen4_ops::MultiLoraBgmvArgs {
+                x_f16,
+                a_pool_f16,
+                b_pool_f16,
+                y_f16,
+                adapter_ids_i32,
+                a_offsets_u64,
+                b_offsets_u64,
+                ranks_u32,
+                scales_f32,
+                tmp_f32,
+                batch_tokens,
+                k_in,
+                n_out,
+                max_rank,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 58: S-LoRA 8-Token Tile-Grouped Multi-LoRA MBGMM (`8x` adapter weight reuse!).
+///
+/// # Safety
+/// All non-zero GPU device pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_multi_lora_grouped_bgmv(
+    x_f16: u64,
+    a_pool_f16: u64,
+    b_pool_f16: u64,
+    y_f16: u64,
+    tile_aids_u32: u64,
+    tile_starts_u32: u64,
+    tile_lens_u32: u64,
+    seg_tok_ids_u32: u64,
+    a_offsets_u64: u64,
+    b_offsets_u64: u64,
+    ranks_u32: u64,
+    scales_f32: u64,
+    tmp_f32: u64,
+    num_tiles: u32,
+    k_in: u32,
+    n_out: u32,
+    max_rank: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.multi_lora_grouped_bgmv_async(
+            strata_runtime::qwen4_ops::MultiLoraGroupedBgmvArgs {
+                x_f16,
+                a_pool_f16,
+                b_pool_f16,
+                y_f16,
+                tile_aids_u32,
+                tile_starts_u32,
+                tile_lens_u32,
+                seg_tok_ids_u32,
+                a_offsets_u64,
+                b_offsets_u64,
+                ranks_u32,
+                scales_f32,
+                tmp_f32,
+                num_tiles,
+                k_in,
+                n_out,
+                max_rank,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

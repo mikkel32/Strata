@@ -302,6 +302,47 @@ pub struct FlashMlaDecodeArgs {
     pub scale: f32,
 }
 
+/// Arguments for `multi_lora_bgmv_async` (M58 Segmented Batched Multi-LoRA shrink + expand_add).
+#[derive(Debug, Clone, Copy)]
+pub struct MultiLoraBgmvArgs {
+    pub x_f16: CuDevicePtr,
+    pub a_pool_f16: CuDevicePtr,
+    pub b_pool_f16: CuDevicePtr,
+    pub y_f16: CuDevicePtr,
+    pub adapter_ids_i32: CuDevicePtr,
+    pub a_offsets_u64: CuDevicePtr,
+    pub b_offsets_u64: CuDevicePtr,
+    pub ranks_u32: CuDevicePtr,
+    pub scales_f32: CuDevicePtr,
+    pub tmp_f32: CuDevicePtr,
+    pub batch_tokens: u32,
+    pub k_in: u32,
+    pub n_out: u32,
+    pub max_rank: u32,
+}
+
+/// Arguments for `multi_lora_grouped_bgmv_async` (M58 S-LoRA 8-token tile-grouped MBGMM).
+#[derive(Debug, Clone, Copy)]
+pub struct MultiLoraGroupedBgmvArgs {
+    pub x_f16: CuDevicePtr,
+    pub a_pool_f16: CuDevicePtr,
+    pub b_pool_f16: CuDevicePtr,
+    pub y_f16: CuDevicePtr,
+    pub tile_aids_u32: CuDevicePtr,
+    pub tile_starts_u32: CuDevicePtr,
+    pub tile_lens_u32: CuDevicePtr,
+    pub seg_tok_ids_u32: CuDevicePtr,
+    pub a_offsets_u64: CuDevicePtr,
+    pub b_offsets_u64: CuDevicePtr,
+    pub ranks_u32: CuDevicePtr,
+    pub scales_f32: CuDevicePtr,
+    pub tmp_f32: CuDevicePtr,
+    pub num_tiles: u32,
+    pub k_in: u32,
+    pub n_out: u32,
+    pub max_rank: u32,
+}
+
 /// Arguments for `qwen4_dflash2_fuse_taps_embed_async` (M51).
 #[derive(Debug, Clone, Copy)]
 pub struct Qwen4DFlash2TapsArgs {
@@ -1447,6 +1488,121 @@ impl<'a> GpuKernelLib<'a> {
         self.launch_qwen4(
             "strata_rt_flash_mla_split_reduce",
             (total_mh, 1, 1),
+            (256, 1, 1),
+            &mut p2,
+        )
+    }
+
+    /// Launch M58 Segmented Batched Multi-LoRA (`shrink` + in-place `expand_add`) asynchronously.
+    pub fn multi_lora_bgmv_async(&self, mut a: MultiLoraBgmvArgs) -> Result<(), RuntimeError> {
+        if a.batch_tokens == 0 || a.k_in == 0 || a.n_out == 0 || a.max_rank == 0 || a.max_rank > 64
+        {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid multi_lora_bgmv dims: b={}, k={}, n={}, max_rank={}",
+                a.batch_tokens, a.k_in, a.n_out, a.max_rank
+            )));
+        }
+        let mut p1: [*mut c_void; 9] = [
+            (&raw mut a.x_f16).cast(),
+            (&raw mut a.a_pool_f16).cast(),
+            (&raw mut a.adapter_ids_i32).cast(),
+            (&raw mut a.a_offsets_u64).cast(),
+            (&raw mut a.ranks_u32).cast(),
+            (&raw mut a.tmp_f32).cast(),
+            (&raw mut a.batch_tokens).cast(),
+            (&raw mut a.k_in).cast(),
+            (&raw mut a.max_rank).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_multi_lora_shrink_f16",
+            (a.max_rank.div_ceil(8), a.batch_tokens, 1),
+            (256, 1, 1),
+            &mut p1,
+        )?;
+        let mut p2: [*mut c_void; 10] = [
+            (&raw mut a.tmp_f32).cast(),
+            (&raw mut a.b_pool_f16).cast(),
+            (&raw mut a.y_f16).cast(),
+            (&raw mut a.adapter_ids_i32).cast(),
+            (&raw mut a.b_offsets_u64).cast(),
+            (&raw mut a.ranks_u32).cast(),
+            (&raw mut a.scales_f32).cast(),
+            (&raw mut a.batch_tokens).cast(),
+            (&raw mut a.n_out).cast(),
+            (&raw mut a.max_rank).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_multi_lora_expand_add_f16",
+            (a.n_out.div_ceil(1024), a.batch_tokens, 1),
+            (128, 1, 1),
+            &mut p2,
+        )
+    }
+
+    /// Launch M58 S-LoRA 8-Token Tile-Grouped Multi-LoRA MBGMM (8x HBM weight reuse!).
+    pub fn multi_lora_grouped_bgmv_async(
+        &self,
+        mut a: MultiLoraGroupedBgmvArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.num_tiles == 0 || a.k_in == 0 || a.n_out == 0 || a.max_rank == 0 || a.max_rank > 64 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid multi_lora_grouped_bgmv dims: tiles={}, k={}, n={}, max_rank={}",
+                a.num_tiles, a.k_in, a.n_out, a.max_rank
+            )));
+        }
+        let mut p0: [*mut c_void; 6] = [
+            (&raw mut a.tile_starts_u32).cast(),
+            (&raw mut a.tile_lens_u32).cast(),
+            (&raw mut a.seg_tok_ids_u32).cast(),
+            (&raw mut a.tmp_f32).cast(),
+            (&raw mut a.num_tiles).cast(),
+            (&raw mut a.max_rank).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_multi_lora_grouped_zero_tmp",
+            (a.num_tiles, 1, 1),
+            (256, 1, 1),
+            &mut p0,
+        )?;
+        let split_k = if a.k_in >= 2048 { 8 } else { 1 };
+        let mut p1: [*mut c_void; 12] = [
+            (&raw mut a.x_f16).cast(),
+            (&raw mut a.a_pool_f16).cast(),
+            (&raw mut a.tile_aids_u32).cast(),
+            (&raw mut a.tile_starts_u32).cast(),
+            (&raw mut a.tile_lens_u32).cast(),
+            (&raw mut a.seg_tok_ids_u32).cast(),
+            (&raw mut a.a_offsets_u64).cast(),
+            (&raw mut a.ranks_u32).cast(),
+            (&raw mut a.tmp_f32).cast(),
+            (&raw mut a.num_tiles).cast(),
+            (&raw mut a.k_in).cast(),
+            (&raw mut a.max_rank).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_multi_lora_grouped_shrink_f16",
+            (a.num_tiles, split_k, 1),
+            (128, 1, 1),
+            &mut p1,
+        )?;
+        let mut p2: [*mut c_void; 13] = [
+            (&raw mut a.tmp_f32).cast(),
+            (&raw mut a.b_pool_f16).cast(),
+            (&raw mut a.y_f16).cast(),
+            (&raw mut a.tile_aids_u32).cast(),
+            (&raw mut a.tile_starts_u32).cast(),
+            (&raw mut a.tile_lens_u32).cast(),
+            (&raw mut a.seg_tok_ids_u32).cast(),
+            (&raw mut a.b_offsets_u64).cast(),
+            (&raw mut a.ranks_u32).cast(),
+            (&raw mut a.scales_f32).cast(),
+            (&raw mut a.num_tiles).cast(),
+            (&raw mut a.n_out).cast(),
+            (&raw mut a.max_rank).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_multi_lora_grouped_expand_add_f16",
+            (a.n_out.div_ceil(128), a.num_tiles, 1),
             (256, 1, 1),
             &mut p2,
         )

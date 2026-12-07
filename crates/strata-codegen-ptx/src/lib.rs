@@ -32,6 +32,7 @@ mod emit_koleo;
 mod emit_megakernel;
 mod emit_mma;
 mod emit_mma_splitk;
+mod emit_multi_lora;
 mod emit_optim_compressed;
 mod emit_qwen4_deltanet;
 mod emit_qwen4_gated_resid;
@@ -91,6 +92,7 @@ pub use emit_megakernel::{
     emit_taskgraph_megakernel_ptx,
 };
 pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
+pub use emit_multi_lora::emit_multi_lora_only_ptx;
 pub use emit_optim_compressed::emit_optim_compressed_only_ptx;
 pub use emit_qwen4_deltanet::emit_qwen4_deltanet_only_ptx;
 pub use emit_qwen4_gated_resid::emit_qwen4_gated_resid_only_ptx;
@@ -166,6 +168,8 @@ pub fn emit_qwen4_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_grammar_mask::emit_grammar_mask_kernels(target, &mut out);
     out.push('\n');
     emit_flash_mla::emit_flash_mla_kernels(target, &mut out);
+    out.push('\n');
+    emit_multi_lora::emit_multi_lora_kernels(target, &mut out);
     out.push('\n');
     emit_dflash2::emit_dflash2_kernels(target, &mut out);
     out.push('\n');

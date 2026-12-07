@@ -304,3 +304,199 @@ pub fn encode_u16_rans(
         low_bytes,
     })
 }
+
+/// Milestone 58 (`strata-zip v2`): Multi-format payload tag for lossless GPU-parallel rANS codecs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZipPayloadFormat {
+    Bf16,
+    Fp16,
+    Fp8E4M3,
+    W4Block,
+    W5Block,
+    ColdKvBlock,
+}
+
+impl ZipPayloadFormat {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bf16 => "bf16",
+            Self::Fp16 => "fp16",
+            Self::Fp8E4M3 => "fp8_e4m3",
+            Self::W4Block => "w4_block",
+            Self::W5Block => "w5_block",
+            Self::ColdKvBlock => "cold_kv_block",
+        }
+    }
+}
+
+/// Milestone 58 (`strata-zip v2`): Universal arbitrary-byte-stream warp-coalesced 2×-ILP 32-bit
+/// rANS lossless compressed tensor (`FP8`, `W4/W5` packed blocks, cold KV cache blocks, `0.00e0`!).
+#[derive(Debug, Clone)]
+pub struct RansCompressedBytes {
+    pub format: ZipPayloadFormat,
+    pub num_bytes: usize,
+    pub chunk_bytes: usize,
+    pub num_chunks: usize,
+    /// Shared 256-entry decode LUT (`1 KiB` SRAM): `(freq << 23) | (delta << 8) | sym`.
+    pub lut: Vec<u32>,
+    /// Per-chunk 64 initial 32-bit rANS states SoA (`[chunk*64 + lane]=st0`, `[+32+lane]=st1`).
+    pub init_states: Vec<u32>,
+    /// Per-chunk starting `u16` word index inside `rans_words` (`num_chunks + 1` entries).
+    pub word_offsets: Vec<u32>,
+    /// Warp-coalesced 16-bit rANS renormalization words (16B-aligned chunk starts).
+    pub rans_words: Vec<u16>,
+}
+
+impl RansCompressedBytes {
+    #[must_use]
+    pub fn compressed_bytes(&self) -> usize {
+        self.rans_words.len() * 2
+            + self.init_states.len() * 4
+            + self.word_offsets.len() * 4
+            + self.lut.len() * 4
+    }
+
+    #[must_use]
+    pub fn compression_ratio(&self) -> f64 {
+        self.num_bytes as f64 / self.compressed_bytes().max(1) as f64
+    }
+
+    /// Exact bit-for-bit CPU decoder matching GPU `strata_rt_zip_rans_decode_bytes`.
+    #[must_use]
+    pub fn decode_cpu(&self) -> Vec<u8> {
+        let mut out = vec![0_u8; self.num_bytes];
+        let groups = self.chunk_bytes / 128;
+        let decode_pair = |states: &mut [u32; 32], w_pos: &mut usize| -> ([u8; 32], [u8; 32]) {
+            let mut s_a = [0_u8; 32];
+            let mut s_b = [0_u8; 32];
+            for lane in 0..32_usize {
+                let mut x = states[lane];
+                let e0 = self.lut[(x & 0xFF) as usize];
+                s_a[lane] = (e0 & 0xFF) as u8;
+                x = (e0 >> 23) * (x >> 8) + ((e0 >> 8) & 0xFF);
+                let e1 = self.lut[(x & 0xFF) as usize];
+                s_b[lane] = (e1 & 0xFF) as u8;
+                x = (e1 >> 23) * (x >> 8) + ((e1 >> 8) & 0xFF);
+                if x < RANS_L {
+                    let w = u32::from(self.rans_words[*w_pos]);
+                    *w_pos += 1;
+                    x = (x << 16) | w;
+                }
+                states[lane] = x;
+            }
+            (s_a, s_b)
+        };
+        for c in 0..self.num_chunks {
+            let mut st0 = [0_u32; 32];
+            let mut st1 = [0_u32; 32];
+            st0.copy_from_slice(&self.init_states[c * 64..c * 64 + 32]);
+            st1.copy_from_slice(&self.init_states[c * 64 + 32..c * 64 + 64]);
+            let mut w_pos = self.word_offsets[c] as usize;
+            let chunk_base = c * self.chunk_bytes;
+            for g in 0..groups {
+                let (s0, s2) = decode_pair(&mut st0, &mut w_pos);
+                let (s1, s3) = decode_pair(&mut st1, &mut w_pos);
+                let gbase = chunk_base + g * 128;
+                for lane in 0..32_usize {
+                    let b = gbase + lane * 4;
+                    out[b] = s0[lane];
+                    out[b + 1] = s1[lane];
+                    out[b + 2] = s2[lane];
+                    out[b + 3] = s3[lane];
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Encode an arbitrary byte stream (`FP8`, `W4/W5` blocks, or cold KV cache slabs) using
+/// `strata-zip v2` warp-coalesced 2×-ILP 32-bit rANS (`0.00e0` exact reconstruction on GPU!).
+pub fn encode_bytes_rans(
+    data: &[u8],
+    chunk_bytes: usize,
+    format: ZipPayloadFormat,
+) -> Result<RansCompressedBytes, RuntimeError> {
+    if chunk_bytes < 128 || !chunk_bytes.is_multiple_of(128) {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "strata-zip v2 requires chunk_bytes >= 128 and multiple of 128, got {chunk_bytes}"
+        )));
+    }
+    if data.is_empty() || !data.len().is_multiple_of(chunk_bytes) {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "strata-zip v2 requires non-empty data length divisible by chunk_bytes={chunk_bytes}, got {}",
+            data.len()
+        )));
+    }
+    let num_chunks = data.len() / chunk_bytes;
+    let groups = chunk_bytes / 128;
+
+    let mut counts = [0_u64; 256];
+    for &b in data {
+        counts[b as usize] += 1;
+    }
+    let (freqs, cdf, lut) = build_normalized_freqs(&counts, data.len() as u64);
+
+    let mut init_states = Vec::with_capacity(num_chunks * 64);
+    let mut word_offsets = Vec::with_capacity(num_chunks + 1);
+    let mut rans_words: Vec<u16> = Vec::with_capacity(data.len() / 2);
+    let mut chunk_rev_words: Vec<u16> = Vec::with_capacity(chunk_bytes / 2);
+
+    for c in 0..num_chunks {
+        chunk_rev_words.clear();
+        let mut st0 = [RANS_L; 32];
+        let mut st1 = [RANS_L; 32];
+        let cbase = c * chunk_bytes;
+        for g in (0..groups).rev() {
+            let gbase = cbase + g * 128;
+            for lane in (0..32_usize).rev() {
+                let b = gbase + lane * 4;
+                rans_encode_pair(
+                    &mut st1[lane],
+                    data[b + 1] as usize,
+                    data[b + 3] as usize,
+                    &freqs,
+                    &cdf,
+                    &mut chunk_rev_words,
+                );
+            }
+            for lane in (0..32_usize).rev() {
+                let b = gbase + lane * 4;
+                rans_encode_pair(
+                    &mut st0[lane],
+                    data[b] as usize,
+                    data[b + 2] as usize,
+                    &freqs,
+                    &cdf,
+                    &mut chunk_rev_words,
+                );
+            }
+        }
+        init_states.extend_from_slice(&st0);
+        init_states.extend_from_slice(&st1);
+        while !rans_words.len().is_multiple_of(8) {
+            rans_words.push(0);
+        }
+        word_offsets.push(rans_words.len() as u32);
+        for &w in chunk_rev_words.iter().rev() {
+            rans_words.push(w);
+        }
+    }
+    while !rans_words.len().is_multiple_of(8) {
+        rans_words.push(0);
+    }
+    word_offsets.push(rans_words.len() as u32);
+    rans_words.resize(rans_words.len() + 64, 0);
+
+    Ok(RansCompressedBytes {
+        format,
+        num_bytes: data.len(),
+        chunk_bytes,
+        num_chunks,
+        lut,
+        init_states,
+        word_offsets,
+        rans_words,
+    })
+}
