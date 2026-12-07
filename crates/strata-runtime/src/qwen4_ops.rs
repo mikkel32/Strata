@@ -343,6 +343,60 @@ pub struct MultiLoraGroupedBgmvArgs {
     pub max_rank: u32,
 }
 
+/// Arguments for `p2p_allreduce_oneshot_f32_async` (M59 sub-20us One-Shot P2P AllReduce).
+#[derive(Debug, Clone, Copy)]
+pub struct P2pAllReduceOneShotArgs {
+    pub peer_ptrs: CuDevicePtr,
+    pub out: CuDevicePtr,
+    pub world_size: u32,
+    pub n_elems: u32,
+}
+
+/// Arguments for `p2p_allreduce_twoshot_rs_f32_async` (M59 Two-Shot Reduce-Scatter Phase 1).
+#[derive(Debug, Clone, Copy)]
+pub struct P2pTwoShotRsArgs {
+    pub peer_ptrs: CuDevicePtr,
+    pub shard_out: CuDevicePtr,
+    pub world_size: u32,
+    pub shard_start: u32,
+    pub shard_len: u32,
+}
+
+/// Arguments for `p2p_allreduce_twoshot_ag_f32_async` (M59 Two-Shot All-Gather Phase 2).
+#[derive(Debug, Clone, Copy)]
+pub struct P2pTwoShotAgArgs {
+    pub reduced_ptrs: CuDevicePtr,
+    pub out: CuDevicePtr,
+    pub world_size: u32,
+    pub shard_stride: u32,
+    pub n_elems: u32,
+}
+
+/// Arguments for `p2p_allreduce_resid_rmsnorm_f32_async` (M59 Fused AllReduce + Residual + RMSNorm).
+#[derive(Debug, Clone, Copy)]
+pub struct P2pAllReduceResidRmsNormArgs {
+    pub peer_ptrs: CuDevicePtr,
+    pub residual: CuDevicePtr,
+    pub gamma: CuDevicePtr,
+    pub out_resid: CuDevicePtr,
+    pub out_norm: CuDevicePtr,
+    pub world_size: u32,
+    pub m_rows: u32,
+    pub d_model: u32,
+    pub eps: f32,
+}
+
+/// Arguments for `ep_alltoall_dispatch_f32_async` (M59 Async EP All-to-All Token Dispatch).
+#[derive(Debug, Clone, Copy)]
+pub struct EpAllToAllDispatchArgs {
+    pub src: CuDevicePtr,
+    pub peer_dst_ptrs: CuDevicePtr,
+    pub dest_rank: CuDevicePtr,
+    pub dest_slot: CuDevicePtr,
+    pub num_tokens: u32,
+    pub d_model: u32,
+}
+
 /// Arguments for `qwen4_dflash2_fuse_taps_embed_async` (M51).
 #[derive(Debug, Clone, Copy)]
 pub struct Qwen4DFlash2TapsArgs {
@@ -1605,6 +1659,140 @@ impl<'a> GpuKernelLib<'a> {
             (a.n_out.div_ceil(128), a.num_tiles, 1),
             (256, 1, 1),
             &mut p2,
+        )
+    }
+
+    /// Launch M59 sub-20us One-Shot Direct P2P AllReduce (`<= 64 KiB`, 128-bit `v4.f32`).
+    pub fn p2p_allreduce_oneshot_f32_async(
+        &self,
+        mut a: P2pAllReduceOneShotArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.world_size == 0 || a.world_size > 8 || a.n_elems == 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid p2p_allreduce_oneshot dims: world_size={}, n_elems={}",
+                a.world_size, a.n_elems
+            )));
+        }
+        let mut p: [*mut c_void; 4] = [
+            (&raw mut a.peer_ptrs).cast(),
+            (&raw mut a.out).cast(),
+            (&raw mut a.world_size).cast(),
+            (&raw mut a.n_elems).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_p2p_allreduce_oneshot_f32",
+            (a.n_elems.div_ceil(1024), 1, 1),
+            (256, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M59 Two-Shot P2P Reduce-Scatter Phase 1 (`> 64 KiB`).
+    pub fn p2p_allreduce_twoshot_rs_f32_async(
+        &self,
+        mut a: P2pTwoShotRsArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.world_size == 0 || a.world_size > 8 || a.shard_len == 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid p2p_twoshot_rs dims: world_size={}, shard_len={}",
+                a.world_size, a.shard_len
+            )));
+        }
+        let mut p: [*mut c_void; 5] = [
+            (&raw mut a.peer_ptrs).cast(),
+            (&raw mut a.shard_out).cast(),
+            (&raw mut a.world_size).cast(),
+            (&raw mut a.shard_start).cast(),
+            (&raw mut a.shard_len).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_p2p_allreduce_twoshot_rs_f32",
+            (a.shard_len.div_ceil(1024), 1, 1),
+            (256, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M59 Two-Shot P2P All-Gather Phase 2 (`> 64 KiB`).
+    pub fn p2p_allreduce_twoshot_ag_f32_async(
+        &self,
+        mut a: P2pTwoShotAgArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.world_size == 0 || a.world_size > 8 || a.n_elems == 0 || a.shard_stride == 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid p2p_twoshot_ag dims: world_size={}, stride={}, n_elems={}",
+                a.world_size, a.shard_stride, a.n_elems
+            )));
+        }
+        let mut p: [*mut c_void; 5] = [
+            (&raw mut a.reduced_ptrs).cast(),
+            (&raw mut a.out).cast(),
+            (&raw mut a.world_size).cast(),
+            (&raw mut a.shard_stride).cast(),
+            (&raw mut a.n_elems).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_p2p_allreduce_twoshot_ag_f32",
+            (a.n_elems.div_ceil(1024), 1, 1),
+            (256, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M59 Fused P2P AllReduce + Residual Add + RMSNorm epilogue (eliminates 2 HBM round-trips).
+    pub fn p2p_allreduce_resid_rmsnorm_f32_async(
+        &self,
+        mut a: P2pAllReduceResidRmsNormArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.world_size == 0 || a.world_size > 8 || a.m_rows == 0 || a.d_model == 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid p2p_allreduce_resid_rmsnorm dims: ws={}, m={}, d={}",
+                a.world_size, a.m_rows, a.d_model
+            )));
+        }
+        let mut p: [*mut c_void; 9] = [
+            (&raw mut a.peer_ptrs).cast(),
+            (&raw mut a.residual).cast(),
+            (&raw mut a.gamma).cast(),
+            (&raw mut a.out_resid).cast(),
+            (&raw mut a.out_norm).cast(),
+            (&raw mut a.world_size).cast(),
+            (&raw mut a.m_rows).cast(),
+            (&raw mut a.d_model).cast(),
+            (&raw mut a.eps).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_p2p_allreduce_resid_rmsnorm_f32",
+            (a.m_rows, 1, 1),
+            (256, 1, 1),
+            &mut p,
+        )
+    }
+
+    /// Launch M59 Async Expert-Parallel (EP) All-to-All Token Dispatch kernel.
+    pub fn ep_alltoall_dispatch_f32_async(
+        &self,
+        mut a: EpAllToAllDispatchArgs,
+    ) -> Result<(), RuntimeError> {
+        if a.num_tokens == 0 || a.d_model == 0 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "invalid ep_alltoall_dispatch dims: num_tokens={}, d={}",
+                a.num_tokens, a.d_model
+            )));
+        }
+        let mut p: [*mut c_void; 6] = [
+            (&raw mut a.src).cast(),
+            (&raw mut a.peer_dst_ptrs).cast(),
+            (&raw mut a.dest_rank).cast(),
+            (&raw mut a.dest_slot).cast(),
+            (&raw mut a.num_tokens).cast(),
+            (&raw mut a.d_model).cast(),
+        ];
+        self.launch_qwen4(
+            "strata_rt_ep_alltoall_dispatch_f32",
+            (a.num_tokens, 1, 1),
+            (256, 1, 1),
+            &mut p,
         )
     }
 }

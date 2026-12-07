@@ -11,6 +11,7 @@
 //!   `/metrics`, and `/health`.
 
 pub mod architectures;
+pub mod disagg;
 pub mod engine;
 pub mod grammar;
 pub mod http;

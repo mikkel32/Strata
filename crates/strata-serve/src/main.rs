@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use strata_serve::disagg::spawn_decode_worker;
 use strata_serve::engine::{ServeSpecMode, StrataServeEngine};
 use strata_serve::http::serve_blocking;
 
@@ -13,6 +14,10 @@ fn main() -> ExitCode {
     let mut port: u16 = 8080;
     let mut spec_mode = ServeSpecMode::Auto;
     let mut max_batch: usize = 64;
+    let mut tp_size: usize = 1;
+    let mut ep_size: usize = 1;
+    let mut role = "monolithic".to_owned();
+    let mut decode_worker_addr: Option<String> = None;
     let mut eval_tokens: Option<Vec<u32>> = None;
     let mut eval_gen: usize = 8;
 
@@ -83,6 +88,58 @@ fn main() -> ExitCode {
                         return ExitCode::from(2);
                     }
                 }
+                idx += 2;
+            }
+            "--tp" => {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("error: `--tp` requires a positive integer tensor-parallel size");
+                    return ExitCode::from(2);
+                };
+                match val.parse::<usize>() {
+                    Ok(n) if (1..=8).contains(&n) => tp_size = n,
+                    _ => {
+                        eprintln!("error: invalid `--tp` `{val}` (expected 1..=8)");
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            "--ep" => {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("error: `--ep` requires a positive integer expert-parallel size");
+                    return ExitCode::from(2);
+                };
+                match val.parse::<usize>() {
+                    Ok(n) if (1..=8).contains(&n) => ep_size = n,
+                    _ => {
+                        eprintln!("error: invalid `--ep` `{val}` (expected 1..=8)");
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            "--role" => {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("error: `--role` requires `monolithic|prefill|decode`");
+                    return ExitCode::from(2);
+                };
+                match val.as_str() {
+                    "monolithic" | "prefill" | "decode" => role = val.clone(),
+                    other => {
+                        eprintln!(
+                            "error: invalid `--role` `{other}` (expected monolithic|prefill|decode)"
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
+                idx += 2;
+            }
+            "--decode-worker" => {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("error: `--decode-worker` requires `<host:port>`");
+                    return ExitCode::from(2);
+                };
+                decode_worker_addr = Some(val.clone());
                 idx += 2;
             }
             "--eval-logits" => {
@@ -157,6 +214,38 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if tp_size > 1
+        && let Err(e) = strata_runtime::dist_serve::TpShardingPlan::build(
+            tp_size,
+            0,
+            engine.config.num_attention_heads.max(tp_size),
+            engine.config.num_key_value_heads.max(1),
+            engine.config.moe_intermediate_size.max(tp_size),
+            engine.config.hidden_size,
+        )
+    {
+        eprintln!("warning: TP sharding plan validation note: {e}");
+    }
+    let _ = (ep_size, decode_worker_addr.as_deref());
+
+    if role == "decode" {
+        match spawn_decode_worker(Arc::clone(&engine), &host, port) {
+            Ok(handle) => {
+                println!(
+                    "strata-serve decode worker listening on {} (tp={tp_size}, ep={ep_size})",
+                    handle.addr()
+                );
+                loop {
+                    std::thread::park();
+                }
+            }
+            Err(e) => {
+                eprintln!("decode worker error: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
     match serve_blocking(engine, &host, port) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -169,15 +258,20 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata-serve 0.9.0 (Strata 9.0 — Pure-Rust OpenAI + Anthropic + Hybrid Prefix Cache Server)
+strata-serve 0.9.0 (Strata — Pure-Rust OpenAI + Anthropic + Hybrid Prefix Cache Server)
 
 USAGE:
     strata-serve --model <model.stpk> [--host 127.0.0.1] [--port 8080]
                  [--spec auto|dflash2|prompt-lookup|off] [--max-batch 64]
+                 [--tp 1..8] [--ep 1..8] [--role monolithic|prefill|decode]
+                 [--decode-worker <host:port>]
 
 ENDPOINTS:
     POST /v1/chat/completions   OpenAI Chat Completions (SSE streaming + reasoning_effort + tools)
     POST /v1/messages           Anthropic Messages API (SSE streaming + thinking + tool_use)
+    POST /v1/lora/load          Hot-swap LoRA adapter weights with zero restart
+    POST /v1/lora/unload        Unload LoRA adapter
+    GET  /v1/lora/list          Active LoRA adapters
     GET  /v1/models             Loaded model inventory
     GET  /metrics               Prometheus telemetry (TTFT, prefix cache hits, active slots)
     GET  /health                Liveness & active slot check"

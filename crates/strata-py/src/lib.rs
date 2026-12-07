@@ -2848,3 +2848,162 @@ pub unsafe extern "C" fn strata_py_multi_lora_grouped_bgmv(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// Milestone 59: Sub-20us One-Shot Direct P2P AllReduce (`<= 64 KiB`, 128-bit `v4.f32`).
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_p2p_allreduce_oneshot(
+    peer_ptrs: u64,
+    out: u64,
+    world_size: u32,
+    n_elems: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.p2p_allreduce_oneshot_f32_async(
+            strata_runtime::qwen4_ops::P2pAllReduceOneShotArgs {
+                peer_ptrs,
+                out,
+                world_size,
+                n_elems,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 59: Bandwidth-Optimal Two-Shot P2P Reduce-Scatter Phase 1 (`> 64 KiB`).
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_p2p_allreduce_twoshot_rs(
+    peer_ptrs: u64,
+    shard_out: u64,
+    world_size: u32,
+    shard_start: u32,
+    shard_len: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.p2p_allreduce_twoshot_rs_f32_async(
+            strata_runtime::qwen4_ops::P2pTwoShotRsArgs {
+                peer_ptrs,
+                shard_out,
+                world_size,
+                shard_start,
+                shard_len,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 59: Bandwidth-Optimal Two-Shot P2P All-Gather Phase 2 (`> 64 KiB`).
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_p2p_allreduce_twoshot_ag(
+    reduced_ptrs: u64,
+    out: u64,
+    world_size: u32,
+    shard_stride: u32,
+    n_elems: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.p2p_allreduce_twoshot_ag_f32_async(
+            strata_runtime::qwen4_ops::P2pTwoShotAgArgs {
+                reduced_ptrs,
+                out,
+                world_size,
+                shard_stride,
+                n_elems,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 59: Fused One-Shot P2P AllReduce + Residual Add + RMSNorm epilogue.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_p2p_allreduce_resid_rmsnorm(
+    peer_ptrs: u64,
+    residual: u64,
+    gamma: u64,
+    out_resid: u64,
+    out_norm: u64,
+    world_size: u32,
+    m_rows: u32,
+    d_model: u32,
+    eps: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.p2p_allreduce_resid_rmsnorm_f32_async(
+            strata_runtime::qwen4_ops::P2pAllReduceResidRmsNormArgs {
+                peer_ptrs,
+                residual,
+                gamma,
+                out_resid,
+                out_norm,
+                world_size,
+                m_rows,
+                d_model,
+                eps,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Milestone 59: Async Expert-Parallel (EP) All-to-All Token Dispatch kernel.
+///
+/// # Safety
+/// All GPU pointers must be valid on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_ep_alltoall_dispatch(
+    src: u64,
+    peer_dst_ptrs: u64,
+    dest_rank: u64,
+    dest_slot: u64,
+    num_tokens: u32,
+    d_model: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.ep_alltoall_dispatch_f32_async(
+            strata_runtime::qwen4_ops::EpAllToAllDispatchArgs {
+                src,
+                peer_dst_ptrs,
+                dest_rank,
+                dest_slot,
+                num_tokens,
+                d_model,
+            },
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

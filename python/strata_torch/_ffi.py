@@ -1105,6 +1105,33 @@ class StrataLib:
         ]
         c.strata_py_multi_lora_grouped_bgmv.restype = _C_I32
 
+        # Milestone 59: Sub-20us Direct P2P AllReduce, Fused AllReduce+RMSNorm & Async EP All-to-All
+        c.strata_py_p2p_allreduce_oneshot.argtypes = [
+            _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_p2p_allreduce_oneshot.restype = _C_I32
+
+        c.strata_py_p2p_allreduce_twoshot_rs.argtypes = [
+            _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_p2p_allreduce_twoshot_rs.restype = _C_I32
+
+        c.strata_py_p2p_allreduce_twoshot_ag.argtypes = [
+            _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_p2p_allreduce_twoshot_ag.restype = _C_I32
+
+        c.strata_py_p2p_allreduce_resid_rmsnorm.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_p2p_allreduce_resid_rmsnorm.restype = _C_I32
+
+        c.strata_py_ep_alltoall_dispatch.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_ep_alltoall_dispatch.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

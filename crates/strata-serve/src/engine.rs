@@ -435,6 +435,53 @@ impl StrataServeEngine {
         (first_logits, generated)
     }
 
+    /// M59 Disaggregated Prefill Worker entry point: prefill `prompt_tokens` and return the exact
+    /// bitwise [`FamilyState`] (paged KV + MLA latents + DeltaNet/Mamba-2 recurrent states) plus
+    /// the greedy first output token for zero-copy binary transfer to a Decode Worker.
+    pub fn prefill_to_state(
+        &self,
+        prompt_tokens: &[u32],
+    ) -> Result<(FamilyState, u32), RuntimeError> {
+        if prompt_tokens.is_empty() {
+            return Err(RuntimeError::InvalidArgument(
+                "prefill_to_state requires at least 1 prompt token".to_owned(),
+            ));
+        }
+        let mut st = self.family_model.new_state();
+        for (pos, &tok) in prompt_tokens.iter().enumerate() {
+            self.family_model.forward_token(tok, pos, &mut st);
+        }
+        st.seq_len = prompt_tokens.len();
+        let first_token = sample_token(&st.logits, 0.0, 1.0, 0);
+        Ok((st, first_token))
+    }
+
+    /// M59 Disaggregated Decode Worker entry point: resume greedy autoregressive generation from
+    /// a deserialized [`FamilyState`] and `first_token`, producing bit-for-bit identical output to
+    /// monolithic [`Self::eval_family_greedy`].
+    pub fn decode_greedy_from_state(
+        &self,
+        state: &mut FamilyState,
+        first_token: u32,
+        max_new_tokens: usize,
+    ) -> Result<Vec<u32>, RuntimeError> {
+        if max_new_tokens == 0 {
+            return Ok(Vec::new());
+        }
+        let mut generated = Vec::with_capacity(max_new_tokens);
+        generated.push(first_token);
+        let mut cur_tok = first_token;
+        let start_pos = state.seq_len;
+        for step in 1..max_new_tokens {
+            self.family_model
+                .forward_token(cur_tok, start_pos + step - 1, state);
+            state.seq_len = start_pos + step;
+            cur_tok = sample_token(&state.logits, 0.0, 1.0, step as u64);
+            generated.push(cur_tok);
+        }
+        Ok(generated)
+    }
+
     /// Snapshot current prefix cache statistics.
     #[must_use]
     pub fn prefix_cache_stats(&self) -> PrefixCacheStats {

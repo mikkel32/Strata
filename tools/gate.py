@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 106
+TOTAL_STEPS = 108
 
 
 def check_no_stubs() -> bool:
@@ -985,6 +985,23 @@ def main() -> int:
         (
             f"[100/{TOTAL_STEPS}] M58 Live RTX 2070 SUPER FWHT+GPTQ (>=4x MSE Cut, KL<0.01) & 64-Adapter S-LoRA Race (<=8% Ovh, >=5x vs PyTorch)",
             [torch_python, "bench/suites/race_m58_quant_zip_multilora.py"],
+        ),
+        (
+            f"[101/{TOTAL_STEPS}] M59 6-Arch 0-Spill P2P AllReduce & EP CUBINs, Live GPU Parity & 100% Disaggregated Prefill->Decode TCP Handoff",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m59_p2p_ep_disagg",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[102/{TOTAL_STEPS}] M59 Live RTX 2070 SUPER P2P AllReduce (<20us One-Shot, Two-Shot, >=1.5x Fused AR+RMSNorm) & Async EP Overlap Race",
+            [torch_python, "bench/suites/race_m59_p2p_allreduce_and_ep.py"],
         ),
     ]
 

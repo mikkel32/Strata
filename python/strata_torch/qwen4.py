@@ -1283,3 +1283,132 @@ def multi_lora_grouped_bgmv(
         "strata_py_multi_lora_grouped_bgmv",
     )
     return y_f16
+
+
+def p2p_allreduce_oneshot(
+    peer_ptrs_u64: torch.Tensor,
+    out: torch.Tensor,
+    world_size: int,
+    stream_ptr: Optional[int] = None,
+) -> torch.Tensor:
+    """M59 Sub-20us Direct P2P One-Shot AllReduce (`<= 64 KiB`, 128-bit `v4.f32`)."""
+    n_elems = int(out.numel())
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_p2p_allreduce_oneshot(
+            peer_ptrs_u64.contiguous().data_ptr(),
+            out.data_ptr(),
+            int(world_size),
+            n_elems,
+            _stream_ptr(out) if stream_ptr is None else int(stream_ptr),
+        ),
+        "strata_py_p2p_allreduce_oneshot",
+    )
+    return out
+
+
+def p2p_allreduce_twoshot(
+    peer_ptrs_u64: torch.Tensor,
+    reduced_ptrs_u64: torch.Tensor,
+    reduced_bufs: list,
+    out: torch.Tensor,
+    world_size: int,
+    stream_ptr: Optional[int] = None,
+) -> torch.Tensor:
+    """M59 Bandwidth-Optimal Two-Shot P2P AllReduce (Reduce-Scatter + All-Gather, `> 64 KiB`)."""
+    n_elems = int(out.numel())
+    shard_stride = (n_elems + world_size - 1) // world_size
+    # Round shard_stride up to multiple of 4 for pure 128-bit coalesced vectorization!
+    shard_stride = ((shard_stride + 3) // 4) * 4
+    sptr = _stream_ptr(out) if stream_ptr is None else int(stream_ptr)
+    lib = get_lib()
+    p_ptr = peer_ptrs_u64.contiguous().data_ptr()
+    for r in range(world_size):
+        start = r * shard_stride
+        if start >= n_elems:
+            break
+        slen = min(shard_stride, n_elems - start)
+        lib.check(
+            lib.cdll.strata_py_p2p_allreduce_twoshot_rs(
+                p_ptr,
+                reduced_bufs[r].data_ptr(),
+                int(world_size),
+                int(start),
+                int(slen),
+                sptr,
+            ),
+            "strata_py_p2p_allreduce_twoshot_rs",
+        )
+    lib.check(
+        lib.cdll.strata_py_p2p_allreduce_twoshot_ag(
+            reduced_ptrs_u64.contiguous().data_ptr(),
+            out.data_ptr(),
+            int(world_size),
+            int(shard_stride),
+            n_elems,
+            sptr,
+        ),
+        "strata_py_p2p_allreduce_twoshot_ag",
+    )
+    return out
+
+
+def p2p_allreduce_resid_rmsnorm(
+    peer_ptrs_u64: torch.Tensor,
+    residual: torch.Tensor,
+    gamma: torch.Tensor,
+    world_size: int,
+    eps: float = 1e-6,
+    out_resid: Optional[torch.Tensor] = None,
+    out_norm: Optional[torch.Tensor] = None,
+    stream_ptr: Optional[int] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """M59 Fused P2P AllReduce + Residual Add + RMSNorm epilogue in ONE kernel launch."""
+    m_rows, d_model = int(residual.shape[0]), int(residual.shape[1])
+    if out_resid is None:
+        out_resid = torch.empty_like(residual)
+    if out_norm is None:
+        out_norm = torch.empty_like(residual)
+    sptr = _stream_ptr(residual) if stream_ptr is None else int(stream_ptr)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_p2p_allreduce_resid_rmsnorm(
+            peer_ptrs_u64.contiguous().data_ptr(),
+            residual.contiguous().data_ptr(),
+            gamma.contiguous().data_ptr(),
+            out_resid.data_ptr(),
+            out_norm.data_ptr(),
+            int(world_size),
+            m_rows,
+            d_model,
+            float(eps),
+            sptr,
+        ),
+        "strata_py_p2p_allreduce_resid_rmsnorm",
+    )
+    return out_resid, out_norm
+
+
+def ep_alltoall_dispatch(
+    src: torch.Tensor,
+    peer_dst_ptrs_u64: torch.Tensor,
+    dest_rank: torch.Tensor,
+    dest_slot: torch.Tensor,
+    stream_ptr: Optional[int] = None,
+) -> None:
+    """M59 Async Expert-Parallel All-to-All Token Dispatch (overlappable on secondary stream)."""
+    num_tokens, d_model = int(src.shape[0]), int(src.shape[1])
+    sptr = _stream_ptr(src) if stream_ptr is None else int(stream_ptr)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_ep_alltoall_dispatch(
+            src.contiguous().data_ptr(),
+            peer_dst_ptrs_u64.contiguous().data_ptr(),
+            dest_rank.contiguous().data_ptr(),
+            dest_slot.contiguous().data_ptr(),
+            num_tokens,
+            d_model,
+            sptr,
+        ),
+        "strata_py_ep_alltoall_dispatch",
+    )

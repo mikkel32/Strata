@@ -34,6 +34,7 @@ mod emit_mma;
 mod emit_mma_splitk;
 mod emit_multi_lora;
 mod emit_optim_compressed;
+mod emit_p2p_allreduce;
 mod emit_qwen4_deltanet;
 mod emit_qwen4_gated_resid;
 mod emit_qwen4_qsa;
@@ -94,6 +95,7 @@ pub use emit_megakernel::{
 pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_multi_lora::emit_multi_lora_only_ptx;
 pub use emit_optim_compressed::emit_optim_compressed_only_ptx;
+pub use emit_p2p_allreduce::emit_p2p_allreduce_only_ptx;
 pub use emit_qwen4_deltanet::emit_qwen4_deltanet_only_ptx;
 pub use emit_qwen4_gated_resid::emit_qwen4_gated_resid_only_ptx;
 pub use emit_qwen4_qsa::emit_qwen4_qsa_only_ptx;
@@ -170,6 +172,8 @@ pub fn emit_qwen4_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_flash_mla::emit_flash_mla_kernels(target, &mut out);
     out.push('\n');
     emit_multi_lora::emit_multi_lora_kernels(target, &mut out);
+    out.push('\n');
+    emit_p2p_allreduce::emit_p2p_allreduce_kernels(target, &mut out);
     out.push('\n');
     emit_dflash2::emit_dflash2_kernels(target, &mut out);
     out.push('\n');

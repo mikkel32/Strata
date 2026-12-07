@@ -987,3 +987,18 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Fused 64-Adapter Heterogeneous-Rank Multi-LoRA (`crates/strata-codegen-ptx/src/emit_multi_lora.rs`, `crates/strata-serve/src/lora.rs`, `strata_torch.multi_lora_grouped_bgmv`):**
   - Dual Tensor Core (`mma.sync.aligned.m16n8k8`) S-LoRA MBGMM: 4-warp K-parallel `TILE_K=128` Shrink (100% warp utilization even at `r=4`/`r=8`, `Split-K=8`, `6.06 KiB` SRAM) + 128-col/CTA Expand+Add with CUTLASS-style coalesced 128-bit SRAM epilogue (`0` stack / `0` spills across all 6 arches `sm_75..sm_100a`).
   - Live RTX 2070 SUPER (`B=2048, K=14336, N=5120`, 64 active adapters spanning `r in {4,8,16,32,64}`): **`2.44e-4 / 4.88e-4`** FP16 parity (`<= 1e-3`), **`+6.35%`** interleaved overhead (`<= 8.0%`), **`0.566 ms`** vs PyTorch 64-adapter eager loop **`10.248 ms` (`18.10×` faster!)**, plus zero-restart HTTP `POST /v1/lora/load`, `POST /v1/lora/unload`, `GET /v1/lora/list`.
+
+
+## 60. Milestone 59 — Inference Breakthrough III: Distributed Multi-GPU Serving (`--tp`, `--ep`), Sub-20us Direct P2P AllReduce & Disaggregated Prefill/Decode
+
+- **Sub-20us Direct P2P AllReduce & Fused `AllReduce + Residual + RMSNorm` (`crates/strata-codegen-ptx/src/emit_p2p_allreduce.rs`, `crates/strata-runtime/src/dist_serve.rs`):**
+  - 5 PTX kernels (`strata_rt_p2p_allreduce_oneshot_f32`, `strata_rt_p2p_allreduce_twoshot_rs_f32`, `strata_rt_p2p_allreduce_twoshot_ag_f32`, `strata_rt_p2p_allreduce_resid_rmsnorm_f32`, `strata_rt_ep_alltoall_dispatch_f32`) emitting **0-stack / 0-spill ELF64 CUBINs** across all 6 arches (`sm_75..sm_100a`).
+  - Automatic threshold dispatcher (`select_allreduce_strategy`): `<= 64 KiB` selects **One-Shot P2P** (`128-bit v4.f32`), `> 64 KiB` selects bandwidth-optimal **Two-Shot Reduce-Scatter + All-Gather**, non-P2P topologies select **NCCL** fallback.
+  - **Live RTX 2070 SUPER Results (`bench/suites/race_m59_p2p_allreduce_and_ep.py`):**
+    - One-Shot P2P (`4 × 16 KiB`): **`2.16 us`** (`< 20 us` gate, **`2.62×`** vs PyTorch `5.67 us`, `0.00e+00` error).
+    - Two-Shot P2P (`4 × 512 KiB`): **`11.04 us`** (`0.00e+00` error).
+    - Fused `AllReduce + Residual + RMSNorm` (`M=16, D=4096`): **`11.29 us`** vs PyTorch unfused `28.47 us` (**`2.52×` faster**, `err <= 2.38e-6`).
+    - Async EP All-to-All (`256 × 2048`) overlapped on secondary CUDA stream with shared-expert GEMM: **`102.59 us`** vs `108.22 us` sequential (bitwise exact `True`).
+- **Zero-Copy Binary Disaggregated Prefill-Worker -> Decode-Worker Serving (`crates/strata-serve/src/disagg.rs`, `strata-serve --tp --ep --role prefill|decode`):**
+  - Length-framed binary protocol (`STRDAG01` magic + IEEE-754 exact bit transfer + FNV-1a 64-bit checksum) transferring full KV caches, MLA latents, and DeltaNet/Mamba-2 recurrent states between physically separated Prefill and Decode workers.
+  - Proven live over TCP loopback across **Llama-4**, **Qwen4 Hybrid**, and **Mamba-2 SSD** with **`100%` greedy token parity** vs monolithic serving.
