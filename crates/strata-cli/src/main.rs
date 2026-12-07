@@ -71,7 +71,7 @@ USAGE:
     strata roofline <file.str> [--fn <name>] --target a100|h100|b200|m6-32gb [--dims M=...,K=...,N=...] [--world-size N] [--nvlink]
     strata opt <file.str> [--tile|--sched] [--target a100|h100|b200] [--dims ...]
     strata emit-ptx <file.str> --target sm_75|sm_80|sm_89|sm_90|sm_90a|sm_100a [--verify-cubin] [--dims ...]
-    strata compile <file.str> --target m6-metal4|m5-metal|m4-metal|sm_75..sm_100a [-o <out>] [--dflash2-plan]
+    strata compile <file.str> --target m6-metal4|spirv|spirv-coopmat|cpu|sm_75..sm_100a [-o <out>] [--dflash2-plan]
     strata bench [suite_dir|--arena] [--format markdown|json] [--target ...]
     strata run <file.str> [--fn <name>] [--device auto|cpu|cuda]      Execute on GPU or CPU oracle
                           [--train-fn <fn>] [--vram-cap B] [--data <corpus>] [--steps N] [--save-checkpoint <ckpt>]

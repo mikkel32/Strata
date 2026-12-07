@@ -1,0 +1,13 @@
+[package]
+name = "strata-codegen-spirv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+strata-types.workspace = true
+strata-ir.workspace = true
+strata-opt.workspace = true
+
+[lints]
+workspace = true

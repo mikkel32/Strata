@@ -4,6 +4,7 @@ pub mod interp;
 mod layout_ops;
 pub mod moe_ops;
 pub mod ops;
+pub mod simd_kernels;
 pub mod tile_interp;
 pub mod value;
 

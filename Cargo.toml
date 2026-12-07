@@ -10,6 +10,7 @@ members = [
     "crates/strata-codegen-cpu",
     "crates/strata-codegen-metal",
     "crates/strata-codegen-ptx",
+    "crates/strata-codegen-spirv",
     "crates/strata-runtime",
     "crates/strata-py",
     "crates/strata-lsp",
@@ -36,6 +37,7 @@ strata-opt = { path = "crates/strata-opt" }
 strata-codegen-cpu = { path = "crates/strata-codegen-cpu" }
 strata-codegen-metal = { path = "crates/strata-codegen-metal" }
 strata-codegen-ptx = { path = "crates/strata-codegen-ptx" }
+strata-codegen-spirv = { path = "crates/strata-codegen-spirv" }
 strata-runtime = { path = "crates/strata-runtime" }
 strata-py = { path = "crates/strata-py" }
 strata-serve = { path = "crates/strata-serve" }

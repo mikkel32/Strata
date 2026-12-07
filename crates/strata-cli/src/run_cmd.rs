@@ -64,7 +64,7 @@ pub fn cmd_run(rest: &[String], color: bool) -> ExitCode {
                 }
                 idx += 2;
             }
-            "--device" => {
+            "--device" | "--target" => {
                 let Some(dev) = rest.get(idx + 1) else {
                     eprintln!("error: `--device` requires `auto`, `cpu`, or `cuda`");
                     return ExitCode::from(2);

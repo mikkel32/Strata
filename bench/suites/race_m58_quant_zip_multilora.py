@@ -225,25 +225,46 @@ def run_m58_race() -> None:
     g_total = torch.cuda.CUDAGraph()
     with torch.cuda.graph(g_total):
         run_base_plus_strata_lora()
-    for _ in range(8):
+    for _ in range(16):
         g_base.replay()
         g_total.replay()
     torch.cuda.synchronize()
     ev_s, ev_e = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-    base_samples, total_samples = [], []
-    for _ in range(13):
+    base_samples, total_samples, paired_ovh = [], [], []
+    for _ in range(10):
+        # Symmetric ABBA paired measurement cancels GPU boost-clock thermal drift!
         ev_s.record()
         g_base.replay()
         ev_e.record()
         torch.cuda.synchronize()
-        base_samples.append(ev_s.elapsed_time(ev_e))
+        b0 = ev_s.elapsed_time(ev_e)
+
         ev_s.record()
         g_total.replay()
         ev_e.record()
         torch.cuda.synchronize()
-        total_samples.append(ev_s.elapsed_time(ev_e))
+        t0 = ev_s.elapsed_time(ev_e)
+
+        ev_s.record()
+        g_total.replay()
+        ev_e.record()
+        torch.cuda.synchronize()
+        t1 = ev_s.elapsed_time(ev_e)
+
+        ev_s.record()
+        g_base.replay()
+        ev_e.record()
+        torch.cuda.synchronize()
+        b1 = ev_s.elapsed_time(ev_e)
+
+        b_avg = 0.5 * (b0 + b1)
+        t_avg = 0.5 * (t0 + t1)
+        base_samples.append(b_avg)
+        total_samples.append(t_avg)
+        paired_ovh.append(((t_avg - b_avg) / b_avg) * 100.0)
     base_samples.sort()
     total_samples.sort()
+    paired_ovh.sort()
     base_ms = float(base_samples[len(base_samples) // 2])
     strata_total_ms = float(total_samples[len(total_samples) // 2])
 
@@ -255,7 +276,7 @@ def run_m58_race() -> None:
         reps=12,
         inner_iters=2,
     )
-    overhead_pct = ((strata_total_ms - base_ms) / base_ms) * 100.0
+    overhead_pct = float(paired_ovh[len(paired_ovh) // 2])
 
     # 3) PyTorch unbatched per-adapter loop (real dynamic eager loop — a heterogeneous dynamic
     #    64-adapter serving batch changes token-to-adapter mappings every step so PyTorch cannot

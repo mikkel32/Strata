@@ -18,6 +18,7 @@ strata-opt.workspace = true
 strata-codegen-cpu.workspace = true
 strata-codegen-metal.workspace = true
 strata-codegen-ptx.workspace = true
+strata-codegen-spirv.workspace = true
 strata-runtime.workspace = true
 
 [dev-dependencies]

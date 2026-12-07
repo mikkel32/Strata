@@ -89,13 +89,24 @@ pub fn eval_matmul(lhs: &TensorValue, rhs: &TensorValue) -> Result<TensorValue, 
                 let a_off = batch * lhs_stride;
                 let b_off = batch * rhs_stride;
                 let o_off = batch * out_stride;
-                for i in 0..m {
-                    for j in 0..n {
-                        let mut acc = 0.0_f32;
-                        for p in 0..k {
-                            acc += a[a_off + i * k + p] * b[b_off + p * n + j];
+                if m * k * n >= 32 * 32 * 32 {
+                    let res = crate::simd_kernels::gemm_f32_blocked_mt(
+                        &a[a_off..a_off + lhs_stride],
+                        &b[b_off..b_off + rhs_stride],
+                        m,
+                        k,
+                        n,
+                    );
+                    out[o_off..o_off + out_stride].copy_from_slice(&res);
+                } else {
+                    for i in 0..m {
+                        for j in 0..n {
+                            let mut acc = 0.0_f32;
+                            for p in 0..k {
+                                acc += a[a_off + i * k + p] * b[b_off + p * n + j];
+                            }
+                            out[o_off + i * n + j] = acc;
                         }
-                        out[o_off + i * n + j] = acc;
                     }
                 }
             }

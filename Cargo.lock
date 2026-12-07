@@ -30,6 +30,7 @@ dependencies = [
  "strata-codegen-cpu",
  "strata-codegen-metal",
  "strata-codegen-ptx",
+ "strata-codegen-spirv",
  "strata-ir",
  "strata-opt",
  "strata-roofline",
@@ -65,6 +66,15 @@ dependencies = [
  "strata-opt",
  "strata-roofline",
  "strata-syntax",
+ "strata-types",
+]
+
+[[package]]
+name = "strata-codegen-spirv"
+version = "0.1.0"
+dependencies = [
+ "strata-ir",
+ "strata-opt",
  "strata-types",
 ]
 

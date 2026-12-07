@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 112
+TOTAL_STEPS = 114
 
 
 def check_no_stubs() -> bool:
@@ -1036,6 +1036,23 @@ def main() -> int:
         (
             f"[106/{TOTAL_STEPS}] M61 Turnkey macOS Metal 4 Runner (`tools/bench_macos_metal4.py --local-check --dry-run`)",
             [sys.executable, "tools/bench_macos_metal4.py", "--local-check", "--dry-run"],
+        ),
+        (
+            f"[107/{TOTAL_STEPS}] M62 Binary Vulkan SPIR-V 1.6 Backend (`strata-codegen-spirv`), Multi-Core SIMD CPU & 4-Backend Parity",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m62_spirv_and_cpu",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[108/{TOTAL_STEPS}] M62 CLI `strata compile --target spirv-coopmat` & `strata run --target cpu` Smoke",
+            [strata_bin, "compile", "examples/matmul.str", "--target", "spirv-coopmat"],
         ),
     ]
 

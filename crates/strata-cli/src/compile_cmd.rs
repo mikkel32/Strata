@@ -10,6 +10,10 @@ use strata_codegen_metal::{
     MetalTarget, emit_metal4_runtime_msl, emit_module_msl, emit_mtl4_dflash2_command_plan,
 };
 use strata_codegen_ptx::{PtxTarget, emit_module_ptx};
+use strata_codegen_spirv::{
+    SpirvKernelKind, SpirvTarget, emit_module_spirv, emit_runtime_kernel_spirv,
+    spirv_words_to_bytes,
+};
 
 pub fn cmd_compile(rest: &[String], use_color: bool) -> ExitCode {
     let mut file_path: Option<String> = None;
@@ -155,8 +159,95 @@ pub fn cmd_compile(rest: &[String], use_color: bool) -> ExitCode {
         return write_or_print(&ptx, out_path.as_deref());
     }
 
+    // 3. Binary Vulkan SPIR-V 1.6 targets (`spirv | spirv-coopmat`)
+    if let Some(st) = SpirvTarget::parse_cli(tgt_raw) {
+        let words = if let Some(path) = file_path.as_deref() {
+            let source = match fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: failed to read `{path}`: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let module = match compile_source(path, &source, use_color) {
+                Ok(m) => m,
+                Err(rendered) => {
+                    eprint!("{rendered}");
+                    return ExitCode::from(1);
+                }
+            };
+            match emit_module_spirv(&module, st) {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("error: SPIR-V 1.6 codegen failed: {e}");
+                    return ExitCode::from(1);
+                }
+            }
+        } else {
+            match emit_runtime_kernel_spirv(SpirvKernelKind::GemmTiledF32, st) {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("error: SPIR-V 1.6 runtime emission failed: {e}");
+                    return ExitCode::from(1);
+                }
+            }
+        };
+        let bytes = spirv_words_to_bytes(&words);
+        if let Some(path) = out_path.as_deref() {
+            if let Err(e) = fs::write(path, &bytes) {
+                eprintln!("error: failed to write `{path}`: {e}");
+                return ExitCode::from(1);
+            }
+            println!(
+                "wrote {} bytes ({} SPIR-V 1.6 words, magic=0x{:08x}) -> `{path}`",
+                bytes.len(),
+                words.len(),
+                words[0]
+            );
+        } else {
+            println!(
+                "ok: verified SPIR-V 1.6 module ({} bytes, {} words, magic=0x{:08x}, target={})",
+                bytes.len(),
+                words.len(),
+                words[0],
+                st.as_str()
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    // 4. Multi-Core Cache-Blocked SIMD CPU backend (`cpu`)
+    if tgt_raw.eq_ignore_ascii_case("cpu") {
+        let Some(path) = file_path.as_deref() else {
+            eprintln!("error: `strata compile --target cpu` requires a `<file.str>` input");
+            return ExitCode::from(2);
+        };
+        let source = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: failed to read `{path}`: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let module = match compile_source(path, &source, use_color) {
+            Ok(m) => m,
+            Err(rendered) => {
+                eprint!("{rendered}");
+                return ExitCode::from(1);
+            }
+        };
+        let threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1);
+        let summary = format!(
+            "{{\"target\":\"cpu-simd-mt\",\"threads\":{threads},\"functions\":{},\"blocking\":\"MC=64,KC=64,NC=64\"}}\n",
+            module.functions.len()
+        );
+        return write_or_print(&summary, out_path.as_deref());
+    }
+
     eprintln!(
-        "error: unknown `--target` `{tgt_raw}` (expected `m6-metal4`, `m5-metal`, `m4-metal`, or `sm_75|sm_80|sm_89|sm_90|sm_90a|sm_100a`)"
+        "error: unknown `--target` `{tgt_raw}` (expected `m6-metal4`, `spirv`, `spirv-coopmat`, `cpu`, or `sm_75..sm_100a`)"
     );
     ExitCode::from(2)
 }

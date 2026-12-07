@@ -1024,3 +1024,14 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - **13-Kernel Metal 4 Runtime Library (`emit_runtime_msl.rs`):** `strata_metal_gemm_mpp_f16` (Metal 4 `mpp::tensor_ops::matmul2d` + `simdgroup_half8x8` fallback), `w4a16`, `w5a16`, `t158_twobit`, `bitcos_sparse`, `fwht_b128`, `strata_zip_rans_decode_u8`, `flash_attn4_f16`, `deltanet_step_f32` + `rollback_slot`, `decode_moe_256e_top8`, `rmsnorm_swiglu`, `dit_adaln_zero`, plus `emit_mtl4_dflash2_command_plan` (`MTL4CommandBuffer`, `0` CPU-GPU syncs/step).
   - **Pure-Rust Static MSL Verifier (`verify_msl.rs`):** Enforces `<metal_stdlib>`, balanced scopes, legal Metal pointer address spaces (`device`/`constant`/`threadgroup`), unique `[[buffer(N)]]` slots, exact static `threadgroup` SRAM `<= 32,768` bytes, and uniform `threadgroup_barrier` legality.
   - **CLI & Turnkey macOS Runner:** `strata compile <file.str> --target m6-metal4 [-o <out.metal>] [--dflash2-plan]` and `tools/bench_macos_metal4.py` (`--local-check --dry-run` gated on all OSes; real `xcrun -sdk macosx metal` -> `.metallib` on macOS).
+
+
+## 63. Milestone 62 — Universal Multi-Hardware Backend II: Binary Vulkan SPIR-V 1.6 & Multi-Core Cache-Blocked SIMD CPU
+
+- **`crates/strata-codegen-spirv` (`#![forbid(unsafe_code)]`, inherits `[lints] workspace = true`):**
+  - Emits genuine binary Khronos SPIR-V 1.6 `.spv` word streams (`0x07230203`, version `0x00010600`) for `SpirvTarget::{Vulkan13, Vulkan13CoopMat}` declaring `Shader`, `Float16`, `Int8`, `StorageBuffer16BitAccess`, `GroupNonUniformArithmetic`, and `CooperativeMatrixKHR` (`SPV_KHR_cooperative_matrix`), with `Workgroup` shared SRAM tiles and subgroup reductions.
+  - Pure-Rust binary spec validator (`verify_spirv.rs`) checks 5-word header, instruction word bounds, logical section order, `<id>` bounds, SSA single-definition, def-before-use, and CFG block termination.
+- **Multi-Core Cache-Blocked SIMD CPU (`crates/strata-codegen-cpu/src/simd_kernels.rs`, `#![forbid(unsafe_code)]`):**
+  - L1/L2 cache-blocked (`MC=64, KC=64, NC=64`) `std::thread::scope` FMA microkernels for FP32 GEMM (wired directly into `eval_matmul`), W4A16 linear, FWHT `B=128`, and RMSNorm.
+- **Universal 4-Target CLI (`strata compile --target <sm_75..sm_100a | m6-metal4 | spirv | spirv-coopmat | cpu>`, `strata run --target cpu`):**
+  - Verified live in `crates/strata-cli/tests/m62_spirv_and_cpu.rs`: identical `.str` source files compile simultaneously to all 4 targets (NVIDIA ELF64 CUBIN, Metal 4 `.metal`, binary SPIR-V 1.6 `.spv`, multi-core CPU) with `<= 1e-4` live GPU-vs-CPU parity.
