@@ -7,6 +7,7 @@ pub mod basis_moe;
 pub mod bitcos;
 pub mod bpe;
 pub mod compiled_trainer;
+pub mod cpu_cold_moe;
 pub mod cuda_graph;
 pub mod dataset;
 pub mod executor;
@@ -16,6 +17,7 @@ mod ffi;
 pub mod gpu_ops;
 mod gpu_ops_nd;
 mod gpu_ops_vision;
+pub mod hetero_moe;
 pub mod hw_probe;
 pub mod l2_persist;
 pub mod lossless_codec;
@@ -1253,6 +1255,33 @@ impl DeviceBuffer {
         }
         check_cu("cuMemcpyHtoD", unsafe {
             (self.session.api.cu_memcpy_htod)(self.ptr, src.as_ptr().cast::<c_void>(), src.len())
+        })
+    }
+
+    pub fn copy_from_host_u8_at_offset(
+        &self,
+        byte_offset: usize,
+        src: &[u8],
+    ) -> Result<(), RuntimeError> {
+        let end = byte_offset
+            .checked_add(src.len())
+            .ok_or_else(|| RuntimeError::InvalidArgument("HtoD offset overflow".to_owned()))?;
+        if end > self.bytes {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "HtoD u8 offset overflow: {byte_offset} + {} > {}",
+                src.len(),
+                self.bytes
+            )));
+        }
+        if src.is_empty() {
+            return Ok(());
+        }
+        check_cu("cuMemcpyHtoD", unsafe {
+            (self.session.api.cu_memcpy_htod)(
+                self.ptr + byte_offset as u64,
+                src.as_ptr().cast::<c_void>(),
+                src.len(),
+            )
         })
     }
 

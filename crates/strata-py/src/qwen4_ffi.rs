@@ -6,8 +6,9 @@
 
 use strata_runtime::qwen4_ops::{
     Qwen4DeltaNetConvArgs, Qwen4DeltaNetCopySlotArgs, Qwen4DeltaNetRecurrenceArgs,
-    Qwen4EngramFuseArgs, Qwen4GatedResidArgs, Qwen4MoePrologueArgs, Qwen4QsaFlashDecodeArgs,
-    Qwen4RopeNvfp4AppendArgs,
+    Qwen4EngramFuseArgs, Qwen4ExpertUnionArgs, Qwen4GatedResidArgs, Qwen4LmHeadSampleArgs,
+    Qwen4MoePrologueArgs, Qwen4QsaFlashDecodeArgs, Qwen4RopeNvfp4AppendArgs, Qwen4W4MoEDownArgs,
+    Qwen4W4MoEGateUpArgs,
 };
 
 use crate::{raw_stream, with_state};
@@ -404,6 +405,177 @@ pub extern "C" fn strata_py_qwen4_qsa_flash_decode_nvfp4(
                 k_sel,
                 n_splits,
                 scale,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Launch in-GPU CSR Expert-Union Coalescing kernel (M50).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_moe_build_expert_union(
+    top_ids: u64,
+    top_weights: u64,
+    union_expert_ids: u64,
+    bucket_offsets: u64,
+    bucket_tok_ids: u64,
+    bucket_weights: u64,
+    num_union_out: u64,
+    m_tokens: u32,
+    top_k: u32,
+    n_experts: u32,
+    shared_expert_id: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_moe_build_expert_union_async(Qwen4ExpertUnionArgs {
+                top_ids,
+                top_weights,
+                union_expert_ids,
+                bucket_offsets,
+                bucket_tok_ids,
+                bucket_weights,
+                num_union_out,
+                m_tokens,
+                top_k,
+                n_experts,
+                shared_expert_id,
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Launch fused W4A16/W5A16 Decode-MoE (`gate_up_swiglu` + `down_scatter`) over Expert-Union CSR buckets.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_w4a16_decode_moe(
+    x: u64,
+    w_gate_q: u64,
+    w_gate_s: u64,
+    w_up_q: u64,
+    w_up_s: u64,
+    w_down_q: u64,
+    w_down_hi: u64,
+    w_down_s: u64,
+    union_expert_ids: u64,
+    bucket_offsets: u64,
+    bucket_tok_ids: u64,
+    bucket_weights: u64,
+    num_union_ptr: u64,
+    h_inter: u64,
+    out: u64,
+    d_model: u32,
+    i_dim: u32,
+    max_union: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_w4a16_moe_gate_up_swiglu_async(Qwen4W4MoEGateUpArgs {
+                x,
+                w_gate_q,
+                w_gate_s,
+                w_up_q,
+                w_up_s,
+                union_expert_ids,
+                bucket_offsets,
+                bucket_tok_ids,
+                num_union_ptr,
+                h_out: h_inter,
+                d_model,
+                i_dim,
+                num_union_imm: max_union,
+            })
+            .and_then(|()| {
+                st.kernels
+                    .qwen4_w4a16_w5_moe_down_scatter_async(Qwen4W4MoEDownArgs {
+                        h_in: h_inter,
+                        w_down_q,
+                        w_down_hi,
+                        w_down_s,
+                        union_expert_ids,
+                        bucket_offsets,
+                        bucket_tok_ids,
+                        bucket_weights,
+                        num_union_ptr,
+                        out,
+                        d_model,
+                        i_dim,
+                        num_union_imm: max_union,
+                    })
+            });
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Launch Multi-SM Split-V 248,320-vocab fused LM Head (W4A16 or FP16) + exact GPU Sampler.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn strata_py_qwen4_lm_head_sample(
+    x: u64,
+    w_primary: u64,
+    w_scales: u64,
+    is_w4: u32,
+    seen_tokens: u64,
+    cand_vals: u64,
+    cand_ids: u64,
+    out_token: u64,
+    out_prob: u64,
+    m_tokens: u32,
+    vocab: u32,
+    d_model: u32,
+    n_splits_v: u32,
+    top_k: u32,
+    num_seen: u32,
+    seed: u32,
+    step: u32,
+    greedy: u32,
+    inv_temp: f32,
+    rep_penalty: f32,
+    pres_penalty: f32,
+    top_p: f32,
+    min_p: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .qwen4_lm_head_sample_async(Qwen4LmHeadSampleArgs {
+                x,
+                w_primary,
+                w_scales,
+                is_w4: is_w4 != 0,
+                seen_tokens,
+                cand_vals,
+                cand_ids,
+                out_token,
+                out_prob,
+                m_tokens,
+                vocab,
+                d_model,
+                n_splits_v,
+                top_k,
+                num_seen,
+                seed,
+                step,
+                greedy: greedy != 0,
+                inv_temp,
+                rep_penalty,
+                pres_penalty,
+                top_p,
+                min_p,
             });
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())

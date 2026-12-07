@@ -1,0 +1,31 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "decode_moe": {
+    "strata_w4_m1_us": 47.308799624443054,
+    "pytorch_fp16_m1_us": 269.18559074401855,
+    "moe_speedup_vs_pytorch": 5.689968734800414,
+    "achieved_hbm_gbs": 308.571431020997,
+    "probed_hbm_gbs": 372.89,
+    "hbm_util_pct": 82.75132908391136,
+    "w5_parity_max_err": 1.341104507446289e-07,
+    "m8_union_unique": 11,
+    "m8_union_hbm_reduction_pct": 84.72222222222221
+  },
+  "lm_head_sampler_248k": {
+    "vocab": 248320,
+    "pytorch_fp16_full_vocab_ms": 3.1182279996573925,
+    "pytorch_fp16_eager_ms": 2.9270477294921875,
+    "pytorch_fp16_graph_ms": 2.640747375488281,
+    "strata_fp16_fused_ms": 2.49536376953125,
+    "strata_w4_fused_ms": 0.7421311950683593,
+    "speedup_fp16_vs_pytorch_graph": 1.058261487856875,
+    "speedup_w4_vs_pytorch_full_vocab": 4.201720693563037,
+    "speedup_w4_vs_pytorch_eager": 3.944110891636311,
+    "speedup_w4_vs_pytorch_graph": 3.558329568998964,
+    "w4_lm_head_hbm_gbs": 353.34172952512233,
+    "greedy_exact_match": true,
+    "greedy_token_id": 197312,
+    "stoch_token_id": 197312,
+    "stoch_prob": 0.9115781188011169
+  }
+}

@@ -996,6 +996,27 @@ class StrataLib:
         ]
         c.strata_py_qwen4_qsa_flash_decode_nvfp4.restype = _C_I32
 
+        # Milestone 50: W4A16/W5A16 Decode-MoE, Expert-Union Coalescing & 248K Fused LM Head + Sampler
+        c.strata_py_qwen4_moe_build_expert_union.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_moe_build_expert_union.restype = _C_I32
+
+        c.strata_py_qwen4_w4a16_decode_moe.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_qwen4_w4a16_decode_moe.restype = _C_I32
+
+        c.strata_py_qwen4_lm_head_sample.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32,
+            _C_F32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_qwen4_lm_head_sample.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

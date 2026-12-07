@@ -4,6 +4,7 @@ mod emit_chunked_ce;
 mod emit_compiled_tc;
 mod emit_convnext;
 mod emit_convnext_vec;
+mod emit_decode_sampler;
 mod emit_dinov3_proto_loss;
 mod emit_dinov3_proto_tc;
 mod emit_flash_attn;
@@ -47,6 +48,7 @@ mod emit_varlen_vit_attn;
 mod emit_vision_patchify;
 mod emit_vit_epilogue;
 mod emit_vit_fc1_gelu_tc;
+mod emit_w4a16_decode_moe;
 pub mod target;
 pub mod verify;
 
@@ -63,6 +65,7 @@ use strata_types::{MemoryTier, ReduceKind, ValueType};
 pub use emit_adamw_ema::emit_adamw_ema_only_ptx;
 pub use emit_basis_moe::emit_basis_moe_only_ptx;
 pub use emit_convnext::emit_convnext_only_ptx;
+pub use emit_decode_sampler::emit_decode_sampler_only_ptx;
 pub use emit_dinov3_proto_loss::emit_dinov3_proto_loss_only_ptx;
 pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
 pub use emit_fp8::emit_fp8_only_ptx;
@@ -96,6 +99,7 @@ pub use emit_tunable_gemm::{
 pub use emit_varlen_vit_attn::emit_varlen_vit_attn_only_ptx;
 pub use emit_vision_patchify::emit_vision_patchify_only_ptx;
 pub use emit_vit_epilogue::emit_vit_epilogue_only_ptx;
+pub use emit_w4a16_decode_moe::emit_w4a16_decode_moe_only_ptx;
 pub use target::{PtxError, PtxTarget, PtxVerifyError};
 pub use verify::verify_ptx;
 
@@ -146,6 +150,10 @@ pub fn emit_qwen4_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_qwen4_deltanet::emit_qwen4_deltanet_kernels(target, &mut out);
     out.push('\n');
     emit_qwen4_qsa::emit_qwen4_qsa_kernels(target, &mut out);
+    out.push('\n');
+    emit_w4a16_decode_moe::emit_w4a16_decode_moe_kernels(target, &mut out);
+    out.push('\n');
+    emit_decode_sampler::emit_decode_sampler_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

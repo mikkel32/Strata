@@ -140,8 +140,13 @@ def main() -> int:
             o = st.flash_attention_tc(q1, k1, v1, causal=True)
             o.backward(do)
 
-        t_pt = bench_cuda(pt_step, warmup=6, iters=20)
-        t_st = bench_cuda(st_step, warmup=6, iters=20)
+        # Interleave 3 trials and take medians to remove Windows WDDM boost/preemption jitter.
+        pt_trials, st_trials = [], []
+        for _ in range(3):
+            pt_trials.append(bench_cuda(pt_step, warmup=6, iters=20))
+            st_trials.append(bench_cuda(st_step, warmup=6, iters=20))
+        t_pt = sorted(pt_trials)[1]
+        t_st = sorted(st_trials)[1]
         sp = t_pt / t_st
         fa_results.append({"shape": f"B={b},T={t},H={h},D={d}", "pt_ms": round(t_pt, 3), "strata_ms": round(t_st, 3), "speedup": round(sp, 3)})
         print(f"  [RACE] FA4 Fwd+Bwd B={b} T={t:4d} H={h} D={d:3d}: PyTorch SDPA={t_pt:.3f} ms | Strata FA4={t_st:.3f} ms ({sp:.2f}x)")

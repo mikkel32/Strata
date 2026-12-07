@@ -400,3 +400,170 @@ def qwen4_qsa_flash_decode_nvfp4(
         "strata_py_qwen4_qsa_flash_decode_nvfp4",
     )
     return out
+
+
+def qwen4_moe_build_expert_union(
+    top_ids: torch.Tensor,
+    top_weights: torch.Tensor,
+    n_experts: int = 256,
+    shared_expert_id: Optional[int] = 256,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """In-GPU CSR Expert-Union Coalescing (`M=1..16`, 0 host sync).
+
+    Returns `(union_expert_ids, bucket_offsets, bucket_tok_ids, bucket_weights, num_union)`.
+    """
+    m_tokens, top_k = top_ids.shape
+    max_union = min(n_experts, m_tokens * top_k) + (1 if shared_expert_id is not None else 0)
+    max_slots = m_tokens * (top_k + (1 if shared_expert_id is not None else 0))
+    dev = top_ids.device
+    union_expert_ids = torch.empty((max_union,), dtype=torch.int32, device=dev)
+    bucket_offsets = torch.empty((max_union + 1,), dtype=torch.int32, device=dev)
+    bucket_tok_ids = torch.empty((max_slots,), dtype=torch.int32, device=dev)
+    bucket_weights = torch.empty((max_slots,), dtype=torch.float32, device=dev)
+    num_union = torch.empty((1,), dtype=torch.int32, device=dev)
+    sh_id = 0xFFFFFFFF if shared_expert_id is None else int(shared_expert_id)
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_qwen4_moe_build_expert_union(
+            top_ids.contiguous().data_ptr(),
+            top_weights.contiguous().data_ptr(),
+            union_expert_ids.data_ptr(),
+            bucket_offsets.data_ptr(),
+            bucket_tok_ids.data_ptr(),
+            bucket_weights.data_ptr(),
+            num_union.data_ptr(),
+            m_tokens,
+            top_k,
+            n_experts,
+            sh_id,
+            _stream_ptr(top_ids),
+        ),
+        "strata_py_qwen4_moe_build_expert_union",
+    )
+    return union_expert_ids, bucket_offsets, bucket_tok_ids, bucket_weights, num_union
+
+
+def qwen4_w4a16_decode_moe(
+    x: torch.Tensor,
+    w_gate_q: torch.Tensor,
+    w_gate_s: torch.Tensor,
+    w_up_q: torch.Tensor,
+    w_up_s: torch.Tensor,
+    w_down_q: torch.Tensor,
+    w_down_s: torch.Tensor,
+    union_expert_ids: torch.Tensor,
+    bucket_offsets: torch.Tensor,
+    bucket_tok_ids: torch.Tensor,
+    bucket_weights: torch.Tensor,
+    num_union: Optional[torch.Tensor] = None,
+    w_down_hi: Optional[torch.Tensor] = None,
+    i_dim: int = 512,
+    h_inter: Optional[torch.Tensor] = None,
+    out: Optional[torch.Tensor] = None,
+    zero_out: bool = True,
+) -> torch.Tensor:
+    """Roofline W4A16/W5A16 (`5-bit down_proj`) Decode-MoE over CSR Expert-Union buckets."""
+    m_tokens, d_model = x.shape
+    max_union = union_expert_ids.shape[0]
+    max_slots = bucket_tok_ids.shape[0]
+    if h_inter is None:
+        h_inter = torch.empty((max_slots, i_dim), dtype=torch.float32, device=x.device)
+    if out is None:
+        out = torch.zeros((m_tokens, d_model), dtype=torch.float32, device=x.device)
+    elif zero_out:
+        out.zero_()
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_qwen4_w4a16_decode_moe(
+            x.contiguous().data_ptr(),
+            w_gate_q.data_ptr(),
+            w_gate_s.data_ptr(),
+            w_up_q.data_ptr(),
+            w_up_s.data_ptr(),
+            w_down_q.data_ptr(),
+            0 if w_down_hi is None else w_down_hi.data_ptr(),
+            w_down_s.data_ptr(),
+            union_expert_ids.data_ptr(),
+            bucket_offsets.data_ptr(),
+            bucket_tok_ids.data_ptr(),
+            bucket_weights.data_ptr(),
+            0 if num_union is None else num_union.data_ptr(),
+            h_inter.data_ptr(),
+            out.data_ptr(),
+            d_model,
+            i_dim,
+            max_union,
+            _stream_ptr(x),
+        ),
+        "strata_py_qwen4_w4a16_decode_moe",
+    )
+    return out
+
+
+def qwen4_lm_head_sample(
+    x: torch.Tensor,
+    w_primary: torch.Tensor,
+    w_scales: Optional[torch.Tensor] = None,
+    is_w4: bool = False,
+    seen_tokens: Optional[torch.Tensor] = None,
+    top_k: int = 20,
+    temperature: float = 1.0,
+    top_p: float = 0.95,
+    min_p: float = 0.0,
+    rep_penalty: float = 1.0,
+    pres_penalty: float = 0.0,
+    greedy: bool = False,
+    seed: int = 0x5050,
+    step: int = 0,
+    n_splits_v: int = 64,
+    cand_bufs: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+    out_bufs: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """248,320-vocab Split-V Fused LM Head (W4A16 or FP16) + Exact GPU Sampler (0 full-vocab dump, 0 sync)."""
+    m_tokens, d_model = x.shape
+    vocab = w_primary.shape[0]
+    k_eff = max(1, min(64, int(top_k)))
+    dev = x.device
+    if cand_bufs is None:
+        cand_vals = torch.empty((m_tokens, n_splits_v, k_eff), dtype=torch.float32, device=dev)
+        cand_ids = torch.empty((m_tokens, n_splits_v, k_eff), dtype=torch.int32, device=dev)
+    else:
+        cand_vals, cand_ids = cand_bufs
+    if out_bufs is None:
+        out_token = torch.empty((m_tokens,), dtype=torch.int32, device=dev)
+        out_prob = torch.empty((m_tokens,), dtype=torch.float32, device=dev)
+    else:
+        out_token, out_prob = out_bufs
+    inv_temp = 1.0 if temperature <= 0.0 else (1.0 / float(temperature))
+    num_seen = 0 if seen_tokens is None else int(seen_tokens.numel())
+    lib = get_lib()
+    lib.check(
+        lib.cdll.strata_py_qwen4_lm_head_sample(
+            x.contiguous().data_ptr(),
+            w_primary.data_ptr(),
+            0 if w_scales is None else w_scales.data_ptr(),
+            1 if is_w4 else 0,
+            0 if seen_tokens is None else seen_tokens.contiguous().data_ptr(),
+            cand_vals.data_ptr(),
+            cand_ids.data_ptr(),
+            out_token.data_ptr(),
+            out_prob.data_ptr(),
+            m_tokens,
+            vocab,
+            d_model,
+            n_splits_v,
+            k_eff,
+            num_seen,
+            int(seed) & 0xFFFFFFFF,
+            int(step) & 0xFFFFFFFF,
+            1 if greedy else 0,
+            float(inv_temp),
+            float(rep_penalty),
+            float(pres_penalty),
+            float(top_p),
+            float(min_p),
+            _stream_ptr(x),
+        ),
+        "strata_py_qwen4_lm_head_sample",
+    )
+    return out_token, out_prob
