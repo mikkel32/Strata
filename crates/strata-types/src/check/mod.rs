@@ -7,8 +7,8 @@ mod ops;
 use std::collections::{HashMap, HashSet};
 
 use strata_syntax::ast::{
-    DimAst, DimAstKind, DimBinOp, FunctionDecl, JaggedTypeExpr, LetPattern, Program, ShapeExpr,
-    Stmt, TensorTypeExpr, TypeExpr,
+    DimAst, DimAstKind, DimBinOp, FnAttrKind, FunctionDecl, JaggedTypeExpr, LetPattern, Program,
+    ShapeExpr, StaticAssertOp, Stmt, TensorTypeExpr, TypeExpr,
 };
 use strata_syntax::{Diagnostic, Span};
 
@@ -131,12 +131,50 @@ fn lower_signature(func: &FunctionDecl, diagnostics: &mut Vec<Diagnostic>) -> Op
     }
 
     let ret_type = lower_value_type_expr(&func.ret_type, &dim_map, diagnostics)?;
-    let is_step_megakernel = !func.attrs.is_empty();
+    let is_step_megakernel = func
+        .attrs
+        .iter()
+        .any(|a| matches!(a.kind, FnAttrKind::Step | FnAttrKind::Megakernel));
     let vram_cap_bytes = func.attrs.iter().find_map(|a| a.vram_cap_bytes);
+    let mut targets = Vec::new();
+    const VALID_TARGETS: &[&str] = &[
+        "sm_75",
+        "sm_80",
+        "sm_89",
+        "sm_90",
+        "sm_90a",
+        "sm_100a",
+        "m6_metal4",
+        "spirv",
+        "spirv_coopmat",
+        "cpu",
+    ];
+    for attr in &func.attrs {
+        if attr.kind == FnAttrKind::Target {
+            for t in &attr.targets {
+                if !VALID_TARGETS.contains(&t.node.as_str()) {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "E0209",
+                            format!("unknown `@target` backend `{}`", t.node),
+                            t.span,
+                        )
+                        .with_label(t.span, "unsupported hardware target")
+                        .with_help(format!("supported targets: {}", VALID_TARGETS.join(", "))),
+                    );
+                    return None;
+                }
+                if !targets.contains(&t.node) {
+                    targets.push(t.node.clone());
+                }
+            }
+        }
+    }
     Some(FnSignature {
         name: func.name.node.clone(),
         is_step_megakernel,
         vram_cap_bytes,
+        targets,
         dim_params,
         params,
         ret_type,
@@ -351,7 +389,8 @@ impl<'a> FnChecker<'a> {
                 let stmt_span = match stmt {
                     Stmt::Let { span, .. }
                     | Stmt::Return { span, .. }
-                    | Stmt::Yield { span, .. } => *span,
+                    | Stmt::Yield { span, .. }
+                    | Stmt::StaticAssert { span, .. } => *span,
                 };
                 self.diagnostics.push(
                     Diagnostic::error("E0208", "unreachable statement after `return`", stmt_span)
@@ -394,6 +433,16 @@ impl<'a> FnChecker<'a> {
                         .with_help("use `return` to return from a function"),
                     );
                 }
+                Stmt::StaticAssert {
+                    lhs,
+                    modulus,
+                    op,
+                    rhs,
+                    message,
+                    span,
+                } => {
+                    self.check_static_assert(lhs, modulus.as_ref(), *op, rhs, &message.node, *span);
+                }
             }
         }
 
@@ -426,6 +475,131 @@ impl<'a> FnChecker<'a> {
             stmts: typed_stmts,
             return_expr: ret_expr,
         })
+    }
+
+    pub(crate) fn check_static_assert(
+        &mut self,
+        lhs: &DimAst,
+        modulus: Option<&DimAst>,
+        op: StaticAssertOp,
+        rhs: &DimAst,
+        message: &str,
+        span: Span,
+    ) {
+        let Some(lhs_d) = lower_dim_ast(lhs, &self.dim_map, self.diagnostics) else {
+            return;
+        };
+        let mod_d = match modulus {
+            Some(m) => match lower_dim_ast(m, &self.dim_map, self.diagnostics) {
+                Some(d) => Some(d),
+                None => return,
+            },
+            None => None,
+        };
+        let Some(rhs_d) = lower_dim_ast(rhs, &self.dim_map, self.diagnostics) else {
+            return;
+        };
+
+        // Zero modulus is always a compile-time error!
+        if let Some(m) = &mod_d
+            && m.as_const() == Some(0)
+        {
+            self.diagnostics.push(
+                Diagnostic::error("E0210", "static_assert modulo by zero", span)
+                    .with_label(span, "modulus must be > 0")
+                    .with_help("use a positive alignment divisor such as `64` or `128`"),
+            );
+            return;
+        }
+
+        // 1. Constant folding check (exact compile-time evaluation)
+        if let (Some(lv), Some(rv)) = (lhs_d.as_const(), rhs_d.as_const()) {
+            let eff_l = if let Some(m) = &mod_d {
+                if let Some(mv) = m.as_const() {
+                    lv % mv
+                } else {
+                    return;
+                }
+            } else {
+                lv
+            };
+            let ok = match op {
+                StaticAssertOp::Eq => eff_l == rv,
+                StaticAssertOp::Ne => eff_l != rv,
+                StaticAssertOp::Lt => eff_l < rv,
+                StaticAssertOp::Le => eff_l <= rv,
+                StaticAssertOp::Gt => eff_l > rv,
+                StaticAssertOp::Ge => eff_l >= rv,
+            };
+            if !ok {
+                self.diagnostics.push(
+                    Diagnostic::error("E0210", format!("static_assert failed: {message}"), span)
+                        .with_label(
+                            span,
+                            format!(
+                                "condition `{eff_l} {} {rv}` evaluated to false",
+                                op.as_str()
+                            ),
+                        )
+                        .with_help("adjust tensor/tile dimensions to satisfy the static contract"),
+                );
+            }
+            return;
+        }
+
+        // 2. Symbolic algebraic contradiction check (when no `%` modulus is present)
+        if mod_d.is_none() {
+            let split_offset = |e: &DimExpr| -> (Vec<DimExpr>, u64) {
+                match e {
+                    DimExpr::Const(c) => (Vec::new(), *c),
+                    DimExpr::Add(items) => {
+                        let mut syms = Vec::new();
+                        let mut c_sum = 0_u64;
+                        for it in items {
+                            if let DimExpr::Const(c) = it {
+                                c_sum = c_sum.saturating_add(*c);
+                            } else {
+                                syms.push(it.clone());
+                            }
+                        }
+                        syms.sort();
+                        (syms, c_sum)
+                    }
+                    other => (vec![other.clone()], 0),
+                }
+            };
+            let (l_sym, l_off) = split_offset(&lhs_d);
+            let (r_sym, r_off) = split_offset(&rhs_d);
+            if l_sym == r_sym {
+                let ok = match op {
+                    StaticAssertOp::Eq => l_off == r_off,
+                    StaticAssertOp::Ne => l_off != r_off,
+                    StaticAssertOp::Lt => l_off < r_off,
+                    StaticAssertOp::Le => l_off <= r_off,
+                    StaticAssertOp::Gt => l_off > r_off,
+                    StaticAssertOp::Ge => l_off >= r_off,
+                };
+                if !ok {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0210",
+                            format!("static_assert failed: {message}"),
+                            span,
+                        )
+                        .with_label(
+                            span,
+                            format!(
+                                "symbolic condition `{} {} {}` is unsatisfiable",
+                                lhs_d.format_with(self.dim_params),
+                                op.as_str(),
+                                rhs_d.format_with(self.dim_params)
+                            ),
+                        )
+                        .with_help("fix the symbolic dimension contract"),
+                    );
+                }
+            }
+        }
     }
 
     pub(crate) fn check_let_stmt(

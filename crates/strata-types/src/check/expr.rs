@@ -397,7 +397,8 @@ impl<'a> FnChecker<'a> {
                 let s_span = match stmt {
                     Stmt::Let { span, .. }
                     | Stmt::Return { span, .. }
-                    | Stmt::Yield { span, .. } => *span,
+                    | Stmt::Yield { span, .. }
+                    | Stmt::StaticAssert { span, .. } => *span,
                 };
                 self.diagnostics.push(
                     Diagnostic::error("E0208", "unreachable statement after `yield`", s_span)
@@ -432,6 +433,23 @@ impl<'a> FnChecker<'a> {
                         )
                         .with_label(*r_span, "use `yield` to pass updated loop-carried tensors")
                         .with_help("replace `return` with `yield` and return after the loop"),
+                    );
+                }
+                Stmt::StaticAssert {
+                    lhs,
+                    modulus,
+                    op,
+                    rhs,
+                    message,
+                    span: s_span,
+                } => {
+                    self.check_static_assert(
+                        lhs,
+                        modulus.as_ref(),
+                        *op,
+                        rhs,
+                        &message.node,
+                        *s_span,
                     );
                 }
             }

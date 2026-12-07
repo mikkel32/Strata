@@ -1,5 +1,6 @@
 use crate::ast::{
-    BinaryAstOp, Block, Expr, ExprKind, GenericArg, LetPattern, LoopInit, Stmt, UnaryAstOp,
+    BinaryAstOp, Block, Expr, ExprKind, GenericArg, LetPattern, LoopInit, StaticAssertOp, Stmt,
+    UnaryAstOp,
 };
 use crate::diagnostic::Diagnostic;
 use crate::parser::Parser;
@@ -39,6 +40,7 @@ impl Parser {
                 | TokenKind::Let
                 | TokenKind::Return
                 | TokenKind::Yield
+                | TokenKind::StaticAssert
                 | TokenKind::Fn => break,
                 _ => {
                     self.bump();
@@ -95,6 +97,106 @@ impl Parser {
                     .span;
                 Some(Stmt::Yield {
                     value,
+                    span: start.merge(end),
+                })
+            }
+            TokenKind::StaticAssert => {
+                let start = self.bump().span;
+                self.expect(
+                    &TokenKind::LParen,
+                    "write `static_assert(<dim_cond>, \"message\");`",
+                )?;
+                let lhs = self.parse_dim_bp(0)?;
+                let modulus = if self.current().kind == TokenKind::Percent {
+                    self.bump();
+                    Some(self.parse_dim_bp(0)?)
+                } else {
+                    None
+                };
+                let op_tok = self.current().clone();
+                let op = match op_tok.kind {
+                    TokenKind::EqEq => {
+                        self.bump();
+                        StaticAssertOp::Eq
+                    }
+                    TokenKind::BangEq => {
+                        self.bump();
+                        StaticAssertOp::Ne
+                    }
+                    TokenKind::LAngle => {
+                        self.bump();
+                        StaticAssertOp::Lt
+                    }
+                    TokenKind::Le => {
+                        self.bump();
+                        StaticAssertOp::Le
+                    }
+                    TokenKind::RAngle => {
+                        self.bump();
+                        StaticAssertOp::Gt
+                    }
+                    TokenKind::Ge => {
+                        self.bump();
+                        StaticAssertOp::Ge
+                    }
+                    _ => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0101",
+                                format!(
+                                    "expected comparison operator (`==`, `!=`, `<`, `<=`, `>`, `>=`), found {}",
+                                    op_tok.kind
+                                ),
+                                op_tok.span,
+                            )
+                            .with_label(op_tok.span, "expected static comparison operator")
+                            .with_help("write e.g. `static_assert(D % 64 == 0, \"head_dim multiple of 64\");`"),
+                        );
+                        return None;
+                    }
+                };
+                let rhs = self.parse_dim_bp(0)?;
+                self.expect(
+                    &TokenKind::Comma,
+                    "separate `static_assert` condition and diagnostic message with `,`",
+                )?;
+                let msg_tok = self.current().clone();
+                let message = match msg_tok.kind {
+                    TokenKind::StringLit(s) => {
+                        self.bump();
+                        Spanned::new(s, msg_tok.span)
+                    }
+                    _ => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0101",
+                                format!(
+                                    "expected string literal message in `static_assert`, found {}",
+                                    msg_tok.kind
+                                ),
+                                msg_tok.span,
+                            )
+                            .with_label(msg_tok.span, "expected `\"message\"`")
+                            .with_help(
+                                "provide an explanatory message string as the second argument",
+                            ),
+                        );
+                        return None;
+                    }
+                };
+                self.expect(&TokenKind::RParen, "close `static_assert(...)` with `)`")?;
+                let end = self
+                    .expect(
+                        &TokenKind::Semicolon,
+                        "terminate `static_assert` statement with `;`",
+                    )?
+                    .span;
+                Some(Stmt::StaticAssert {
+                    lhs,
+                    modulus,
+                    op,
+                    rhs,
+                    message,
                     span: start.merge(end),
                 })
             }

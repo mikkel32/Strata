@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 116
+TOTAL_STEPS = 119
 
 
 def check_no_stubs() -> bool:
@@ -1071,6 +1071,28 @@ def main() -> int:
         (
             f"[110/{TOTAL_STEPS}] M63 CLI `strata evolve examples/matmul.str --generations 6` Live GPU Smoke",
             [strata_bin, "evolve", "examples/matmul.str", "--generations", "6", "--dims", "M=512,K=512,N=512"],
+        ),
+        (
+            f"[111/{TOTAL_STEPS}] M64 Strata Language 2.0 (`@target`, `static_assert`, LSP hover) & `strata doctor`",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m64_lang2_and_doctor",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[112/{TOTAL_STEPS}] M64 CLI `strata doctor` Live 4-Backend & 6-Arch CUBIN Health Check",
+            [strata_bin, "doctor"],
+        ),
+        (
+            f"[113/{TOTAL_STEPS}] M64 Live PyTorch `torch.compile(model, backend='strata')` Race (Unmodified Llama/DiT/ConvNeXt)",
+            [torch_python, "bench/suites/race_m64_torch_compile_backend.py"],
         ),
     ]
 

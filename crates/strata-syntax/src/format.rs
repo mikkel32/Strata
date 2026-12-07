@@ -36,7 +36,19 @@ fn collect_comments(source: &str) -> Vec<CommentItem> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
             let start = i;
             i += 2;
             while i < bytes.len() && bytes[i] != b'\n' {
@@ -162,6 +174,16 @@ impl Formatter {
         match attr.kind {
             FnAttrKind::Step => self.out.push_str("@step"),
             FnAttrKind::Megakernel => self.out.push_str("@megakernel"),
+            FnAttrKind::Target => {
+                self.out.push_str("@target(");
+                for (i, t) in attr.targets.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.out.push_str(&t.node);
+                }
+                self.out.push(')');
+            }
         }
         if let Some(cap) = attr.vram_cap_bytes {
             self.out.push_str(&format!("(vram_cap: {cap})"));
@@ -214,9 +236,10 @@ impl Formatter {
     fn format_block_contents(&mut self, block: &Block, indent: usize) {
         for stmt in &block.stmts {
             let start = match stmt {
-                Stmt::Let { span, .. } | Stmt::Return { span, .. } | Stmt::Yield { span, .. } => {
-                    span.start
-                }
+                Stmt::Let { span, .. }
+                | Stmt::Return { span, .. }
+                | Stmt::Yield { span, .. }
+                | Stmt::StaticAssert { span, .. } => span.start,
             };
             self.emit_comments_before(start, indent);
             self.format_stmt(stmt, indent);
@@ -261,6 +284,34 @@ impl Formatter {
                 self.out.push_str("yield ");
                 self.format_expr(value, indent, 0);
                 self.out.push_str(";\n");
+            }
+            Stmt::StaticAssert {
+                lhs,
+                modulus,
+                op,
+                rhs,
+                message,
+                ..
+            } => {
+                self.out.push_str("static_assert(");
+                self.out.push_str(&fmt_dim(lhs, 0));
+                if let Some(m) = modulus {
+                    self.out.push_str(" % ");
+                    self.out.push_str(&fmt_dim(m, 0));
+                }
+                self.out.push(' ');
+                self.out.push_str(op.as_str());
+                self.out.push(' ');
+                self.out.push_str(&fmt_dim(rhs, 0));
+                self.out.push_str(", \"");
+                for ch in message.node.chars() {
+                    match ch {
+                        '"' => self.out.push_str("\\\""),
+                        '\\' => self.out.push_str("\\\\"),
+                        _ => self.out.push(ch),
+                    }
+                }
+                self.out.push_str("\");\n");
             }
         }
     }

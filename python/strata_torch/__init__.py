@@ -100,7 +100,16 @@ if TORCH_OPS_REGISTERED:
         strata_zip_gemv,
     )
     from .reversible import ReversibleCouplingBlock, ReversibleStack
-    from . import diffusion
+    from . import compiler_backend, diffusion
+    from .compiler_backend import (
+        StrataCompileReport,
+        compile_model,
+        get_last_compile_report,
+        register_strata_backend,
+        reset_compile_report,
+        strata_fx_backend,
+    )
+    register_strata_backend()
     from .diffusion import (
         StrataVideoDiT,
         StrataVideoDiTBlock,
@@ -299,9 +308,16 @@ if TORCH_OPS_REGISTERED:
         "ReversibleStack",
         "StrataVideoDiT",
         "StrataVideoDiTBlock",
+        "StrataCompileReport",
         "TaylorSeerFeatureCache",
         "build_3d_axial_rope_tables",
+        "compile_model",
+        "compiler_backend",
         "diffusion",
+        "get_last_compile_report",
+        "register_strata_backend",
+        "reset_compile_report",
+        "strata_fx_backend",
         "dit_adaln_mod",
         "dit_flow_cfg_euler",
         "dit_gated_res",

@@ -1,49 +1,49 @@
 {
   "gpu": "NVIDIA GeForce RTX 2070 SUPER",
   "gated_resid_router_m1": {
-    "strata_ms": 0.315,
-    "pytorch_ms": 0.5121,
-    "speedup": 1.63,
+    "strata_ms": 0.3124,
+    "pytorch_ms": 0.5252,
+    "speedup": 1.68,
     "err_ho": 2.384185791015625e-07,
     "err_rw": 3.2782554626464844e-07
   },
   "gated_resid_router_m8": {
-    "strata_ms": 0.3573,
-    "pytorch_ms": 0.5181,
-    "speedup": 1.45,
+    "strata_ms": 0.3563,
+    "pytorch_ms": 0.5135,
+    "speedup": 1.44,
     "err_ho": 4.76837158203125e-07,
     "err_rw": 1.6093254089355469e-06
   },
   "deltanet_m1": {
-    "strata_ms": 0.0358,
-    "pytorch_ms": 1.4656,
-    "speedup": 40.91,
+    "strata_ms": 0.0304,
+    "pytorch_ms": 1.4612,
+    "speedup": 48.05,
     "err_y": 1.1920928955078125e-07,
     "err_s": 5.960464477539063e-08
   },
   "deltanet_m8": {
-    "strata_ms": 0.0797,
-    "pytorch_ms": 11.3667,
-    "speedup": 142.59,
+    "strata_ms": 0.0804,
+    "pytorch_ms": 11.0221,
+    "speedup": 137.11,
     "err_y": 1.1920928955078125e-07,
     "err_s": 5.960464477539063e-08,
-    "rollback_ptr_us": 3.01,
-    "rollback_copy_us": 7.32,
+    "rollback_ptr_us": 3.27,
+    "rollback_copy_us": 7.39,
     "rollback_bitwise_diff": 0.0
   },
   "qsa_128K": {
     "num_blocks": 32768,
-    "indexer_ms": 0.2665,
-    "nvfp4_decode_ms": 0.1947,
-    "pt_2k_dense_sdpa_ms": 0.2212,
+    "indexer_ms": 0.2667,
+    "nvfp4_decode_ms": 0.1944,
+    "pt_2k_dense_sdpa_ms": 0.2207,
     "decode_speedup_vs_pt_2k": 1.14
   },
   "qsa_1M": {
     "num_blocks": 262144,
-    "indexer_ms": 1.8765,
+    "indexer_ms": 1.8877,
     "nvfp4_decode_ms": 0.1946,
-    "pt_2k_dense_sdpa_ms": 0.2212,
+    "pt_2k_dense_sdpa_ms": 0.2213,
     "decode_speedup_vs_pt_2k": 1.14
   },
-  "qsa_1m_vs_128k_decode_ratio": 0.999
+  "qsa_1m_vs_128k_decode_ratio": 1.001
 }

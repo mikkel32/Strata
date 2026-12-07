@@ -10,12 +10,14 @@ pub struct UseDecl {
 pub enum FnAttrKind {
     Step,
     Megakernel,
+    Target,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnAttr {
     pub kind: FnAttrKind,
     pub vram_cap_bytes: Option<u64>,
+    pub targets: Vec<Spanned<String>>,
     pub span: Span,
 }
 
@@ -161,6 +163,30 @@ pub enum LetPattern {
     Tuple(Vec<Spanned<String>>, Span),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaticAssertOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl StaticAssertOp {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Let {
@@ -175,6 +201,14 @@ pub enum Stmt {
     },
     Yield {
         value: Expr,
+        span: Span,
+    },
+    StaticAssert {
+        lhs: DimAst,
+        modulus: Option<DimAst>,
+        op: StaticAssertOp,
+        rhs: DimAst,
+        message: Spanned<String>,
         span: Span,
     },
 }

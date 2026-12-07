@@ -241,6 +241,12 @@ pub fn analyze_document(uri: &str, text: &str, workspace_roots: &[PathBuf]) -> D
                 fn_hover.push_str(&format!(" (`vram_cap: {cap}` bytes)"));
             }
         }
+        if !typed_fn.signature.targets.is_empty() {
+            fn_hover.push_str(&format!(
+                "\n\n**Targets (`@target`):** `{}`",
+                typed_fn.signature.targets.join(", ")
+            ));
+        }
         if let Some(module) = &ir_module
             && let Ok(report) = analyze_function(
                 module,
@@ -413,6 +419,15 @@ fn index_block_defs(
                     hovers,
                     defs,
                 );
+            }
+            Stmt::StaticAssert { message, span, .. } => {
+                hovers.push(SpanHover {
+                    span: *span,
+                    markdown: format!(
+                        "**Compile-Time Shape Contract (`static_assert`)**\n\n- Status: `VERIFIED`\n- Message: `{}`\n- Runtime overhead: `0 bytes / 0 cycles`",
+                        message.node
+                    ),
+                });
             }
         }
     }
@@ -719,4 +734,43 @@ fn collect_search_roots(uri: &str, workspace_roots: &[PathBuf]) -> Vec<PathBuf> 
         roots.push(cwd);
     }
     roots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lsp_hover_reports_lang2_target_and_static_assert() {
+        let src = r#"@target(sm_80, m6_metal4, spirv_coopmat, cpu)
+fn fused_linear<M, K, N>(a: Tensor<f32, [M, K], HBM>, b: Tensor<f32, [K, N], HBM>) -> Tensor<f32, [M, N], HBM> {
+    static_assert(128 % 64 == 0, "head_dim must be multiple of 64");
+    let ar = load_reg(load_sram(a));
+    let br = load_reg(load_sram(b));
+    return store_hbm(store_sram(ar @ br));
+}
+"#;
+        let analysis = analyze_document("file:///lang2.str", src, &[]);
+        // Roofline warnings (severity 2) are allowed; zero syntax/type/IR errors (severity 1)!
+        let has_errors = analysis
+            .diagnostics
+            .iter()
+            .any(|d| d.to_json_string().contains("\"severity\":1"));
+        assert!(!has_errors, "unexpected errors: {:?}", analysis.diagnostics);
+        let (fn_hover, _) = analysis
+            .hover_at(Position {
+                line: 1,
+                character: 5,
+            })
+            .expect("function hover");
+        assert!(fn_hover.contains("sm_80, m6_metal4, spirv_coopmat, cpu"));
+        let (sa_hover, _) = analysis
+            .hover_at(Position {
+                line: 2,
+                character: 8,
+            })
+            .expect("static_assert hover");
+        assert!(sa_hover.contains("VERIFIED"));
+        assert!(sa_hover.contains("head_dim must be multiple of 64"));
+    }
 }

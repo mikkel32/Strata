@@ -75,12 +75,22 @@ impl<'src> Lexer<'src> {
                     TokenKind::RBracket
                 }
                 b'<' => {
-                    self.pos += 1;
-                    TokenKind::LAngle
+                    if self.peek_at(1) == Some(b'=') {
+                        self.pos += 2;
+                        TokenKind::Le
+                    } else {
+                        self.pos += 1;
+                        TokenKind::LAngle
+                    }
                 }
                 b'>' => {
-                    self.pos += 1;
-                    TokenKind::RAngle
+                    if self.peek_at(1) == Some(b'=') {
+                        self.pos += 2;
+                        TokenKind::Ge
+                    } else {
+                        self.pos += 1;
+                        TokenKind::RAngle
+                    }
                 }
                 b',' => {
                     self.pos += 1;
@@ -100,8 +110,17 @@ impl<'src> Lexer<'src> {
                     TokenKind::Semicolon
                 }
                 b'=' => {
-                    self.pos += 1;
-                    TokenKind::Eq
+                    if self.peek_at(1) == Some(b'=') {
+                        self.pos += 2;
+                        TokenKind::EqEq
+                    } else {
+                        self.pos += 1;
+                        TokenKind::Eq
+                    }
+                }
+                b'!' if self.peek_at(1) == Some(b'=') => {
+                    self.pos += 2;
+                    TokenKind::BangEq
                 }
                 b'+' => {
                     self.pos += 1;
@@ -114,6 +133,17 @@ impl<'src> Lexer<'src> {
                 b'/' => {
                     self.pos += 1;
                     TokenKind::Slash
+                }
+                b'%' => {
+                    self.pos += 1;
+                    TokenKind::Percent
+                }
+                b'"' => {
+                    if let Some(s) = self.lex_string(start) {
+                        s
+                    } else {
+                        continue;
+                    }
                 }
                 b'@' => {
                     self.pos += 1;
@@ -296,6 +326,42 @@ impl<'src> Lexer<'src> {
         }
     }
 
+    fn lex_string(&mut self, start: usize) -> Option<TokenKind> {
+        self.pos += 1; // opening '"'
+        let mut out = String::new();
+        while let Some(b) = self.peek() {
+            if b == b'"' {
+                self.pos += 1;
+                return Some(TokenKind::StringLit(out));
+            }
+            if b == b'\n' {
+                break;
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                match self.advance() {
+                    Some(b'"') => out.push('"'),
+                    Some(b'\\') => out.push('\\'),
+                    Some(b'n') => out.push('\n'),
+                    Some(b't') => out.push('\t'),
+                    Some(other) => out.push(other as char),
+                    None => break,
+                }
+            } else {
+                let ch = self.src[self.pos..].chars().next()?;
+                out.push(ch);
+                self.pos += ch.len_utf8();
+            }
+        }
+        let span = Span::new(start, self.pos);
+        self.diagnostics.push(
+            Diagnostic::error("E0002", "unterminated string literal", span)
+                .with_label(span, "missing closing `\"`")
+                .with_help("terminate string literals with `\"`"),
+        );
+        None
+    }
+
     fn lex_ident_or_keyword(&mut self, start: usize) -> TokenKind {
         while matches!(
             self.peek(),
@@ -328,6 +394,7 @@ impl<'src> Lexer<'src> {
             "step" => TokenKind::Step,
             "init" => TokenKind::Init,
             "yield" => TokenKind::Yield,
+            "static_assert" => TokenKind::StaticAssert,
             "Tensor" => TokenKind::TensorType,
             "Jagged" => TokenKind::JaggedType,
             "tensor" => TokenKind::TensorLit,

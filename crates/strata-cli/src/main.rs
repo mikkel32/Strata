@@ -2,6 +2,7 @@ mod arena;
 mod bench;
 mod commands;
 mod compile_cmd;
+mod doctor_cmd;
 mod evolve_cmd;
 mod pack_cmd;
 mod profile_cmd;
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
         "hw-probe" => tune_cmd::cmd_hw_probe(&args[1..]),
         "superopt" => tune_cmd::cmd_superopt(&args[1..]),
         "evolve" => evolve_cmd::cmd_evolve(&args[1..], use_color()),
+        "doctor" => doctor_cmd::cmd_doctor(&args[1..]),
         "profile" => profile_cmd::cmd_profile(&args[1..], use_color()),
         "pack" => pack_cmd::cmd_pack(&args[1..]),
         "quantize" => quantize_cmd::cmd_quantize(&args[1..]),
@@ -88,6 +90,7 @@ USAGE:
     strata hw-probe [--force] [--json] [--cache <path>]               Probe live GPU silicon ceilings & VRAM
     strata superopt <kernel> --dims M=...,K=...,N=... [--budget-ms N] [--iters N] [--force]
     strata evolve <file.str> [--generations 6] [--dims M=512,K=512,N=512] [--cache <path>] [--json]
+    strata doctor [--json]                                            Verify live GPU, 4 compiler backends & ecosystem health
     strata profile <file.str> [--fn <name>] [--dims ...] [--iters N] [--json]
                                                                       Live hardware roofline & stall profiler (<45% diagnostics)
     strata --help                                                     Show this help message"

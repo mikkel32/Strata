@@ -240,6 +240,7 @@ pub struct FnSignature {
     pub name: String,
     pub is_step_megakernel: bool,
     pub vram_cap_bytes: Option<u64>,
+    pub targets: Vec<String>,
     pub dim_params: Vec<DimParam>,
     pub params: Vec<FnParam>,
     pub ret_type: ValueType,

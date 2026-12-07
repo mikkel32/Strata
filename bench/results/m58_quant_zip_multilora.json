@@ -21,12 +21,12 @@
       64
     ],
     "max_abs_err": 0.00048828125,
-    "base_gemm_ms": 7.7297,
-    "strata_base_plus_lora_ms": 8.2827,
-    "strata_lora_only_ms": 0.5647,
-    "overhead_pct": 7.17,
-    "pytorch_lora_loop_ms": 9.358,
-    "speedup_vs_pytorch_loop": 16.57
+    "base_gemm_ms": 7.6914,
+    "strata_base_plus_lora_ms": 8.2278,
+    "strata_lora_only_ms": 0.5612,
+    "overhead_pct": 7.06,
+    "pytorch_lora_loop_ms": 9.6911,
+    "speedup_vs_pytorch_loop": 17.27
   },
   "hard_gate_m58_pass": true
 }

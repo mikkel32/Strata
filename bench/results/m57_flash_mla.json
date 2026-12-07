@@ -8,27 +8,27 @@
     {
       "seq_len": 16384,
       "n_heads": 64,
-      "pytorch_uncompressed_ms": 2.1414,
-      "strata_flash_mla_fp16_ms": 0.2671,
-      "strata_flash_mla_fp8_ms": 0.3071,
-      "speedup_fp16": 8.02,
-      "speedup_fp8": 6.97,
+      "pytorch_uncompressed_ms": 2.4993,
+      "strata_flash_mla_fp16_ms": 0.2683,
+      "strata_flash_mla_fp8_ms": 0.3055,
+      "speedup_fp16": 9.32,
+      "speedup_fp8": 8.18,
       "kv_cache_cut_fp16": 35.56,
       "kv_cache_cut_fp8": 63.6
     },
     {
       "seq_len": 32768,
       "n_heads": 64,
-      "pytorch_uncompressed_ms": 4.2862,
-      "strata_flash_mla_fp16_ms": 0.5163,
-      "strata_flash_mla_fp8_ms": 0.5907,
-      "speedup_fp16": 8.3,
-      "speedup_fp8": 7.26,
+      "pytorch_uncompressed_ms": 4.2658,
+      "strata_flash_mla_fp16_ms": 0.5156,
+      "strata_flash_mla_fp8_ms": 0.5896,
+      "speedup_fp16": 8.27,
+      "speedup_fp8": 7.24,
       "kv_cache_cut_fp16": 35.56,
       "kv_cache_cut_fp8": 63.6
     }
   ],
-  "context_128k_live_ms": 2.003,
+  "context_128k_live_ms": 2.005,
   "context_128k_kv_mib": 144.0,
   "hard_gate_m57a_passed": true
 }

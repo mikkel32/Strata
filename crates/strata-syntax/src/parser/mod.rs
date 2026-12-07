@@ -187,6 +187,7 @@ impl Parser {
         let kind = match attr_name.as_str() {
             "step" => FnAttrKind::Step,
             "megakernel" => FnAttrKind::Megakernel,
+            "target" => FnAttrKind::Target,
             "grad" | "remat" => {
                 self.diagnostics.push(
                     Diagnostic::error(
@@ -208,14 +209,50 @@ impl Parser {
                 self.diagnostics.push(
                     Diagnostic::error("E0101", format!("unknown attribute `@{attr_name}`"), span)
                         .with_label(span, "unrecognized item attribute")
-                        .with_help("valid function attributes are `@step` and `@megakernel`"),
+                        .with_help(
+                            "valid function attributes are `@step`, `@megakernel`, and `@target(...)`",
+                        ),
                 );
                 return None;
             }
         };
 
         let mut vram_cap_bytes = None;
-        if self.current().kind == TokenKind::LParen {
+        let mut targets = Vec::new();
+        if kind == FnAttrKind::Target {
+            self.expect(
+                &TokenKind::LParen,
+                "specify at least one target inside `@target(...)`, e.g. `@target(sm_80, m6_metal4)`",
+            )?;
+            if self.current().kind == TokenKind::RParen {
+                let err_span = self.current().span;
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0101",
+                        "`@target(...)` requires at least one target name",
+                        err_span,
+                    )
+                    .with_label(err_span, "expected target identifier")
+                    .with_help("write `@target(sm_80)` or `@target(sm_80, m6_metal4, spirv, cpu)`"),
+                );
+                return None;
+            }
+            loop {
+                let t =
+                    self.expect_ident("target name (e.g. `sm_80`, `m6_metal4`, `spirv`, `cpu`)")?;
+                targets.push(t);
+                if self.current().kind == TokenKind::Comma {
+                    self.bump();
+                    if self.current().kind == TokenKind::RParen {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            let close = self.expect(&TokenKind::RParen, "close `@target(...)` with `)`")?;
+            span = span.merge(close.span);
+        } else if self.current().kind == TokenKind::LParen {
             self.bump();
             if self.current().kind != TokenKind::RParen {
                 let key = self.expect_ident("attribute key (`vram_cap`)")?;
@@ -261,6 +298,7 @@ impl Parser {
         Some(FnAttr {
             kind,
             vram_cap_bytes,
+            targets,
             span,
         })
     }

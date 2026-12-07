@@ -1,0 +1,79 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "models": [
+    {
+      "model": "4L-Llama-Transformer",
+      "pytorch_ms": 28.443,
+      "strata_ms": 23.4087,
+      "speedup": 1.215,
+      "pytorch_peak_delta_mib": 383.87,
+      "strata_peak_delta_mib": 270.63,
+      "vram_reduction": 1.418,
+      "fwd_max_err": 0.00390625,
+      "rel_fwd_err": 0.0015026296018031556,
+      "fwd_cosine": 0.9999995827674866,
+      "rel_grad_max_err": 0.0015274949083503055,
+      "min_grad_cosine": 0.9999986886978149,
+      "compile_report": {
+        "subgraphs_compiled": 1,
+        "nodes_before": 130,
+        "nodes_after": 86,
+        "total_fusions": 16,
+        "fusions_applied": {
+          "flash_attention_tc_bthd": 4,
+          "vit_swiglu_ffn": 4,
+          "rmsnorm": 8
+        }
+      }
+    },
+    {
+      "model": "4L-Video-DiT",
+      "pytorch_ms": 31.5909,
+      "strata_ms": 28.7632,
+      "speedup": 1.098,
+      "pytorch_peak_delta_mib": 250.75,
+      "strata_peak_delta_mib": 211.77,
+      "vram_reduction": 1.184,
+      "fwd_max_err": 0.00390625,
+      "rel_fwd_err": 0.001520912547528517,
+      "fwd_cosine": 0.9999994039535522,
+      "rel_grad_max_err": 0.0017041581458759373,
+      "min_grad_cosine": 0.9999988079071045,
+      "compile_report": {
+        "subgraphs_compiled": 1,
+        "nodes_before": 162,
+        "nodes_after": 102,
+        "total_fusions": 16,
+        "fusions_applied": {
+          "dit_adaln_mod": 8,
+          "flash_attention_tc_bthd": 4,
+          "vit_fused_mlp": 4
+        }
+      }
+    },
+    {
+      "model": "4L-ConvNeXt",
+      "pytorch_ms": 16.3547,
+      "strata_ms": 14.6872,
+      "speedup": 1.114,
+      "pytorch_peak_delta_mib": 284.65,
+      "strata_peak_delta_mib": 216.98,
+      "vram_reduction": 1.312,
+      "fwd_max_err": 0.00390625,
+      "rel_fwd_err": 0.0016129032258064516,
+      "fwd_cosine": 0.9999997615814209,
+      "rel_grad_max_err": 0.0011584800741427247,
+      "min_grad_cosine": 0.9999994039535522,
+      "compile_report": {
+        "subgraphs_compiled": 1,
+        "nodes_before": 66,
+        "nodes_after": 50,
+        "total_fusions": 8,
+        "fusions_applied": {
+          "convnext_dwconv7_ln": 4,
+          "vit_fused_mlp": 4
+        }
+      }
+    }
+  ]
+}

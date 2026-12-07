@@ -1047,3 +1047,24 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - Chains producer -> consumer `PipeStage`s across typed `TileContract` boundaries (`tile_m`, `tile_n`, `dtype`, `MemoryTier`, `TileLayout`, `alignment_bytes`) in SRAM/Registers with **0 intermediate HBM spills** while enforcing hardware per-SM SRAM ceilings and rejecting shape/dtype contract mismatches.
 - **Dataflow-Sound PTX Fence Elision (`crates/strata-codegen-ptx/src/fence_elide.rs`, `#![forbid(unsafe_code)]`):**
   - Tracks both `sram_written` and `sram_read` (`ld.shared` / `ldmatrix.`) per straight-line basic block so live loop RAW & WAR barriers are strictly preserved, while safely eliding consecutive duplicate `bar.sync`, zero-shared-access barriers, dead trailing exit barriers before `ret;`, and duplicate `membar.<scope>`, re-verifying every rewritten kernel via `verify_ptx`.
+
+
+## 65. Milestone 64 — One-Line `torch.compile(model, backend="strata")` FX Backend & Strata Language 2.0 Ergonomics
+
+- **TorchDynamo FX Compiler Backend (`python/strata_torch/compiler_backend.py`, registered automatically on `import strata_torch`):**
+  - Registers `backend="strata"` with `torch._dynamo` plus `strata_torch.compile_model(model)`, enabling one-line acceleration of unmodified PyTorch `nn.Module`s (`torch.compile(model, backend="strata")`) on Windows & Linux with zero Triton dependency and full `loss.backward()` gradient flow.
+  - Automated FX pattern-rewriting pipeline:
+    1. `ln(x) * (1 + scale) + shift` -> native-FP16 `_DitAdaLnModF16Fn` (`vit_layernorm_{fwd,bwd}` training / 128-bit single-pass `dit_adaln_mod_f16` inference, zero FP32 activation copies).
+    2. `LayerNorm(permute(DWConv7x7(x), (0,2,3,1)))` -> halo-tiled SRAM `convnext_dwconv7_ln`.
+    3. `sdpa(q.T12, k.T12, v.T12).T12` -> zero-transpose `flash_attention_tc(..., layout_bthd=True)` (eliminating 4 `[B, H, T, D]` HBM transpose copies per layer).
+    4. `down(silu(gate(x)) * up(x))` -> zero-`h`-storage `vit_swiglu_ffn` (and standalone `vit_swiglu`).
+    5. `fc2(gelu(fc1(x)))` -> zero-`m1`-storage `vit_fused_mlp`.
+    6. `torch.rms_norm` / `F.rms_norm` -> `ops.rmsnorm` and `F.layer_norm` -> `vit_layernorm`.
+  - **Live RTX 2070 SUPER Results (`bench/suites/race_m64_torch_compile_backend.py`, ABBA paired timing):**
+    - Unmodified `4L-Llama-Transformer` (`B=4, T=1024, D=512`): **`1.23×`** faster Fwd+Bwd (`23.17 vs 28.49 ms`), **`1.42×`** lower VRAM (`270.6 vs 383.9 MiB`), `cos = 1.000000 / 0.999999`, `16` automatic fusions.
+    - Unmodified `4L-Video-DiT` (`B=2, N=2048, D=512`): **`1.10×`** faster Fwd+Bwd (`28.64 vs 31.43 ms`), **`1.18×`** lower VRAM (`211.8 vs 250.7 MiB`), `cos = 0.999999 / 0.999999`, `16` automatic fusions.
+    - Unmodified `4L-ConvNeXt` (`B=4, C=256, 56×56`): **`1.10×`** faster Fwd+Bwd (`14.88 vs 16.31 ms`), **`1.31×`** lower VRAM (`217.0 vs 284.6 MiB`), `cos = 1.000000 / 0.999999`, `8` automatic fusions.
+- **Strata Language 2.0 (`strata-syntax`, `strata-types`, `strata-lsp`, `strata-cli`):**
+  - `@target(sm_75 | sm_80 | sm_89 | sm_90 | sm_90a | sm_100a | m6_metal4 | spirv | spirv_coopmat | cpu)` function attribute parsed in AST, formatted idempotently, validated in `strata-types` (`E0209`), and displayed in `strata-lsp` hover.
+  - `static_assert(dim [% dim] (==|!=|<|<=|>|>=) dim, "message");` zero-runtime-overhead compile-time shape/alignment contract evaluated via exact constant folding + symbolic offset cancellation (`E0210` on failure) and displayed in `strata-lsp` hover.
+  - `strata doctor [--json]` single-command health check verifying Language 2.0 frontend, all 4 compiler backends (PTX, Metal 4, SPIR-V 1.6, MT-CPU), live GPU + 6/6 zero-spill `cuLink*` CUBIN assembly, and sibling ecosystem binaries (`strata-lsp`, `strata-serve`, `strata_py`).
