@@ -1301,6 +1301,25 @@ class StrataLib:
         ]
         c.strata_py_audit_lut_vq_6arch.restype = _C_I32
 
+        # Milestone 81: On-the-Fly Procedural Weight Synthesis
+        c.strata_py_procedural_gemm_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32,
+            _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_procedural_gemm_fwd.restype = _C_I32
+
+        c.strata_py_procedural_hash_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_procedural_hash_bwd.restype = _C_I32
+
+        c.strata_py_audit_procedural_6arch.argtypes = [
+            ctypes.POINTER(_C_U32), ctypes.POINTER(_C_U32),
+        ]
+        c.strata_py_audit_procedural_6arch.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

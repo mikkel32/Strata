@@ -731,7 +731,7 @@ pub fn lower_bitplane_weights(
     Ok((out_mod, rewritten))
 }
 
-fn remap_op_values(
+pub(crate) fn remap_op_values(
     op: &Op,
     map: &std::collections::BTreeMap<strata_ir::ValueId, strata_ir::ValueId>,
 ) -> Result<Op, IrBuildError> {

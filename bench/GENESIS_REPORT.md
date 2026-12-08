@@ -72,4 +72,19 @@ Using our **Single-Kernel K-Inverted Multiplication-Free SRAM-LUT** (`crates/str
 | **`M = 4` Decode** | `104.49 us` | `50.57 us` | **`27.26 us` (`1,230.9 GB/s` eff)** | **`25.13 us` (`1,335.2 GB/s` eff)** | **`3.83×` / `4.16×` FP16 · `1.85×` / `2.01×` W4** |
 | **Gradcheck / Parity / 6-Arch CUBINs** | — | — | **PASS (`9.54e-7` Fwd, `2.68e-7` dX, `5.96e-8` dC)** | **PASS (`7.15e-7` Fwd, `1.94e-7` dX, `1.04e-7` dC)** | **`48 regs`, `0 B` spills (`sm_75..sm_100a`), `0%` dead** |
 
-*(Milestones 81–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
+### Milestone 81 — On-the-Fly Procedural Weight Synthesis (`DType::ProceduralWeight`, `StrataProceduralLinear`)
+
+Extending the type system across all 16 crates with `DType::ProceduralWeight { kron_terms, rank, hash_bits }`, verified TensorIR lowering (`crates/strata-opt/src/procedural.rs`), and a **4-launch zero-memset zero-atomic Tensor-Core Kronecker + Packed-FP16 Block-64 Micro-Hash PTX engine** (`emit_procedural_gemm.rs`, `emit_procedural_hash.rs`), Strata synthesizes virtual `4096 × 4096` weight matrices completely on the fly inside registers & SRAM (**`0 B` dense HBM weight reads** in forward OR backward) with exact analytical gradients verified by live CUDA `torch.autograd.gradcheck` on all 6 inputs `(X, A, B, U, V, theta)`:
+
+$$W_{\text{proc}} = \underbrace{\sum_{p=1}^{P} (A_p \otimes B_p)}_{\text{TC } m16n8k8 \text{ Kronecker}} + \underbrace{U V^\top}_{\text{Low-Rank}} + \underbrace{\gamma\,\mathcal{H}_{64}(\theta)}_{\text{Zero-Atomic Block-64 Hash}},\qquad \text{Live FP16 VRAM} = 0.63\text{–}1.26\text{ MiB}\;(\mathbf{25.4\times\text{–}50.6\times}\text{ smaller})$$
+
+| `4096 × 4096` Decode Race (`RTX 2070 SUPER`, `bench/results/m81_procedural_weights.json`) | FP16 cuBLAS (`32.00 MiB`) | **Procedural `P16R64` (`1.258 MiB`, `25.44×` smaller)** | **Procedural `P8R32` (`0.633 MiB`, `50.57×` smaller)** | Speedup (`P16R64` / `P8R32` vs FP16) |
+|---|---:|---:|---:|---|
+| **`M = 1` Decode** | `86.12 us` | **`21.66 us` (`1,549 GB/s` eff)** | **`19.98 us` (`1,680 GB/s` eff)** | **`3.98×` / `4.31×` (`4.18×`/`4.77×` peak)** |
+| **`M = 2` Decode** | `94.36 us` | **`25.81 us` (`1,300 GB/s` eff)** | **`22.37 us` (`1,500 GB/s` eff)** | **`3.66×` / `4.22×`** |
+| **`M = 4` Decode** | `103.73 us` | **`37.25 us` (`901 GB/s` eff)** | **`31.84 us` (`1,054 GB/s` eff)** | **`2.78×` / `3.26×`** |
+| **`M = 8` Decode** | `108.49 us` | **`57.42 us` (`584 GB/s` eff)** | **`40.02 us` (`838 GB/s` eff)** | **`1.89×` / `2.71×`** |
+| **`M = 16` Decode** | `102.64 us` | **`97.00 us` (`346 GB/s` eff)** | **`71.32 us` (`470 GB/s` eff)** | **`1.06×` / `1.44×`** |
+| **Gradcheck / Parity / 6-Arch CUBINs** | — | **6-input `gradcheck` PASS (`+ enable_fwht`)** | **FP32 `9.54e-7`, Hash bwd `<= 2.38e-7`** | **`0 B` spills across `sm_75..sm_100a`, `0 B` dense reads** |
+
+*(Milestones 82–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*

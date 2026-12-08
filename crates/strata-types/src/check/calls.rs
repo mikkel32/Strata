@@ -116,10 +116,12 @@ impl<'a> FnChecker<'a> {
                 input: Box::new(input),
                 target,
             },
-            DType::U2 | DType::Fp4 | DType::BitPlane { .. } => TypedExprKind::UnpackSubByte {
-                input: Box::new(input),
-                target,
-            },
+            DType::U2 | DType::Fp4 | DType::BitPlane { .. } | DType::ProceduralWeight { .. } => {
+                TypedExprKind::UnpackSubByte {
+                    input: Box::new(input),
+                    target,
+                }
+            }
             DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2 | DType::I32 => return None,
         };
         Some(TypedExpr {

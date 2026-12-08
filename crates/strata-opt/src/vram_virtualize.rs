@@ -282,6 +282,7 @@ fn dtype_bytes(dtype: DType, elems: u64) -> u64 {
         DType::U2 => elems.div_ceil(4),
         DType::T1_58 => elems.div_ceil(5),
         DType::BitPlane { .. } => elems,
+        DType::ProceduralWeight { .. } => dtype.storage_bytes(elems),
     }
 }
 

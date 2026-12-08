@@ -39,6 +39,7 @@ impl TileContract {
             DType::Fp4 => 4,
             DType::T1_58 | DType::U2 => 2,
             DType::BitPlane { base, residual } => (base.bits() + residual.bits()) as usize,
+            DType::ProceduralWeight { .. } => 1,
         };
         (elems * elem_bits).div_ceil(8)
     }

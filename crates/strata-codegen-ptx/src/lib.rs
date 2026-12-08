@@ -46,6 +46,8 @@ mod emit_mma_splitk;
 mod emit_multi_lora;
 mod emit_optim_compressed;
 mod emit_p2p_allreduce;
+mod emit_procedural_gemm;
+mod emit_procedural_hash;
 mod emit_qwen4_deltanet;
 mod emit_qwen4_gated_resid;
 mod emit_qwen4_qsa;
@@ -119,6 +121,7 @@ pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_multi_lora::emit_multi_lora_only_ptx;
 pub use emit_optim_compressed::emit_optim_compressed_only_ptx;
 pub use emit_p2p_allreduce::emit_p2p_allreduce_only_ptx;
+pub use emit_procedural_gemm::emit_procedural_gemm_only_ptx;
 pub use emit_qwen4_deltanet::emit_qwen4_deltanet_only_ptx;
 pub use emit_qwen4_gated_resid::emit_qwen4_gated_resid_only_ptx;
 pub use emit_qwen4_qsa::emit_qwen4_qsa_only_ptx;
@@ -178,6 +181,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_invented_mixer::emit_invented_mixer_kernels(target, &mut out);
     out.push('\n');
     emit_lut_vq::emit_lut_vq_kernels(target, &mut out);
+    out.push('\n');
+    emit_procedural_gemm::emit_procedural_gemm_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

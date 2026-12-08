@@ -661,6 +661,9 @@ fn dtype_bitwidth_desc(dtype: DType) -> &'static str {
         DType::BitPlane { .. } => {
             "Exact residual bit-plane decomposed weight (`W = W_base (VRAM) + dW_res (Host/NVMe)`)"
         }
+        DType::ProceduralWeight { .. } => {
+            "On-the-fly procedurally synthesized weight (`W = sum_p (A_p x B_p) + U V^T + gamma * MicroHash`, 0 dense HBM reads)"
+        }
     }
 }
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+from typing import Optional
 
 import torch
 import torch.nn as nn
@@ -407,6 +408,356 @@ class StrataLutVqLinear(nn.Module):
             self.row_scales,
             g_dim=self.g_dim,
             is_u6=self.is_u6,
+        )
+        if self.bias is not None:
+            y = y + self.bias
+        return y.to(orig_dtype)
+
+
+# =============================================================================
+# Milestone 81 — On-the-Fly Procedural Weight Synthesis (`StrataProceduralLinear`)
+# =============================================================================
+
+
+@torch.library.custom_op("strata::procedural_linear_core", mutates_args=())
+def _procedural_linear_core_op(
+    x: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    u: torch.Tensor,
+    v: torch.Tensor,
+    theta: torch.Tensor,
+    gamma: float,
+    fp16_weights: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Forward for On-the-Fly Procedural Weight Synthesis returning `(Y, Z_kron, H_lr)`.
+
+    Computes `Y = Y_kron(A, B, X) + (X @ V) @ U^T + gamma * MicroHash_theta(X)` with ZERO dense
+    `[N, K]` materialization or HBM reads!
+    """
+    m = int(x.shape[0])
+    p_terms, n1, k1 = int(a.shape[0]), int(a.shape[1]), int(a.shape[2])
+    n2, k2 = int(b.shape[1]), int(b.shape[2])
+    n_tot = n1 * n2
+    k_tot = k1 * k2
+    rank = int(u.shape[1]) if u.ndim == 2 else 0
+    h_len = int(theta.numel())
+    assert int(x.shape[1]) == k_tot, f"x.shape[1]={x.shape[1]} != k1*k2={k_tot}"
+
+    x_f32 = x.float().contiguous()
+    if fp16_weights:
+        a_w = a.half().contiguous()
+        b_w = b.half().contiguous()
+        u_w = u.half().contiguous()
+        v_w = v.half().contiguous()
+        t_w = theta.half().contiguous()
+    else:
+        a_w = a.float().contiguous()
+        b_w = b.float().contiguous()
+        u_w = u.float().contiguous()
+        v_w = v.float().contiguous()
+        t_w = theta.float().contiguous()
+
+    dev = x.device
+    z_buf = torch.empty((m, max(p_terms, 1), k1, n2), device=dev, dtype=torch.float32)
+    h_buf = torch.empty((m, max(rank, 1)), device=dev, dtype=torch.float32)
+    y_out = torch.empty((m, n_tot), device=dev, dtype=torch.float32)
+
+    lib = get_lib()
+    stream = int(torch.cuda.current_stream(dev).cuda_stream)
+    rc = lib.cdll.strata_py_procedural_gemm_fwd(
+        x_f32.data_ptr(),
+        a_w.data_ptr(),
+        b_w.data_ptr(),
+        u_w.data_ptr(),
+        v_w.data_ptr(),
+        t_w.data_ptr(),
+        z_buf.data_ptr(),
+        h_buf.data_ptr(),
+        y_out.data_ptr(),
+        m,
+        n1,
+        n2,
+        k1,
+        k2,
+        p_terms,
+        rank,
+        h_len,
+        float(gamma),
+        1 if fp16_weights else 0,
+        stream,
+    )
+    lib.check(rc, "strata_py_procedural_gemm_fwd")
+    return y_out, z_buf, h_buf
+
+
+@_procedural_linear_core_op.register_fake
+def _procedural_linear_core_fake(
+    x: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    u: torch.Tensor,
+    v: torch.Tensor,
+    theta: torch.Tensor,
+    gamma: float,
+    fp16_weights: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    m = x.shape[0]
+    p_terms, n1, k1 = a.shape[0], a.shape[1], a.shape[2]
+    n2 = b.shape[1]
+    rank = u.shape[1] if u.ndim == 2 else 0
+    return (
+        torch.empty((m, n1 * n2), device=x.device, dtype=torch.float32),
+        torch.empty((m, max(p_terms, 1), k1, n2), device=x.device, dtype=torch.float32),
+        torch.empty((m, max(rank, 1)), device=x.device, dtype=torch.float32),
+    )
+
+
+def _setup_procedural_ctx(ctx, inputs, output):
+    x, a, b, u, v, theta, gamma, fp16_weights = inputs
+    _y, z_buf, h_buf = output
+    ctx.save_for_backward(x, a, b, u, v, theta, z_buf, h_buf)
+    ctx.gamma = float(gamma)
+    ctx.fp16_weights = bool(fp16_weights)
+    ctx.dtypes = (x.dtype, a.dtype, b.dtype, u.dtype, v.dtype, theta.dtype)
+
+
+def _backward_procedural(ctx, dy, _dz_unused, _dh_unused):
+    x, a, b, u, v, theta, z_buf, h_buf = ctx.saved_tensors
+    x_dt, a_dt, b_dt, u_dt, v_dt, t_dt = ctx.dtypes
+    gamma = ctx.gamma
+    m = int(x.shape[0])
+    p_terms, n1, k1 = int(a.shape[0]), int(a.shape[1]), int(a.shape[2])
+    n2, k2 = int(b.shape[1]), int(b.shape[2])
+    n_tot, k_tot = n1 * n2, k1 * k2
+    rank = int(u.shape[1]) if u.ndim == 2 else 0
+    h_len = int(theta.numel())
+
+    x_f32 = x.float().contiguous()
+    dy_f32 = dy.float().contiguous()
+    a_f32 = a.float().contiguous()
+    b_f32 = b.float().contiguous()
+    u_f32 = u.float().contiguous()
+    v_f32 = v.float().contiguous()
+    t_f32 = theta.float().contiguous()
+
+    need_x, need_a, need_b, need_u, need_v, need_t = ctx.needs_input_grad[:6]
+    dx = torch.zeros_like(x_f32) if need_x else None
+    da = db = du = dv = dt = None
+
+    # 1. Exact analytical Kronecker gradients (ZERO dense [N, K] allocation!)
+    if p_terms > 0 and (need_x or need_a or need_b):
+        dy4 = dy_f32.view(m, n1, n2)
+        if need_a:
+            # dA[p, n1, k1] = sum_{m, n2} dY[m, n1, n2] * Z[m, p, k1, n2]
+            da = torch.einsum("mij,mpkj->pik", dy4, z_buf)
+        if need_x or need_b:
+            # dZ[m, p, k1, n2] = sum_{n1} dY[m, n1, n2] * A[p, n1, k1]
+            dz = torch.einsum("mij,pik->mpkj", dy4, a_f32)
+            x3 = x_f32.view(m, k1, k2)
+            if need_b:
+                # dB[p, n2, k2] = sum_{m, k1} dZ[m, p, k1, n2] * X[m, k1, k2]
+                db = torch.einsum("mpkj,mkl->pjl", dz, x3)
+            if need_x:
+                # dX_kron[m, k1, k2] = sum_{p, n2} dZ[m, p, k1, n2] * B[p, n2, k2]
+                dx = dx + torch.einsum("mpkj,pjl->mkl", dz, b_f32).reshape(m, k_tot)
+
+    # 2. Exact analytical Low-Rank gradients (ZERO dense [N, K] allocation!)
+    if rank > 0 and (need_x or need_u or need_v):
+        if need_u:
+            du = dy_f32.transpose(0, 1) @ h_buf
+        if need_x or need_v:
+            dh = dy_f32 @ u_f32
+            if need_v:
+                dv = x_f32.transpose(0, 1) @ dh
+            if need_x:
+                dx = dx + (dh @ v_f32.transpose(0, 1))
+
+    # 3. Exact analytical On-the-Fly PTX Micro-Hash gradients (`dX_hash` + `dTheta`, 0 global atomics!)
+    if need_x or need_t:
+        dx_arg = dx.contiguous() if need_x else torch.empty((1,), device=x.device, dtype=torch.float32)
+        dt_arg = torch.empty((h_len,), device=x.device, dtype=torch.float32) if need_t else torch.empty((1,), device=x.device, dtype=torch.float32)
+        gh_scratch = torch.empty((m, k_tot // 64, max(h_len // 64, 1)), device=x.device, dtype=torch.float32)
+        lib = get_lib()
+        stream = int(torch.cuda.current_stream(x.device).cuda_stream)
+        rc = lib.cdll.strata_py_procedural_hash_bwd(
+            x_f32.data_ptr(),
+            dy_f32.data_ptr(),
+            t_f32.data_ptr(),
+            dx_arg.data_ptr(),
+            dt_arg.data_ptr(),
+            gh_scratch.data_ptr(),
+            m,
+            n_tot,
+            k_tot,
+            h_len,
+            float(gamma),
+            1 if need_x else 0,
+            1 if need_t else 0,
+            stream,
+        )
+        lib.check(rc, "strata_py_procedural_hash_bwd")
+        if need_x:
+            dx = dx_arg
+        if need_t:
+            dt = dt_arg
+
+    return (
+        dx.to(x_dt) if dx is not None else None,
+        da.to(a_dt) if da is not None else None,
+        db.to(b_dt) if db is not None else None,
+        du.to(u_dt) if du is not None else None,
+        dv.to(v_dt) if dv is not None else None,
+        dt.to(t_dt) if dt is not None else None,
+        None,
+        None,
+    )
+
+
+_procedural_linear_core_op.register_autograd(_backward_procedural, setup_context=_setup_procedural_ctx)
+
+
+def procedural_linear(
+    x: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    u: torch.Tensor,
+    v: torch.Tensor,
+    theta: torch.Tensor,
+    gamma: float = 0.1,
+    fp16_weights: Optional[bool] = None,
+) -> torch.Tensor:
+    """Differentiable On-the-Fly Procedural Weight Linear Projection (`[*, K] -> [*, N]`).
+
+    Automatically selects the ultra-compact FP16 factor PTX path when `a.dtype == torch.float16`
+    (unless overridden via `fp16_weights`), and the exact FP32 path for training & `gradcheck`.
+    """
+    orig_shape = x.shape
+    x2 = x.reshape(-1, orig_shape[-1])
+    use_f16 = (
+        (a.dtype == torch.float16 and not torch.is_grad_enabled())
+        if fp16_weights is None
+        else bool(fp16_weights)
+    )
+    y2, _, _ = _procedural_linear_core_op(x2, a, b, u, v, theta, float(gamma), use_f16)
+    n_tot = int(a.shape[1]) * int(b.shape[1])
+    return y2.to(x.dtype).reshape(*orig_shape[:-1], n_tot)
+
+
+def _factor_pair(dim: int) -> tuple[int, int]:
+    """Balanced integer factorization `(d1, d2)` with `d1 * d2 == dim` and `d2 >= d1`."""
+    root = int(math.isqrt(dim))
+    for d1 in range(root, 0, -1):
+        if dim % d1 == 0:
+            return d1, dim // d1
+    return 1, dim
+
+
+class StrataProceduralLinear(nn.Module):
+    """On-the-Fly Procedural Weight Synthesis Linear Layer (`W = sum_p A_p⊗B_p + U V^T + γ·MicroHash_θ`).
+
+    Never materializes or reads a dense `[N, K]` matrix in HBM during forward OR backward!
+    For `4096 × 4096` (`P=16, R=64, H=4096`): `659,456` params = **`1.258 MiB` in FP16**
+    (`25.44×` smaller than `32.00 MiB` dense FP16, `0.63 bpw` effective!).
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        kron_terms: int = 16,
+        rank: int = 64,
+        hash_bits: int = 12,
+        gamma: float = 0.1,
+        enable_fwht: bool = False,
+        bias: bool = False,
+        n_factors: Optional[tuple[int, int]] = None,
+        k_factors: Optional[tuple[int, int]] = None,
+        seed: int = 81,
+    ) -> None:
+        super().__init__()
+        assert in_features % 64 == 0, f"in_features={in_features} must be divisible by 64"
+        assert 6 <= hash_bits <= 12, f"hash_bits={hash_bits} must be in 6..=12"
+        n1, n2 = n_factors if n_factors is not None else _factor_pair(out_features)
+        k1, k2 = k_factors if k_factors is not None else _factor_pair(in_features)
+        assert n1 * n2 == out_features and k1 * k2 == in_features
+
+        self.in_features = in_features
+        self.out_features = out_features
+        self.n1, self.n2 = n1, n2
+        self.k1, self.k2 = k1, k2
+        self.kron_terms = kron_terms
+        self.rank = rank
+        self.hash_bits = hash_bits
+        self.h_len = 1 << hash_bits
+        self.gamma = float(gamma)
+        self.enable_fwht = bool(enable_fwht) and (in_features >= 32)
+        self.fwht_block = 64 if (in_features % 64 == 0) else (32 if (in_features % 32 == 0) else 1)
+        if self.fwht_block < 32:
+            self.enable_fwht = False
+
+        # Variance-preserving initialization so Var(Y) ≈ Var(X) at step 0!
+        g = torch.Generator(device="cpu").manual_seed(seed)
+        kron_std = (1.0 / (3.0 * kron_terms * in_features)) ** 0.25 if kron_terms > 0 else 0.0
+        lr_std = (1.0 / (3.0 * max(rank, 1) * in_features)) ** 0.25 if rank > 0 else 0.0
+        hash_std = (
+            1.0 / math.sqrt(3.0 * in_features) / max(abs(self.gamma), 1e-3)
+            if self.gamma != 0.0
+            else 0.0
+        )
+
+        self.a = nn.Parameter(torch.randn((kron_terms, n1, k1), generator=g) * kron_std)
+        self.b = nn.Parameter(torch.randn((kron_terms, n2, k2), generator=g) * kron_std)
+        self.u = nn.Parameter(torch.randn((out_features, rank), generator=g) * lr_std)
+        self.v = nn.Parameter(torch.randn((in_features, rank), generator=g) * lr_std)
+        self.theta = nn.Parameter(torch.randn((self.h_len,), generator=g) * hash_std)
+        self.bias = nn.Parameter(torch.zeros(out_features)) if bias else None
+
+    def to_fp16_factors_(self) -> "StrataProceduralLinear":
+        """Convert procedural factors `(A, B, U, V, theta)` to FP16 in-place for ultra-compact live VRAM."""
+        with torch.no_grad():
+            self.a.data = self.a.data.half()
+            self.b.data = self.b.data.half()
+            self.u.data = self.u.data.half()
+            self.v.data = self.v.data.half()
+            self.theta.data = self.theta.data.half()
+        return self
+
+    def total_procedural_params(self) -> int:
+        return (
+            self.a.numel() + self.b.numel() + self.u.numel() + self.v.numel() + self.theta.numel()
+        )
+
+    def storage_bytes_fp16(self) -> int:
+        """Exact FP16 serialized procedural weight footprint in bytes."""
+        return self.total_procedural_params() * 2
+
+    def storage_bytes_live(self) -> int:
+        """Exact live GPU tensor bytes currently resident in VRAM for `(A, B, U, V, theta)`."""
+        return sum(
+            p.numel() * p.element_size() for p in (self.a, self.b, self.u, self.v, self.theta)
+        )
+
+    def compression_vs_fp16_dense(self) -> float:
+        return (self.in_features * self.out_features * 2) / float(max(self.storage_bytes_fp16(), 1))
+
+    def effective_bpw(self) -> float:
+        return (self.storage_bytes_fp16() * 8.0) / float(self.in_features * self.out_features)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        orig_dtype = x.dtype
+        x_in = x.float()
+        if self.enable_fwht:
+            orig_shape = x_in.shape
+            x_in = fwht(x_in.reshape(-1, orig_shape[-1]).contiguous(), self.fwht_block).reshape(orig_shape)
+        y = procedural_linear(
+            x_in,
+            self.a,
+            self.b,
+            self.u,
+            self.v,
+            self.theta,
+            gamma=self.gamma,
         )
         if self.bias is not None:
             y = y + self.bias

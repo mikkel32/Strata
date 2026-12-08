@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 147
+TOTAL_STEPS = 149
 
 
 def check_no_stubs() -> bool:
@@ -1359,6 +1359,24 @@ def main() -> int:
         (
             f"[141/{TOTAL_STEPS}] M80 Live RTX 2070 SUPER 4096^2 Sub-1-Bit LUT-VQ Arena (Gradcheck, 0% Dead & >2,000 GB/s Eff BW)",
             [torch_python, "bench/m80_lut_vq_arena.py"],
+        ),
+        (
+            f"[142/{TOTAL_STEPS}] M81 On-the-Fly Procedural Weight Synthesis (DType::ProceduralWeight, 6-Arch 0-Spill CUBINs & Live GPU Parity)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m81_procedural_weights",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[143/{TOTAL_STEPS}] M81 Live RTX 2070 SUPER 4096^2 Procedural Weights Arena (6-Input Gradcheck, 25-50x Smaller & >4x Decode)",
+            [torch_python, "bench/m81_procedural_arena.py"],
         ),
     ]
 

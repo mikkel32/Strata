@@ -112,6 +112,13 @@ pub enum DType {
         base: BasePlane,
         residual: ResidualPlane,
     },
+    /// Milestone 81: On-the-fly procedurally synthesized weight (`W = sum_p (A_p x B_p) + U V^T + gamma * MicroHash_theta`).
+    /// Zero dense HBM weights stored; synthesized purely in registers/SRAM inside the GEMM K-loop!
+    ProceduralWeight {
+        kron_terms: u16,
+        rank: u16,
+        hash_bits: u8,
+    },
 }
 
 impl DType {
@@ -154,6 +161,7 @@ impl DType {
                 (BasePlane::TernaryBitcos, ResidualPlane::FourBitExact) => "bitplane<t1.58,r4>",
                 (BasePlane::TernaryBitcos, ResidualPlane::FiveBitExact) => "bitplane<t1.58,r5>",
             },
+            Self::ProceduralWeight { .. } => "procedural_weight",
         }
     }
 
@@ -162,7 +170,12 @@ impl DType {
     pub const fn is_compute_capable(self) -> bool {
         match self {
             Self::F32 | Self::Bf16 | Self::Fp8E4m3 | Self::Fp8E5m2 => true,
-            Self::T1_58 | Self::U2 | Self::Fp4 | Self::I32 | Self::BitPlane { .. } => false,
+            Self::T1_58
+            | Self::U2
+            | Self::Fp4
+            | Self::I32
+            | Self::BitPlane { .. }
+            | Self::ProceduralWeight { .. } => false,
         }
     }
 
@@ -170,7 +183,11 @@ impl DType {
     #[must_use]
     pub const fn is_sub_byte(self) -> bool {
         match self {
-            Self::T1_58 | Self::U2 | Self::Fp4 | Self::BitPlane { .. } => true,
+            Self::T1_58
+            | Self::U2
+            | Self::Fp4
+            | Self::BitPlane { .. }
+            | Self::ProceduralWeight { .. } => true,
             Self::F32 | Self::Bf16 | Self::Fp8E4m3 | Self::Fp8E5m2 | Self::I32 => false,
         }
     }
@@ -186,7 +203,8 @@ impl DType {
             | Self::T1_58
             | Self::U2
             | Self::Fp4
-            | Self::BitPlane { .. } => true,
+            | Self::BitPlane { .. }
+            | Self::ProceduralWeight { .. } => true,
             Self::I32 => false,
         }
     }
@@ -208,6 +226,21 @@ impl DType {
             Self::BitPlane { base, residual } => base
                 .storage_bytes(num_elements)
                 .saturating_add(residual.storage_bytes(num_elements)),
+            Self::ProceduralWeight {
+                kron_terms,
+                rank,
+                hash_bits,
+            } => {
+                // FP16 procedural factors: A+B (`2*P*sqrt(NK)`), U+V (`2*R*sqrt(NK)`), theta (`1<<hash_bits`)
+                let side = num_elements.isqrt();
+                let kron_bytes = side.saturating_mul(kron_terms as u64).saturating_mul(4);
+                let lr_bytes = side.saturating_mul(rank as u64).saturating_mul(4);
+                let hb = if hash_bits > 20 { 20 } else { hash_bits };
+                let hash_bytes = (1u64 << hb).saturating_mul(2);
+                kron_bytes
+                    .saturating_add(lr_bytes)
+                    .saturating_add(hash_bytes)
+            }
         }
     }
 

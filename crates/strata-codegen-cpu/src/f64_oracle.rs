@@ -272,7 +272,10 @@ fn eval_list_f64(
                     | strata_types::DType::T1_58
                     | strata_types::DType::U2
                     | strata_types::DType::Fp4
-                    | strata_types::DType::BitPlane { .. } => F64Data::Float(vec![*scalar; n]),
+                    | strata_types::DType::BitPlane { .. }
+                    | strata_types::DType::ProceduralWeight { .. } => {
+                        F64Data::Float(vec![*scalar; n])
+                    }
                 };
                 F64Val::Tensor(F64Tensor { shape, data: d })
             }
@@ -316,7 +319,8 @@ fn eval_list_f64(
                             .map(f64::from)
                             .collect()
                     }
-                    strata_types::DType::BitPlane { .. } => t.as_floats()?.to_vec(),
+                    strata_types::DType::BitPlane { .. }
+                    | strata_types::DType::ProceduralWeight { .. } => t.as_floats()?.to_vec(),
                     strata_types::DType::T1_58
                     | strata_types::DType::F32
                     | strata_types::DType::Bf16

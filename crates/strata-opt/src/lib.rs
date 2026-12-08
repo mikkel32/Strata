@@ -6,6 +6,7 @@ pub mod hot_neuron;
 pub mod lut_vq;
 pub mod passes;
 pub mod pipelink;
+pub mod procedural;
 pub mod quantizer;
 mod rewrite;
 pub mod sched_lower;
@@ -41,6 +42,11 @@ pub use lut_vq::{
 pub use pipelink::{
     LinkedMegakernelGroup, PipeLinkError, PipeLinkPlan, PipeStage, TileContract, TileLayout,
     link_pipelink_megakernel,
+};
+pub use procedural::{
+    PROC_HASH_BLK, PROC_HASH_C1, PROC_HASH_C2, ProceduralGrads, ProceduralWeightConfig,
+    ProceduralWeightParams, lower_procedural_weights, procedural_gemm_bwd_cpu,
+    procedural_gemm_fwd_cpu, procedural_hash_blk64,
 };
 pub use superopt::{
     EvolutionarySuperopt, SiliconSpec, SuperoptArchRecommendation, SuperoptCache,

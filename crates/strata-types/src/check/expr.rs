@@ -728,6 +728,18 @@ impl<'a> FnChecker<'a> {
                 );
                 return None;
             }
+            DType::ProceduralWeight { .. } => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0207",
+                        "direct `procedural_weight` literals are synthesized via `strata_opt::procedural`",
+                        span,
+                    )
+                    .with_label(span, "procedural weights are synthesized on-the-fly from Kronecker + Low-Rank + MicroHash factors")
+                    .with_help("author weights in `f32`/`bf16` and run `lower_procedural_weights`"),
+                );
+                return None;
+            }
         };
 
         Some(TypedExpr {
@@ -802,7 +814,11 @@ impl<'a> FnChecker<'a> {
 fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
     match (actual, expected) {
         (
-            DType::T1_58 | DType::U2 | DType::Fp4 | DType::BitPlane { .. },
+            DType::T1_58
+            | DType::U2
+            | DType::Fp4
+            | DType::BitPlane { .. }
+            | DType::ProceduralWeight { .. },
             DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2,
         ) => {
             format!("unpack in registers first via `unpack<{expected}>(...)`")
@@ -820,10 +836,30 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
             "decompose weights into VRAM base + Host residual via `strata pack --bitplane`"
                 .to_owned()
         }
-        (DType::T1_58, DType::U2 | DType::Fp4 | DType::BitPlane { .. })
-        | (DType::U2, DType::T1_58 | DType::Fp4 | DType::BitPlane { .. })
-        | (DType::Fp4, DType::T1_58 | DType::U2 | DType::BitPlane { .. })
-        | (DType::BitPlane { .. }, DType::T1_58 | DType::U2 | DType::Fp4) => {
+        (
+            DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2,
+            DType::ProceduralWeight { .. },
+        ) => "factorize weights into procedural factors via `strata_opt::procedural`".to_owned(),
+        (
+            DType::T1_58,
+            DType::U2 | DType::Fp4 | DType::BitPlane { .. } | DType::ProceduralWeight { .. },
+        )
+        | (
+            DType::U2,
+            DType::T1_58 | DType::Fp4 | DType::BitPlane { .. } | DType::ProceduralWeight { .. },
+        )
+        | (
+            DType::Fp4,
+            DType::T1_58 | DType::U2 | DType::BitPlane { .. } | DType::ProceduralWeight { .. },
+        )
+        | (
+            DType::BitPlane { .. },
+            DType::T1_58 | DType::U2 | DType::Fp4 | DType::ProceduralWeight { .. },
+        )
+        | (
+            DType::ProceduralWeight { .. },
+            DType::T1_58 | DType::U2 | DType::Fp4 | DType::BitPlane { .. },
+        ) => {
             format!("unpack to `f32` first, then re-pack to `{expected}`")
         }
         (DType::F32, DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2)
@@ -841,7 +877,8 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
             | DType::T1_58
             | DType::U2
             | DType::Fp4
-            | DType::BitPlane { .. },
+            | DType::BitPlane { .. }
+            | DType::ProceduralWeight { .. },
         )
         | (
             DType::F32
@@ -851,7 +888,8 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
             | DType::T1_58
             | DType::U2
             | DType::Fp4
-            | DType::BitPlane { .. },
+            | DType::BitPlane { .. }
+            | DType::ProceduralWeight { .. },
             DType::I32,
         ) => "`i32` tensors are index-only tensors and cannot be cast to floating/sub-byte tensors"
             .to_owned(),
@@ -863,7 +901,8 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
         | (DType::U2, DType::U2)
         | (DType::Fp4, DType::Fp4)
         | (DType::I32, DType::I32)
-        | (DType::BitPlane { .. }, DType::BitPlane { .. }) => {
+        | (DType::BitPlane { .. }, DType::BitPlane { .. })
+        | (DType::ProceduralWeight { .. }, DType::ProceduralWeight { .. }) => {
             "element types already match".to_owned()
         }
     }

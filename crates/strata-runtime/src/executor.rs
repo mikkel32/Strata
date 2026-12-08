@@ -1463,7 +1463,11 @@ impl GpuFnCtx<'_, '_, '_> {
                             buf,
                         })
                     }
-                    DType::T1_58 | DType::U2 | DType::Fp4 | DType::BitPlane { .. } => {
+                    DType::T1_58
+                    | DType::U2
+                    | DType::Fp4
+                    | DType::BitPlane { .. }
+                    | DType::ProceduralWeight { .. } => {
                         let buf = self.alloc_buf(len * 4)?;
                         k.fill_f32(&buf, *scalar as f32, len as u32)?;
                         *self.launches += 1;
@@ -2468,7 +2472,7 @@ impl GpuFnCtx<'_, '_, '_> {
                 .kernels
                 .quantize_subbyte_f32(&buf, &q_buf, n as u32, 1)?,
             DType::Fp4 => self.kernels.quantize_mxfp4_f32(&buf, &q_buf, n as u32)?,
-            DType::BitPlane { .. } => {
+            DType::BitPlane { .. } | DType::ProceduralWeight { .. } => {
                 return Ok(GpuVal::SubByte {
                     shape,
                     tier: MemoryTier::Reg,

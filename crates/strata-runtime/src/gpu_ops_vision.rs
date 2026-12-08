@@ -3929,4 +3929,478 @@ impl<'a> GpuKernelLib<'a> {
             )
         }
     }
+
+    /// M81 (Iteration 2) On-the-Fly Procedural Weight Synthesis Forward (`0` dense `[N, K]` HBM reads!):
+    /// `Y = Y_kron(A, B, X) + (X @ V) @ U^T + gamma * MicroHash_theta(X)`.
+    /// Uses Tensor-Core `mma.sync.m16n8k8` Kronecker Stage 1 & 2 (`fp16_weights = true`), decoupled
+    /// low-register `lr_v + lr_u`, and K-Inverted SRAM Hash-LUT (`B_HASH = 16`, `0` HBM weight reads!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn procedural_gemm_fwd_async(
+        &self,
+        x_f32: &DeviceBuffer,
+        a_w: &DeviceBuffer,
+        b_w: &DeviceBuffer,
+        u_w: &DeviceBuffer,
+        v_w: &DeviceBuffer,
+        theta_w: &DeviceBuffer,
+        z_scratch_f32: &DeviceBuffer,
+        h_scratch_f32: &DeviceBuffer,
+        y_f32: &DeviceBuffer,
+        m: u32,
+        n1: u32,
+        n2: u32,
+        k1: u32,
+        k2: u32,
+        p_terms: u32,
+        rank: u32,
+        h_len: u32,
+        gamma: f32,
+        fp16_weights: bool,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || n1 == 0 || n2 == 0 || k1 == 0 || k2 == 0 {
+            return Ok(());
+        }
+        let n_tot = n1.saturating_mul(n2);
+        let k_tot = k1.saturating_mul(k2);
+        let stream = self.active_stream();
+        let do_hash = gamma != 0.0 && h_len >= 64;
+
+        let g_blocks = k_tot / 64;
+        let h_blk = (h_len / 64).max(1);
+        let m_tiles = m.div_ceil(4);
+        let lut_bytes = if do_hash {
+            (m_tiles as u64) * (g_blocks as u64) * (h_blk as u64) * 8
+        } else {
+            0
+        };
+        let h_part_byte_off = (lut_bytes + 15) & !15;
+        let h_part_bytes = (m_tiles as u64) * (g_blocks as u64) * 4 * (rank as u64) * 4;
+        let z_avail_bytes = (m as u64) * (p_terms as u64) * (k1 as u64) * (n2 as u64) * 4;
+        // Iteration 8: 4-Launch Zero-Memset Zero-Atomic Fused Pipeline!
+        // Replaces memset(H) + lr_v + hash_build_lut with ONE single kernel reading X once!
+        let use_fused_m4_lrv = fp16_weights
+            && rank > 0
+            && rank <= 64
+            && rank.is_multiple_of(8)
+            && k_tot >= 64
+            && k_tot.is_multiple_of(64)
+            && p_terms > 0
+            && (h_part_byte_off + h_part_bytes) <= z_avail_bytes;
+
+        if use_fused_m4_lrv {
+            let mut px = x_f32.as_device_ptr();
+            let mut pv = v_w.as_device_ptr();
+            let mut pt = theta_w.as_device_ptr();
+            let mut plut = z_scratch_f32.as_device_ptr();
+            let mut phpart = z_scratch_f32.as_device_ptr() + h_part_byte_off;
+            let (mut pm, mut pr, mut pgb, mut phb, mut pg, mut pdh) =
+                (m, rank, g_blocks, h_blk, gamma, u32::from(do_hash));
+            let mut params_lrv: [*mut c_void; 11] = [
+                (&mut px as *mut u64).cast(),
+                (&mut pv as *mut u64).cast(),
+                (&mut pt as *mut u64).cast(),
+                (&mut plut as *mut u64).cast(),
+                (&mut phpart as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pr as *mut u32).cast(),
+                (&mut pgb as *mut u32).cast(),
+                (&mut phb as *mut u32).cast(),
+                (&mut pg as *mut f32).cast(),
+                (&mut pdh as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_proc_fused_lrv_hash_build_m4_f16w",
+                (g_blocks, m_tiles, 1),
+                (64, 1, 1),
+                &mut params_lrv,
+            )?;
+
+            let mut pu = u_w.as_device_ptr();
+            let mut py = y_f32.as_device_ptr();
+            let (mut pn, mut phpg) = (n_tot, g_blocks);
+            let mut params_f4: [*mut c_void; 11] = [
+                (&mut phpart as *mut u64).cast(),
+                (&mut pu as *mut u64).cast(),
+                (&mut plut as *mut u64).cast(),
+                (&mut py as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pr as *mut u32).cast(),
+                (&mut pgb as *mut u32).cast(),
+                (&mut phb as *mut u32).cast(),
+                (&mut pdh as *mut u32).cast(),
+                (&mut phpg as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_proc_fused_lru_hash_m4_f16w",
+                (n_tot.div_ceil(64), m_tiles, 1),
+                (256, 1, 1),
+                &mut params_f4,
+            )?;
+        } else {
+            // General path (FP32 exact gradcheck, R > 64, P == 0, or tiny scratch buffers)
+            if rank > 0 {
+                let h_elems = m.saturating_mul(rank);
+                let zeroed_h = unsafe {
+                    h_scratch_f32.memset_d32_raw_async(
+                        h_scratch_f32.as_device_ptr(),
+                        0,
+                        h_elems as usize,
+                        stream,
+                    )?
+                };
+                if !zeroed_h {
+                    self.fill_f32(h_scratch_f32, 0.0, h_elems)?;
+                }
+                let k_splits = if k_tot >= 1024 {
+                    if fp16_weights {
+                        (80u32 / m_tiles.max(1)).clamp(20, 64)
+                    } else {
+                        64u32
+                    }
+                } else {
+                    1u32
+                };
+                let mut k_chunk = k_tot.div_ceil(k_splits).max(32);
+                let grid_y = k_tot.div_ceil(k_chunk).max(1);
+                let mut p0 = x_f32.as_device_ptr();
+                let mut p1 = v_w.as_device_ptr();
+                let mut p2 = h_scratch_f32.as_device_ptr();
+                let (mut pm, mut pk, mut pr) = (m, k_tot, rank);
+                let mut params_v: [*mut c_void; 7] = [
+                    (&mut p0 as *mut u64).cast(),
+                    (&mut p1 as *mut u64).cast(),
+                    (&mut p2 as *mut u64).cast(),
+                    (&mut pm as *mut u32).cast(),
+                    (&mut pk as *mut u32).cast(),
+                    (&mut pr as *mut u32).cast(),
+                    (&mut k_chunk as *mut u32).cast(),
+                ];
+                if fp16_weights {
+                    self.launch_vision(
+                        "strata_rt_proc_lr_v_v8_f16w",
+                        (rank.div_ceil(64), grid_y, m_tiles),
+                        (128, 1, 1),
+                        &mut params_v,
+                    )?;
+                } else {
+                    self.launch_vision(
+                        "strata_rt_proc_lr_v_f32",
+                        (rank.div_ceil(32), grid_y, m_tiles),
+                        (32, 1, 1),
+                        &mut params_v,
+                    )?;
+                }
+            }
+
+            let use_m4_hash = fp16_weights && m >= 2;
+            if do_hash {
+                let mut p0 = x_f32.as_device_ptr();
+                let mut p1 = theta_w.as_device_ptr();
+                let mut p2 = z_scratch_f32.as_device_ptr();
+                let (mut pm, mut pgb, mut phb, mut pg) = (m, g_blocks, h_blk, gamma);
+                if use_m4_hash {
+                    let mut params_bl4: [*mut c_void; 7] = [
+                        (&mut p0 as *mut u64).cast(),
+                        (&mut p1 as *mut u64).cast(),
+                        (&mut p2 as *mut u64).cast(),
+                        (&mut pm as *mut u32).cast(),
+                        (&mut pgb as *mut u32).cast(),
+                        (&mut phb as *mut u32).cast(),
+                        (&mut pg as *mut f32).cast(),
+                    ];
+                    self.launch_vision(
+                        "strata_rt_proc_hash_build_lut_m4_f16w",
+                        (g_blocks, m_tiles, 1),
+                        (64, 1, 1),
+                        &mut params_bl4,
+                    )?;
+                } else {
+                    let mut params_bl: [*mut c_void; 6] = [
+                        (&mut p0 as *mut u64).cast(),
+                        (&mut p1 as *mut u64).cast(),
+                        (&mut p2 as *mut u64).cast(),
+                        (&mut pgb as *mut u32).cast(),
+                        (&mut phb as *mut u32).cast(),
+                        (&mut pg as *mut f32).cast(),
+                    ];
+                    let kname = if fp16_weights {
+                        "strata_rt_proc_hash_build_lut_f16w"
+                    } else {
+                        "strata_rt_proc_hash_build_lut_f32"
+                    };
+                    self.launch_vision(kname, (g_blocks, m, 1), (64, 1, 1), &mut params_bl)?;
+                }
+            }
+
+            if rank > 0 || do_hash {
+                let mut ph = h_scratch_f32.as_device_ptr();
+                let mut pu = u_w.as_device_ptr();
+                let mut plut = z_scratch_f32.as_device_ptr();
+                let mut py = y_f32.as_device_ptr();
+                let (mut pm, mut pn, mut pr, mut pgb, mut phb, mut pdh, mut phpg) =
+                    (m, n_tot, rank, g_blocks, h_blk, u32::from(do_hash), 0u32);
+                if use_m4_hash {
+                    let mut params_f4: [*mut c_void; 11] = [
+                        (&mut ph as *mut u64).cast(),
+                        (&mut pu as *mut u64).cast(),
+                        (&mut plut as *mut u64).cast(),
+                        (&mut py as *mut u64).cast(),
+                        (&mut pm as *mut u32).cast(),
+                        (&mut pn as *mut u32).cast(),
+                        (&mut pr as *mut u32).cast(),
+                        (&mut pgb as *mut u32).cast(),
+                        (&mut phb as *mut u32).cast(),
+                        (&mut pdh as *mut u32).cast(),
+                        (&mut phpg as *mut u32).cast(),
+                    ];
+                    self.launch_vision(
+                        "strata_rt_proc_fused_lru_hash_m4_f16w",
+                        (n_tot.div_ceil(64), m_tiles, 1),
+                        (256, 1, 1),
+                        &mut params_f4,
+                    )?;
+                } else {
+                    let mut params_f: [*mut c_void; 9] = [
+                        (&mut ph as *mut u64).cast(),
+                        (&mut pu as *mut u64).cast(),
+                        (&mut plut as *mut u64).cast(),
+                        (&mut py as *mut u64).cast(),
+                        (&mut pn as *mut u32).cast(),
+                        (&mut pr as *mut u32).cast(),
+                        (&mut pgb as *mut u32).cast(),
+                        (&mut phb as *mut u32).cast(),
+                        (&mut pdh as *mut u32).cast(),
+                    ];
+                    let kname = if fp16_weights {
+                        "strata_rt_proc_fused_lru_hash_f16w"
+                    } else {
+                        "strata_rt_proc_fused_lru_hash_f32"
+                    };
+                    self.launch_vision(
+                        kname,
+                        (n_tot.div_ceil(64), m, 1),
+                        (256, 1, 1),
+                        &mut params_f,
+                    )?;
+                }
+            } else {
+                let mn = m.saturating_mul(n_tot);
+                let zeroed_y = unsafe {
+                    y_f32.memset_d32_raw_async(y_f32.as_device_ptr(), 0, mn as usize, stream)?
+                };
+                if !zeroed_y {
+                    self.fill_f32(y_f32, 0.0, mn)?;
+                }
+            }
+        }
+
+        // 3. Kronecker Stage 1 + Stage 2 (reuses `z_scratch` cleanly as transposed `Z_T`!)
+        if p_terms > 0 {
+            let mut p0 = x_f32.as_device_ptr();
+            let mut p1 = b_w.as_device_ptr();
+            let mut p2 = z_scratch_f32.as_device_ptr();
+            let (mut pm, mut pp, mut pk1, mut pk2, mut pn2) = (m, p_terms, k1, k2, n2);
+            let mut params1: [*mut c_void; 8] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pp as *mut u32).cast(),
+                (&mut pk1 as *mut u32).cast(),
+                (&mut pk2 as *mut u32).cast(),
+                (&mut pn2 as *mut u32).cast(),
+            ];
+            if fp16_weights {
+                let use_k1_64 = m >= 4
+                    && k1.is_multiple_of(64)
+                    && n2.is_multiple_of(64)
+                    && k2.is_multiple_of(32);
+                if use_k1_64 {
+                    self.launch_vision(
+                        "strata_rt_proc_kron1_tc_64x64_f16w",
+                        (n2 / 64, k1 / 64, m.saturating_mul(p_terms)),
+                        (128, 1, 1),
+                        &mut params1,
+                    )?;
+                } else {
+                    self.launch_vision(
+                        "strata_rt_proc_kron1_tc_f16w",
+                        (n2.div_ceil(32), k1.div_ceil(32), m.saturating_mul(p_terms)),
+                        (128, 1, 1),
+                        &mut params1,
+                    )?;
+                }
+                let use_k2_64 = m >= 4
+                    && n1.is_multiple_of(64)
+                    && n2.is_multiple_of(64)
+                    && k1.is_multiple_of(32);
+                let target_splits = if use_k2_64 {
+                    if m <= 4 {
+                        16u32
+                    } else if m <= 8 {
+                        4u32
+                    } else {
+                        2u32
+                    }
+                } else if m <= 2 {
+                    8u32
+                } else if m <= 4 {
+                    4u32
+                } else if m <= 8 {
+                    2u32
+                } else {
+                    1u32 // M >= 16: 32x32 with p_splits=1 -> 64 CTAs & ZERO GLOBAL ATOMICS!
+                };
+                let mut p_splits = p_terms.min(target_splits).max(1);
+                let mut pa = a_w.as_device_ptr();
+                let mut pz = z_scratch_f32.as_device_ptr();
+                let mut py = y_f32.as_device_ptr();
+                let (mut pm2, mut pn1_2, mut pn2_2, mut pk1_2, mut pp2) = (m, n1, n2, k1, p_terms);
+                let mut params2: [*mut c_void; 9] = [
+                    (&mut pa as *mut u64).cast(),
+                    (&mut pz as *mut u64).cast(),
+                    (&mut py as *mut u64).cast(),
+                    (&mut pm2 as *mut u32).cast(),
+                    (&mut pn1_2 as *mut u32).cast(),
+                    (&mut pn2_2 as *mut u32).cast(),
+                    (&mut pk1_2 as *mut u32).cast(),
+                    (&mut pp2 as *mut u32).cast(),
+                    (&mut p_splits as *mut u32).cast(),
+                ];
+                if use_k2_64 {
+                    self.launch_vision(
+                        "strata_rt_proc_kron2_tc_64x64_f16w",
+                        (n2 / 64, n1 / 64, m.saturating_mul(p_splits)),
+                        (128, 1, 1),
+                        &mut params2,
+                    )?;
+                } else {
+                    self.launch_vision(
+                        "strata_rt_proc_kron2_tc_f16w",
+                        (n2.div_ceil(32), n1.div_ceil(32), m.saturating_mul(p_splits)),
+                        (128, 1, 1),
+                        &mut params2,
+                    )?;
+                }
+            } else {
+                self.launch_vision(
+                    "strata_rt_proc_kron1_f32",
+                    (k1.div_ceil(4), p_terms, m.div_ceil(4)),
+                    (64, 1, 1),
+                    &mut params1,
+                )?;
+                let mut pa = a_w.as_device_ptr();
+                let mut pz = z_scratch_f32.as_device_ptr();
+                let mut py = y_f32.as_device_ptr();
+                let (mut pm2, mut pn1_2, mut pn2_2, mut pk1_2, mut pp2) = (m, n1, n2, k1, p_terms);
+                let mut params2: [*mut c_void; 8] = [
+                    (&mut pa as *mut u64).cast(),
+                    (&mut pz as *mut u64).cast(),
+                    (&mut py as *mut u64).cast(),
+                    (&mut pm2 as *mut u32).cast(),
+                    (&mut pn1_2 as *mut u32).cast(),
+                    (&mut pn2_2 as *mut u32).cast(),
+                    (&mut pk1_2 as *mut u32).cast(),
+                    (&mut pp2 as *mut u32).cast(),
+                ];
+                self.launch_vision(
+                    "strata_rt_proc_kron2_f32",
+                    (n_tot.div_ceil(128), m.div_ceil(4), 1),
+                    (128, 1, 1),
+                    &mut params2,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// M81 Atomic-Free Global Block-64 Micro-Hash Backward: adds `gamma * dY @ W_hash` into `dx_f32`
+    /// and writes exact `dTheta` into `dtheta_f32` using SRAM-privatized `ghash_scratch_f32 [M, K/64, H/64]`
+    /// (ZERO global atomics, ZERO dense `[N, K]` materialization!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn procedural_hash_bwd_async(
+        &self,
+        x_f32: &DeviceBuffer,
+        dy_f32: &DeviceBuffer,
+        theta_f32: &DeviceBuffer,
+        dx_f32: &DeviceBuffer,
+        dtheta_f32: &DeviceBuffer,
+        ghash_scratch_f32: &DeviceBuffer,
+        m: u32,
+        n: u32,
+        k: u32,
+        h_len: u32,
+        gamma: f32,
+        need_dx: bool,
+        need_dtheta: bool,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || n == 0 || k == 0 || h_len < 64 || gamma == 0.0 {
+            if need_dtheta && h_len > 0 {
+                let zeroed = unsafe {
+                    dtheta_f32.memset_d32_raw_async(
+                        dtheta_f32.as_device_ptr(),
+                        0,
+                        h_len as usize,
+                        self.active_stream(),
+                    )?
+                };
+                if !zeroed {
+                    self.fill_f32(dtheta_f32, 0.0, h_len)?;
+                }
+            }
+            return Ok(());
+        }
+        let g_blocks = k / 64;
+        let h_blk = h_len / 64;
+
+        // Pass 1: SRAM-privatized G_hash[m, b, v] + exact dX += G_hash @ theta
+        if need_dx || need_dtheta {
+            let mut p0 = dy_f32.as_device_ptr();
+            let mut p1 = theta_f32.as_device_ptr();
+            let mut p2 = dx_f32.as_device_ptr();
+            let mut p3 = ghash_scratch_f32.as_device_ptr();
+            let (mut pn, mut pgb, mut phb, mut pg, mut pndx) =
+                (n, g_blocks, h_blk, gamma, u32::from(need_dx));
+            let mut params: [*mut c_void; 9] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pgb as *mut u32).cast(),
+                (&mut phb as *mut u32).cast(),
+                (&mut pg as *mut f32).cast(),
+                (&mut pndx as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_proc_hash_bwd_ghash_dx_f32",
+                (g_blocks, m, 1),
+                (256, 1, 1),
+                &mut params,
+            )?;
+        }
+
+        // Pass 2: Atomic-free dTheta[v, j] = sum_{m, b} G_hash[m, b, v] * X[m, 16*b + j]
+        if need_dtheta {
+            let mut p0 = x_f32.as_device_ptr();
+            let mut p1 = ghash_scratch_f32.as_device_ptr();
+            let mut p2 = dtheta_f32.as_device_ptr();
+            let (mut ptmg, mut phb) = (m.saturating_mul(g_blocks), h_blk);
+            let mut params: [*mut c_void; 5] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut ptmg as *mut u32).cast(),
+                (&mut phb as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_proc_hash_bwd_dtheta_f32",
+                (h_blk, 1, 1),
+                (256, 1, 1),
+                &mut params,
+            )?;
+        }
+        Ok(())
+    }
 }

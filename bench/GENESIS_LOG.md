@@ -87,3 +87,28 @@ Every scientific discovery, null result, failure diagnosis, bug caught on live R
   - **`M = 2` (`4096 × 4096`):** **`0.50 bpw = 18.33 us`** (**`5.58×` vs FP16 `102.20 us`**, **`2.84×` vs W4A16 `52.05 us`**, `1,830.5 GB/s` eff); **`0.75 bpw = 16.55 us` (`6.18×` FP16, `3.15×` W4A16, `2,027.7 GB/s` eff!)**.
   - **`M = 4` (`4096 × 4096`):** **`0.50 bpw = 27.26 us`** (`3.83×` FP16, `1.85×` W4A16); **`0.75 bpw = 25.13 us`** (`4.16×` FP16, `2.01×` W4A16).
   - **Verification:** Live CUDA `torch.autograd.gradcheck` **PASS** on `(X, Codebook, RowScales)` across all 3 formats; `0%` dead centroids verified with forced-collapse revitalization; `6/6` SM targets (`sm_75..sm_100a`) **`48` regs, `0 B` spills**; Rust GPU-vs-CPU parity `<= 9.54e-7` fwd / `<= 2.68e-7` `dX` / `<= 1.04e-7` `dC`.
+
+---
+
+## Milestone 81 — On-the-Fly Procedural Weight Synthesis (`DType::ProceduralWeight`, `StrataProceduralLinear`)
+
+### Iteration 1 — Monolithic Scalar Kronecker + Vec4 Hash (`186.15 us` at `M=1` — Occupancy Collapse!)
+- **Setup:** Added `DType::ProceduralWeight { kron_terms, rank, hash_bits }` exhaustively across all 16 crates, `crates/strata-opt/src/procedural.rs` (`#![forbid(unsafe_code)]`, verified `lower_procedural_weights` pass, FP64 CPU golden oracles), `emit_procedural_gemm.rs` / `emit_procedural_hash.rs`, FFI, and `StrataProceduralLinear` (`python/strata_torch/alchemy.py`).
+- **Falsification Finding:** Initial scalar Kronecker Stage 2 + 127-register vec4 hash ran `4096 × 4096` (`P=16, R=64, H=4096`, `1.258 MiB`) at **`186.15 us` (`M=1`) / `268.32 us` (`M=4`) / `985.58 us` (`M=16`)** — `2.1×` slower than FP16 cuBLAS (`88 us`).
+- **Root Cause Diagnosis:** (a) 127-register hash loop collapsed SM occupancy + incurred 4M random `v4.f32` SRAM bank conflicts, and (b) un-tiled scalar `kron2` under-utilized RTX 2070 SUPER Tensor Cores.
+
+### Iteration 2–5 — Tensor-Core `m16n8k8` Kronecker + Block-64 (`B_HASH = 64`) Hash LUT (`186.15 us -> 34.95 us`, Still `16×` LUT Redundancy + 6 Kernel Launches)
+- **Refinement:** Replaced scalar Kronecker with zero-loop 128-bit `v4.b32` Tensor-Core `mma.sync.aligned.m16n8k8` (`s_a[32][40]`/`s_b[32][40]` `80 B` bank-conflict-free stride) and switched the micro-hash basis from `B_HASH = 4` -> `B_HASH = 64` (`H_BLK = 64` buckets, exact analytical `dX`/`dTheta` verified via `torch.autograd.gradcheck`).
+- **Falsification Finding:** Dropping `M=1` to `34.95 us` (`2.5×`) still fell short of `>= 3×–6×` because (a) splitting `N` by 16 inside the hash kernel recomputed `s_lut` `16×` redundantly (`hash = 15/42/50 us`), (b) `kron2_tc` incurred 4-way SRAM bank conflicts across `8` scalar `st.shared.b16` transpose stores, and (c) `6` serial launches (`memset(H)` + `lr_v` + `hash_build` + `fused_lru_hash` + `kron1` + `kron2`) paid ~15–20 us of inter-kernel SM drain + `64`-way global atomic contention on `H`.
+
+### Iteration 6–8 — 4-Launch Zero-Memset Zero-Atomic Pipeline (`fused_lrv_hash_build_m4` + `fused_lru_hash_m4` + Transposed `Z_T` `64×64` TC Kronecker) -> **`21.66 us` (`3.98×–4.77×`, `1,549–1,680 GB/s`!)**
+- **Algorithmic Breakthroughs:**
+  1. **3 Launches -> 1 Launch (`strata_rt_proc_fused_lrv_hash_build_m4_f16w`):** Exploited the identical `Grid = (G=64, ceil(M/4), 1)` block-64 geometry of `X @ V` and `HashBuildLUT` to read `X` ONCE into `1 KiB` `s_x[4][64]`, eliminating `memset(H)` AND `64`-way global atomics on `H` by emitting coalesced `H_part` + packed-FP16 `v2.b32` `L_f16` into `z_scratch` BEFORE Kronecker runs (`0 B` extra VRAM!).
+  2. **Aliased-SRAM Reduction + Packed-FP16 `v2.b32` Simultaneous 4-Token Gather (`strata_rt_proc_fused_lru_hash_m4_f16w`):** 4×-MLP-unrolled L2 reduction of `H_part` into `s_lut[0..256]` (keeping total SRAM strictly `<= 32 KiB` for `2` CTAs/SM!), `4×` weight reuse of `U`, and single `ld.shared.v2.b32` + `0x80008000` simultaneous dual-FP16 sign-flip fetching 4 tokens per hash evaluation with direct `st.global.f32` (`0` global atomics!).
+  3. **Transposed `Z_T` + `64 × 64` Tensor-Core Kronecker (`kron1_tc_64x64_f16w` + `kron2_tc_64x64_f16w`):** Transposing `Z` inside dead `s_a`/`s_t` eliminated `kron2`'s 8× bank-conflicted `st.shared.b16` completely (`1× ld.global.nc.v4.b32` + `1× st.shared.v4.b32`), while `64 × 64` 4-warp `2×4` outer-product TC tiles doubled TC-to-LDS ratio for `M >= 4` (`186.15 us -> 21.66 us` = **`8.6×`** speedup over Iteration 1!).
+- **Live RTX 2070 SUPER Measured Outcome (`bench/results/m81_procedural_weights.json`, 2× consecutive deterministic PASS):**
+  - **Live VRAM (`4096 × 4096`, `0 B` dense HBM reads):** `P16R64 = 1.2578 MiB` (**`25.44×` smaller**, `0.629 bpw`); `P8R32 = 0.6328 MiB` (**`50.57×` smaller**, `0.316 bpw`).
+  - **Decode Speed vs FP16 cuBLAS (`M=1..16`):**
+    - `P16R64 (1.26 MiB)`: **`M=1: 21.66 us (3.98×, 1,549 GB/s eff)`**, **`M=2: 25.81 us (3.66×, 1,300 GB/s)`**, `M=4: 37.25 us (2.78×)`, `M=8: 57.42 us (1.89×)`, `M=16: 97.00 us (1.06×–1.23×)`.
+    - `P8R32 (0.63 MiB)`: **`M=1: 19.98 us (4.31×–4.77×, 1,680 GB/s eff)`**, **`M=2: 22.37 us (4.22×, 1,500 GB/s)`**, **`M=4: 31.84 us (3.26×)`**, `M=8: 40.02 us (2.71×)`, `M=16: 71.32 us (1.44×–1.61×)`.
+  - **Verification:** Live CUDA `torch.autograd.gradcheck` **PASS** on ALL 6 inputs `(X, A, B, U, V, theta)` + `enable_fwht=True`; `6/6` SM targets (`sm_75..sm_100a`) **`0 B` spills / `0 B` lmem / `0 B` stack**; Rust GPU-vs-CPU parity `<= 9.54e-7` FP32 fwd / `<= 3.36e-3` FP16 `4096^2` `64×64-TC` / `<= 2.38e-7` hash bwd.

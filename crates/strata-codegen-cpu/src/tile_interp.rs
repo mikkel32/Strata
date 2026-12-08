@@ -203,7 +203,12 @@ pub fn run_tile_kernel(
                 .map(strata_types::Fp8E5m2::from_f32)
                 .collect(),
         ),
-        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 | DType::BitPlane { .. } => {
+        DType::T1_58
+        | DType::U2
+        | DType::Fp4
+        | DType::I32
+        | DType::BitPlane { .. }
+        | DType::ProceduralWeight { .. } => {
             return Err(CpuExecError::Internal(format!(
                 "unsupported TileIR output dtype `{}`",
                 kernel.out_dtype
@@ -228,7 +233,8 @@ fn round_for_dtype(v: f32, dtype: DType) -> f32 {
         | DType::U2
         | DType::Fp4
         | DType::I32
-        | DType::BitPlane { .. } => v,
+        | DType::BitPlane { .. }
+        | DType::ProceduralWeight { .. } => v,
     }
 }
 

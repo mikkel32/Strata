@@ -155,7 +155,8 @@ pub fn differentiate(
             | DType::T1_58
             | DType::U2
             | DType::Fp4
-            | DType::BitPlane { .. } => DType::F32,
+            | DType::BitPlane { .. }
+            | DType::ProceduralWeight { .. } => DType::F32,
             DType::Bf16 => DType::Bf16,
             DType::I32 => {
                 return Err(AutodiffError::NonDifferentiableParam {

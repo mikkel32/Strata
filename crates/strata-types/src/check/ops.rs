@@ -343,7 +343,8 @@ impl<'a> FnChecker<'a> {
                 crate::dtype::DType::T1_58
                 | crate::dtype::DType::U2
                 | crate::dtype::DType::Fp4
-                | crate::dtype::DType::BitPlane { .. } => {
+                | crate::dtype::DType::BitPlane { .. }
+                | crate::dtype::DType::ProceduralWeight { .. } => {
                     "unpack in registers first via `unpack<f32>(x)` or `unpack<bf16>(x)`"
                 }
                 crate::dtype::DType::I32 => {

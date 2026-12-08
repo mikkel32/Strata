@@ -7,7 +7,7 @@ use std::slice;
 
 use strata_codegen_ptx::{
     InventedOptPtxSpec, PtxTarget, emit_invented_mixer_only_ptx, emit_invented_opt_only_ptx,
-    emit_lut_vq_only_ptx, emit_specialized_invented_opt_ptx,
+    emit_lut_vq_only_ptx, emit_procedural_gemm_only_ptx, emit_specialized_invented_opt_ptx,
 };
 use strata_invent::{
     CautionRule, KeyNormRule, LocalMixRule, MixerEquation, MixerEquationGenerator,
@@ -704,6 +704,177 @@ pub unsafe extern "C" fn strata_py_audit_lut_vq_6arch(
                 .map_err(|e| e.to_string())?;
             if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
                 return Err(format!("non-ELF LUT-VQ CUBIN for {}", target.sm_str()));
+            }
+            let st_l = parse_ptxas_log(&log);
+            max_regs = max_regs.max(st_l.max_registers);
+            total_spills = total_spills
+                .saturating_add(st_l.max_lmem_bytes)
+                .saturating_add(st_l.total_spill_stores)
+                .saturating_add(st_l.total_spill_loads)
+                .saturating_add(st_l.max_stack_frame_bytes);
+        }
+        unsafe {
+            *out_regs = max_regs;
+            *out_spills = total_spills;
+        }
+        Ok(())
+    })
+}
+
+// =============================================================================
+// Milestone 81 — On-the-Fly Procedural Weight Synthesis Fwd/Bwd & 6-Arch Audit
+// =============================================================================
+
+/// M81 On-the-Fly Procedural Weight Synthesis Forward (`0` dense HBM weight reads!).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_procedural_gemm_fwd(
+    x: u64,
+    a: u64,
+    b: u64,
+    u: u64,
+    v: u64,
+    theta: u64,
+    z_scratch: u64,
+    h_scratch: u64,
+    y: u64,
+    m: u32,
+    n1: u32,
+    n2: u32,
+    k1: u32,
+    k2: u32,
+    p_terms: u32,
+    rank: u32,
+    h_len: u32,
+    gamma: f32,
+    fp16_weights: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let ba = unsafe { s.borrow_device_ptr(a, 1) };
+        let bb = unsafe { s.borrow_device_ptr(b, 1) };
+        let bu = unsafe { s.borrow_device_ptr(u, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v, 1) };
+        let bt = unsafe { s.borrow_device_ptr(theta, 1) };
+        let bz = unsafe { s.borrow_device_ptr(z_scratch, 1) };
+        let bh = unsafe { s.borrow_device_ptr(h_scratch, 1) };
+        let by = unsafe { s.borrow_device_ptr(y, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.procedural_gemm_fwd_async(
+            &bx,
+            &ba,
+            &bb,
+            &bu,
+            &bv,
+            &bt,
+            &bz,
+            &bh,
+            &by,
+            m,
+            n1,
+            n2,
+            k1,
+            k2,
+            p_terms,
+            rank,
+            h_len,
+            gamma,
+            fp16_weights != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M81 Exact Analytical On-the-Fly Micro-Hash Backward (`dX += dY @ W_hash` & `dTheta`).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_procedural_hash_bwd(
+    x: u64,
+    dy: u64,
+    theta: u64,
+    dx: u64,
+    dtheta: u64,
+    ghash_scratch: u64,
+    m: u32,
+    n: u32,
+    k: u32,
+    h_len: u32,
+    gamma: f32,
+    need_dx: u32,
+    need_dtheta: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bt = unsafe { s.borrow_device_ptr(theta, 1) };
+        let bdx = unsafe { s.borrow_device_ptr(dx, 1) };
+        let bdt = unsafe { s.borrow_device_ptr(dtheta, 1) };
+        let bgh = unsafe { s.borrow_device_ptr(ghash_scratch, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.procedural_hash_bwd_async(
+            &bx,
+            &bdy,
+            &bt,
+            &bdx,
+            &bdt,
+            &bgh,
+            m,
+            n,
+            k,
+            h_len,
+            gamma,
+            need_dx != 0,
+            need_dtheta != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M81 6-Arch (`sm_75..sm_100a`) real NVIDIA `cuLink*` ELF64 CUBIN spill audit for all Procedural GEMM kernels.
+///
+/// # Safety
+/// `out_regs` and `out_spills` must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_audit_procedural_6arch(
+    out_regs: *mut u32,
+    out_spills: *mut u32,
+) -> i32 {
+    if out_regs.is_null() || out_spills.is_null() {
+        return -1;
+    }
+    with_state(|st| {
+        let s = st.session();
+        let targets = [
+            PtxTarget::Sm75,
+            PtxTarget::Sm80,
+            PtxTarget::Sm89,
+            PtxTarget::Sm90,
+            PtxTarget::Sm90a,
+            PtxTarget::Sm100a,
+        ];
+        let mut max_regs = 0u32;
+        let mut total_spills = 0u32;
+        for &target in &targets {
+            let ptx = emit_procedural_gemm_only_ptx(target).map_err(|e| e.to_string())?;
+            let (cubin, log) = s
+                .compile_ptx_for_target_with_opts(&ptx, target, None)
+                .map_err(|e| e.to_string())?;
+            if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
+                return Err(format!("non-ELF Procedural CUBIN for {}", target.sm_str()));
             }
             let st_l = parse_ptxas_log(&log);
             max_regs = max_regs.max(st_l.max_registers);
