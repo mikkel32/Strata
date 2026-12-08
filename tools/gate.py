@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 126
+TOTAL_STEPS = 127
 
 
 def check_no_stubs() -> bool:
@@ -1167,6 +1167,20 @@ def main() -> int:
                 "strata-cli",
                 "--test",
                 "m70_cross_spec_and_draft_fit",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[121/{TOTAL_STEPS}] M71 FWHT-Rotated 2-Bit/4-Bit Paged KV (6-Arch 0-Spill, Real Qwen2.5-1.5B) & 256K/1M Lossless Tiered Sparse KV",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m71_fwht_tiered_kv",
                 "--",
                 "--test-threads=1",
             ],

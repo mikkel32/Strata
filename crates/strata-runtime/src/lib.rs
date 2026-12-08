@@ -48,6 +48,7 @@ pub mod sampler;
 pub mod shard;
 pub mod spec_decode;
 pub mod superopt_runner;
+pub mod tiered_kv;
 pub mod trainer;
 mod trainer_cpu;
 pub mod vram_arena;

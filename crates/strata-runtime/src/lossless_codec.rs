@@ -362,6 +362,55 @@ impl RansCompressedBytes {
         self.num_bytes as f64 / self.compressed_bytes().max(1) as f64
     }
 
+    /// Exact bit-for-bit O(1) random-access CPU decoder for a SINGLE chunk `chunk_idx`
+    /// (decodes only `chunk_bytes` instead of the entire slab — 64x–256x faster for paged KV!).
+    #[must_use]
+    pub fn decode_chunk_cpu(&self, chunk_idx: usize) -> Vec<u8> {
+        let mut out = vec![0_u8; self.chunk_bytes];
+        if chunk_idx >= self.num_chunks {
+            return out;
+        }
+        let groups = self.chunk_bytes / 128;
+        let decode_pair = |states: &mut [u32; 32], w_pos: &mut usize| -> ([u8; 32], [u8; 32]) {
+            let mut s_a = [0_u8; 32];
+            let mut s_b = [0_u8; 32];
+            for lane in 0..32_usize {
+                let mut x = states[lane];
+                let e0 = self.lut[(x & 0xFF) as usize];
+                s_a[lane] = (e0 & 0xFF) as u8;
+                x = (e0 >> 23) * (x >> 8) + ((e0 >> 8) & 0xFF);
+                let e1 = self.lut[(x & 0xFF) as usize];
+                s_b[lane] = (e1 & 0xFF) as u8;
+                x = (e1 >> 23) * (x >> 8) + ((e1 >> 8) & 0xFF);
+                if x < RANS_L {
+                    let w = u32::from(self.rans_words[*w_pos]);
+                    *w_pos += 1;
+                    x = (x << 16) | w;
+                }
+                states[lane] = x;
+            }
+            (s_a, s_b)
+        };
+        let mut st0 = [0_u32; 32];
+        let mut st1 = [0_u32; 32];
+        st0.copy_from_slice(&self.init_states[chunk_idx * 64..chunk_idx * 64 + 32]);
+        st1.copy_from_slice(&self.init_states[chunk_idx * 64 + 32..chunk_idx * 64 + 64]);
+        let mut w_pos = self.word_offsets[chunk_idx] as usize;
+        for g in 0..groups {
+            let (s0, s2) = decode_pair(&mut st0, &mut w_pos);
+            let (s1, s3) = decode_pair(&mut st1, &mut w_pos);
+            let gbase = g * 128;
+            for lane in 0..32_usize {
+                let b = gbase + lane * 4;
+                out[b] = s0[lane];
+                out[b + 1] = s1[lane];
+                out[b + 2] = s2[lane];
+                out[b + 3] = s3[lane];
+            }
+        }
+        out
+    }
+
     /// Exact bit-for-bit CPU decoder matching GPU `strata_rt_zip_rans_decode_bytes`.
     #[must_use]
     pub fn decode_cpu(&self) -> Vec<u8> {

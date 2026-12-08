@@ -54,6 +54,23 @@ pub struct GpuGenResult {
     pub cached_prefix_tokens: usize,
 }
 
+/// Authentic post-RoPE `Q`, `K`, and `V` activations extracted from a real GPU transformer layer
+/// (used by Milestone 71 to benchmark `FWHT`-rotated 2-bit/4-bit paged KV on real LLM outliers).
+#[derive(Debug, Clone)]
+pub struct ExtractedLayerKvQ {
+    pub layer_idx: usize,
+    pub n_q: usize,
+    pub n_kv: usize,
+    pub head_dim: usize,
+    pub seq_len: usize,
+    /// Post-RoPE query for the final token: `[n_q, head_dim]`.
+    pub q_last: Vec<f32>,
+    /// Post-RoPE keys for all tokens: `[seq_len, n_kv, head_dim]`.
+    pub k_all: Vec<f32>,
+    /// Values for all tokens: `[seq_len, n_kv, head_dim]`.
+    pub v_all: Vec<f32>,
+}
+
 enum GpuWeight {
     Bf16 {
         buf: DeviceBuffer,
@@ -1603,6 +1620,16 @@ impl GpuWorkerState {
         compute_logits: bool,
         include_argmax: bool,
     ) -> Result<(), RuntimeError> {
+        self.record_step_indirect_ex(raw_stream, compute_logits, include_argmax, None)
+    }
+
+    fn record_step_indirect_ex(
+        &self,
+        raw_stream: CuStream,
+        compute_logits: bool,
+        include_argmax: bool,
+        stop_after_q_rope_layer: Option<usize>,
+    ) -> Result<(), RuntimeError> {
         let d = self.cfg.hidden_size as u32;
         let h_ptr = self.d_h.as_device_ptr();
         let norm_ptr = self.d_norm.as_device_ptr();
@@ -1717,6 +1744,29 @@ impl GpuWorkerState {
             // Fused 1-warp Zero-Barrier RoPE + KV Append + Causal GQA Decode (for hd <= 128)!
             let mut kv_k_ptr = self.kv_k[l].as_device_ptr();
             let mut kv_v_ptr = self.kv_v[l].as_device_ptr();
+            if stop_after_q_rope_layer == Some(l) {
+                let mut rope_args: [*mut c_void; 11] = [
+                    (&mut q_ptr as *mut CuDevicePtr).cast(),
+                    (&mut k_ptr as *mut CuDevicePtr).cast(),
+                    (&mut v_ptr as *mut CuDevicePtr).cast(),
+                    (&mut inv_f_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_k_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_v_ptr as *mut CuDevicePtr).cast(),
+                    (&mut meta_ptr as *mut CuDevicePtr).cast(),
+                    (&mut max_seq_u as *mut u32).cast(),
+                    (&mut n_q as *mut u32).cast(),
+                    (&mut n_kv as *mut u32).cast(),
+                    (&mut hd as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_rope_kv_append_indirect",
+                    (n_q + n_kv, 1, 1),
+                    (128, 1, 1),
+                    &mut rope_args,
+                )?;
+                return Ok(());
+            }
             if hd <= 128 && hd.is_multiple_of(2) {
                 let mut fgqa_args: [*mut c_void; 13] = [
                     (&mut q_ptr as *mut CuDevicePtr).cast(),
@@ -3325,6 +3375,56 @@ impl GpuWorkerState {
             cached_prefix_tokens: matched,
         })
     }
+
+    fn run_extract_layer_kv_and_q(
+        &mut self,
+        tokens: &[u32],
+        layer_idx: usize,
+    ) -> Result<ExtractedLayerKvQ, RuntimeError> {
+        if tokens.is_empty() || tokens.len() > self.max_seq_len {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "extract_layer_kv_and_q requires 1..={} tokens, got {}",
+                self.max_seq_len,
+                tokens.len()
+            )));
+        }
+        if layer_idx >= self.layers.len() {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "layer_idx {layer_idx} out of range (num_layers={})",
+                self.layers.len()
+            )));
+        }
+        self.cached_kv_tokens.clear();
+        self.prefill_tokens_fast(tokens, 0)?;
+        self.stream.synchronize()?;
+
+        let seq_len = tokens.len();
+        let n_q = self.n_q as usize;
+        let n_kv = self.n_kv as usize;
+        let head_dim = self.head_dim as usize;
+        let kv_elems = seq_len * n_kv * head_dim;
+        let k_all = self.kv_k[layer_idx].copy_to_host_f32(kv_elems)?;
+        let v_all = self.kv_v[layer_idx].copy_to_host_f32(kv_elems)?;
+
+        // Replay the final token up to `layer_idx` RoPE so `d_qkv[0..n_q*head_dim]` holds exact post-RoPE Q.
+        let last_pos = seq_len - 1;
+        let last_tok = tokens[last_pos];
+        self.upload_step_meta_async(last_tok, last_pos)?;
+        self.record_step_indirect_ex(self.stream.raw(), false, false, Some(layer_idx))?;
+        self.stream.synchronize()?;
+        let q_last = self.d_qkv.copy_to_host_f32(n_q * head_dim)?;
+
+        Ok(ExtractedLayerKvQ {
+            layer_idx,
+            n_q,
+            n_kv,
+            head_dim,
+            seq_len,
+            q_last,
+            k_all,
+            v_all,
+        })
+    }
 }
 
 fn sample_host_top_p(logits: &[f32], temperature: f32, top_p: f32, state: &mut u64) -> u32 {
@@ -3433,6 +3533,11 @@ enum GpuCmd {
         tokens: Vec<u32>,
         top_k: usize,
         reply: mpsc::Sender<ExtractTopKResult>,
+    },
+    ExtractLayerKvQ {
+        tokens: Vec<u32>,
+        layer_idx: usize,
+        reply: mpsc::Sender<Result<ExtractedLayerKvQ, RuntimeError>>,
     },
     LookupEmbeddings {
         tokens: Vec<u32>,
@@ -3585,6 +3690,14 @@ impl GpuDenseLlmHandle {
                             reply,
                         } => {
                             let res = worker.run_extract_hidden_and_topk(&tokens, top_k);
+                            let _ = reply.send(res);
+                        }
+                        GpuCmd::ExtractLayerKvQ {
+                            tokens,
+                            layer_idx,
+                            reply,
+                        } => {
+                            let res = worker.run_extract_layer_kv_and_q(&tokens, layer_idx);
                             let _ = reply.send(res);
                         }
                         GpuCmd::LookupEmbeddings { tokens, reply } => {
@@ -3740,6 +3853,32 @@ impl GpuDenseLlmHandle {
                 .send(GpuCmd::ExtractHiddenAndTopK {
                     tokens: tokens.to_vec(),
                     top_k,
+                    reply: reply_tx,
+                })
+                .map_err(|_| {
+                    RuntimeError::InvalidArgument("GPU LLM worker disconnected".to_owned())
+                })?;
+        }
+        reply_rx
+            .recv()
+            .map_err(|_| RuntimeError::InvalidArgument("GPU LLM worker dropped reply".to_owned()))?
+    }
+
+    /// Extract authentic post-RoPE `Q` (last token), `K`, and `V` (all tokens) from `layer_idx`.
+    pub fn extract_layer_kv_and_q(
+        &self,
+        tokens: &[u32],
+        layer_idx: usize,
+    ) -> Result<ExtractedLayerKvQ, RuntimeError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        {
+            let guard = self.tx.lock().map_err(|_| {
+                RuntimeError::InvalidArgument("GPU LLM channel mutex poisoned".to_owned())
+            })?;
+            guard
+                .send(GpuCmd::ExtractLayerKvQ {
+                    tokens: tokens.to_vec(),
+                    layer_idx,
                     reply: reply_tx,
                 })
                 .map_err(|_| {

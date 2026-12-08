@@ -265,3 +265,12 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 | **Cross-Model Spec (`Code Refactor`, 120 toks)** | Real `Qwen2.5-0.5B -> Qwen2.5-1.5B` + `SuffixTrie` + 4-Warp K-Split TC `verify_batch` | `165.0 tok/s` | **`435.2 tok/s`** (`AL = 6.32`) | **100% exact greedy** (`strata-serve --draft-model` verified) | **`2.64×`** |
 | **Cross-Model Spec (`Creative Prose`, 64 toks)** | Real `Qwen2.5-0.5B -> Qwen2.5-1.5B` (`AdaptiveSpecController` auto-`RawW1`) | `227.1 tok/s` | **`224.6 tok/s`** (`raw_w1_steps = 63`) | **100% exact greedy** (**0% prose regression!**) | **`0.99×`** |
 | **`strata draft-fit` Auto-Distiller (64 toks)** | `3.38 MiB` 1-layer Eagle-3/FR-Spec drafter (`rank=128, vs=192`) embedded in `.stpk` | `209.7 tok/s` | **`330.7 tok/s`** (`AL = 5.33`) | **100% exact greedy**, **`62.2%`** live accept (`51/82`) | **`1.58×`** |
+
+### Milestone 71 — KV Cache Singularity: `FWHT`-Rotated 2-Bit/4-Bit Paged KV & 256K–1M Lossless Tiered Sparse KV (Live RTX 2070 SUPER, `0 B` Aliased)
+
+| Benchmark | Context / Layer | Baseline (Unrotated / FP16) | Strata M71 (`RHT` + Tiered Paging) | Accuracy / Parity | Compression / Gain |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Real `Qwen2.5-1.5B` L00/L01/L14 (`Q4_KV`)** | 256 real BPE tokens (`n_q=12, n_kv=2, hd=128`) | Unrot `score_MSE`: `223.82 / 7.42 / 0.369` | **`0.203 / 0.026 / 0.100`** (`3.76×` smaller than FP16) | **`cos = 0.9945–0.9964`**, GPU err `<= 3.10e-6` | **`3.70×`–`1,100.01×`** lower MSE |
+| **Real `Qwen2.5-1.5B` L00/L01/L14 (`Q2_KV`)** | 256 real BPE tokens (`n_q=12, n_kv=2, hd=128`) | Unrot `score_MSE`: `36297.8 / 91.25 / 10.54` | **`4.797 / 0.609 / 2.847`** (`7.11×` smaller than FP16) | **`cos = 0.8036–0.9259`**, GPU err `<= 6.38e-6` | **`3.70×`–`7,566.32×`** lower MSE |
+| **Live 256K Tiered Sparse KV (`Q4_KV`)** | `262,144` tokens (`16,384` pages, 28L Qwen2.5) | `7.00 GiB` FP16 KV VRAM | **`0.0250 GiB` (25.6 MiB)** VRAM (`0.040 ms` GPU score, `0.301 ms` rANS+DMA) | **Rank `#1` all 5 depths (`5/5 = 100%`)**, `cos = 0.997–0.998`, `0` bit err, **`0 B` aliased** | **`280×`** less KV VRAM |
+| **Live 1M Tiered Sparse KV (`Q2_KV`)** | `1,048,576` tokens (`65,536` pages, 28L Qwen2.5) | `28.00 GiB` FP16 KV VRAM | **`0.0626 GiB` (64.1 MiB)** VRAM (`0.662 ms` GPU score, `0.485 ms` rANS+DMA) | **Rank `#1` all 5 depths (`5/5 = 100%`)**, `cos = 0.887–0.937`, `0` bit err, **`0 B` aliased** | **`447×`** less KV VRAM |
