@@ -987,6 +987,74 @@ unsafe fn dot_w5_row_avx2_fma(x: &[f32], q_row: &[u32], hi_row: &[u16], s_row: &
     unsafe { hsum256_ps(total_vec) }
 }
 
+/// Hand-tuned AVX2 + FMA (`_mm256_fmadd_ps`) 4-token batched W4A16 row dot product!
+///
+/// Unpacks every 4-bit weight word ONCE into registers and reuses it across 4 tokens simultaneously,
+/// cutting DDR memory bandwidth & bit-unpack overhead by 4x during speculative verification (`W=4..16`).
+///
+/// # Safety
+/// Caller must verify `cpu_has_avx2_fma()` and valid slice dimensions (`xs[k].len() == s_row.len() * 128`).
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_w4_row_batch4_avx2_fma(
+    x0: &[f32],
+    x1: &[f32],
+    x2: &[f32],
+    x3: &[f32],
+    q_row: &[u32],
+    s_row: &[u16],
+) -> [f32; 4] {
+    use std::arch::x86_64::*;
+    let shifts = _mm256_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28);
+    let mask_0f = _mm256_set1_epi32(0x0f);
+    let bias_8 = _mm256_set1_epi32(8);
+    let mut tot0 = _mm256_setzero_ps();
+    let mut tot1 = _mm256_setzero_ps();
+    let mut tot2 = _mm256_setzero_ps();
+    let mut tot3 = _mm256_setzero_ps();
+    let p0 = x0.as_ptr();
+    let p1 = x1.as_ptr();
+    let p2 = x2.as_ptr();
+    let p3 = x3.as_ptr();
+    let q_ptr = q_row.as_ptr();
+    for (g, &s_bits) in s_row.iter().enumerate() {
+        let sc_v = _mm256_set1_ps(f16_bits_to_f32(s_bits));
+        let mut a0 = _mm256_setzero_ps();
+        let mut a1 = _mm256_setzero_ps();
+        let mut a2 = _mm256_setzero_ps();
+        let mut a3 = _mm256_setzero_ps();
+        let xg_base = g * 128;
+        let qg_base = g * 16;
+        for w in 0..16usize {
+            // SAFETY: `g * 16 + w < q_row.len()` and `xg_base + w * 8 + 8 <= xk.len()`.
+            let word = unsafe { *q_ptr.add(qg_base + w) } as i32;
+            let vi = _mm256_sub_epi32(
+                _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(word), shifts), mask_0f),
+                bias_8,
+            );
+            let wf = _mm256_cvtepi32_ps(vi);
+            let off = xg_base + w * 8;
+            a0 = _mm256_fmadd_ps(wf, unsafe { _mm256_loadu_ps(p0.add(off)) }, a0);
+            a1 = _mm256_fmadd_ps(wf, unsafe { _mm256_loadu_ps(p1.add(off)) }, a1);
+            a2 = _mm256_fmadd_ps(wf, unsafe { _mm256_loadu_ps(p2.add(off)) }, a2);
+            a3 = _mm256_fmadd_ps(wf, unsafe { _mm256_loadu_ps(p3.add(off)) }, a3);
+        }
+        tot0 = _mm256_fmadd_ps(a0, sc_v, tot0);
+        tot1 = _mm256_fmadd_ps(a1, sc_v, tot1);
+        tot2 = _mm256_fmadd_ps(a2, sc_v, tot2);
+        tot3 = _mm256_fmadd_ps(a3, sc_v, tot3);
+    }
+    // SAFETY: AVX2+FMA enabled by `#[target_feature]`.
+    unsafe {
+        [
+            hsum256_ps(tot0),
+            hsum256_ps(tot1),
+            hsum256_ps(tot2),
+            hsum256_ps(tot3),
+        ]
+    }
+}
+
 /// Dispatch W4A16 row dot product using AVX2+FMA when available, otherwise scalar.
 #[inline]
 #[must_use]
@@ -1090,6 +1158,152 @@ pub struct ColdExpertTask {
 /// Automatically parallelizes across tasks when `tasks.len() >= 2`, OR partitions the `I` & `D`
 /// rows across all cores when executing a single cold expert (`tasks.len() == 1`) so even 1 cold
 /// expert saturates full multi-core DDR bandwidth!
+struct ColdMoeJobState {
+    fn_ptr: usize,
+    fn_vtable: usize,
+    n_jobs: usize,
+    generation: u64,
+}
+
+/// Persistent all-core worker pool eliminating Windows `CreateThread` overhead inside 40-layer MoE loops.
+struct ColdMoePool {
+    n_workers: usize,
+    dispatch_lock: std::sync::Mutex<()>,
+    state: std::sync::Mutex<ColdMoeJobState>,
+    cv: std::sync::Condvar,
+    next_job: std::sync::atomic::AtomicUsize,
+    remaining: std::sync::atomic::AtomicUsize,
+}
+
+impl ColdMoePool {
+    fn global_ref() -> &'static Self {
+        static POOL_REF: std::sync::OnceLock<&'static ColdMoePool> = std::sync::OnceLock::new();
+        POOL_REF.get_or_init(|| {
+            let total_cores = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 16);
+            let bg_threads = total_cores.saturating_sub(1);
+            let pool: &'static ColdMoePool = Box::leak(Box::new(ColdMoePool {
+                n_workers: total_cores,
+                dispatch_lock: std::sync::Mutex::new(()),
+                state: std::sync::Mutex::new(ColdMoeJobState {
+                    fn_ptr: 0,
+                    fn_vtable: 0,
+                    n_jobs: 0,
+                    generation: 0,
+                }),
+                cv: std::sync::Condvar::new(),
+                next_job: std::sync::atomic::AtomicUsize::new(0),
+                remaining: std::sync::atomic::AtomicUsize::new(0),
+            }));
+            for _ in 0..bg_threads {
+                let _ = std::thread::Builder::new()
+                    .name("strata-cold-moe".to_owned())
+                    .spawn(move || pool.worker_loop());
+            }
+            pool
+        })
+    }
+
+    fn run_jobs(&self, fn_ptr: usize, fn_vtable: usize, n_jobs: usize) {
+        use std::sync::atomic::Ordering;
+        // SAFETY: `fn_ptr`/`fn_vtable` were decomposed from a live `&(dyn Fn(usize) + Sync)` whose
+        // owner in `execute()` blocks until `self.remaining` hits 0 before returning!
+        let f: &(dyn Fn(usize) + Sync) = unsafe { std::mem::transmute([fn_ptr, fn_vtable]) };
+        loop {
+            let idx = self.next_job.fetch_add(1, Ordering::Relaxed);
+            if idx >= n_jobs {
+                break;
+            }
+            f(idx);
+            self.remaining.fetch_sub(1, Ordering::Release);
+        }
+    }
+
+    fn worker_loop(&self) {
+        let mut seen_gen = 0u64;
+        loop {
+            let (fn_ptr, fn_vtable, n_jobs) = {
+                let mut guard = match self.state.lock() {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+                while guard.generation == seen_gen {
+                    guard = match self.cv.wait(guard) {
+                        Ok(g) => g,
+                        Err(e) => e.into_inner(),
+                    };
+                }
+                seen_gen = guard.generation;
+                (guard.fn_ptr, guard.fn_vtable, guard.n_jobs)
+            };
+            if fn_ptr != 0 && n_jobs > 0 {
+                self.run_jobs(fn_ptr, fn_vtable, n_jobs);
+            }
+        }
+    }
+
+    fn execute<F: Fn(usize) + Sync>(&self, n_jobs: usize, job: F) {
+        use std::sync::atomic::Ordering;
+        if n_jobs == 0 {
+            return;
+        }
+        if n_jobs == 1 || self.n_workers <= 1 {
+            for i in 0..n_jobs {
+                job(i);
+            }
+            return;
+        }
+        let _serial = match self.dispatch_lock.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let trait_obj: &(dyn Fn(usize) + Sync) = &job;
+        // SAFETY: Decomposing a fat pointer `&dyn Fn` into `[data, vtable]` is layout-compatible on
+        // all Rust targets and strictly bounded to this function scope (blocked until `remaining == 0`).
+        let [fn_ptr, fn_vtable]: [usize; 2] = unsafe { std::mem::transmute(trait_obj) };
+        self.next_job.store(0, Ordering::Relaxed);
+        self.remaining.store(n_jobs, Ordering::Release);
+        {
+            let mut guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            guard.fn_ptr = fn_ptr;
+            guard.fn_vtable = fn_vtable;
+            guard.n_jobs = n_jobs;
+            guard.generation = guard.generation.wrapping_add(1);
+            self.cv.notify_all();
+        }
+        // Main thread actively steals work too!
+        self.run_jobs(fn_ptr, fn_vtable, n_jobs);
+        // Spin-wait briefly for all background workers to finish their final stripe before returning!
+        while self.remaining.load(Ordering::Acquire) != 0 {
+            std::hint::spin_loop();
+        }
+        if let Ok(mut guard) = self.state.lock() {
+            guard.fn_ptr = 0;
+            guard.fn_vtable = 0;
+            guard.n_jobs = 0;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SyncMutPtr(*mut f32);
+impl SyncMutPtr {
+    #[inline]
+    fn as_ptr(self) -> *mut f32 {
+        self.0
+    }
+}
+// SAFETY: Used strictly when parallel stripes write to provably disjoint indices.
+unsafe impl Send for SyncMutPtr {}
+unsafe impl Sync for SyncMutPtr {}
+
+/// Evaluate ALL cold experts for a layer across ALL physical CPU cores using a persistent
+/// zero-thread-creation worker pool + 4-token batched AVX2+FMA v2 (`0` PCIe weight swaps!).
 pub fn eval_cold_experts_parallel(
     experts: &[HostQuantExpert],
     x_host: &[f32],
@@ -1098,123 +1312,208 @@ pub fn eval_cold_experts_parallel(
     tasks: &[ColdExpertTask],
     out_host: &mut [f32],
 ) {
-    if tasks.is_empty() {
+    if tasks.is_empty() || m_tokens == 0 {
         return;
     }
     let use_avx2 = cpu_has_avx2_fma();
-    let max_threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(16);
+    let pool = ColdMoePool::global_ref();
 
-    if tasks.len() == 1 || max_threads == 1 {
-        // Row-parallel single-expert execution across physical cores (saturates DDR for M=1!).
-        let task = tasks[0];
-        let expert = &experts[task.expert_idx];
-        let x = &x_host[task.token_idx * d_model..(task.token_idx + 1) * d_model];
-        let i_dim = expert.i_dim;
-        let wpr_d = d_model / 8;
-        let gpr_d = d_model / 128;
-        let wpr_i = i_dim / 8;
-        let gpr_i = i_dim / 128;
-        let hpr_i = i_dim / 16;
+    // Group tasks by `expert_idx`, then slice into zero-spill 4-token AVX2 micro-batches (`12 YMM < 16`)!
+    let mut by_expert: std::collections::BTreeMap<usize, Vec<(usize, f32)>> =
+        std::collections::BTreeMap::new();
+    for task in tasks {
+        by_expert
+            .entry(task.expert_idx)
+            .or_default()
+            .push((task.token_idx, task.router_weight));
+    }
+    let mut units: Vec<(usize, Vec<(usize, f32)>)> = Vec::new();
+    for (expert_idx, toks) in by_expert {
+        for chunk in toks.chunks(4) {
+            units.push((expert_idx, chunk.to_vec()));
+        }
+    }
+    let i_dim = experts[units[0].0].i_dim;
+    let wpr_d = d_model / 8;
+    let gpr_d = d_model / 128;
+    let wpr_i = i_dim / 8;
+    let gpr_i = i_dim / 128;
+    let hpr_i = i_dim / 16;
 
-        let mut h_inter = vec![0.0f32; i_dim];
-        let n_workers = max_threads.clamp(1, 8);
-        let i_chunk = i_dim.div_ceil(n_workers);
-        std::thread::scope(|s| {
-            for (tid, h_slice) in h_inter.chunks_mut(i_chunk).enumerate() {
-                let row0 = tid * i_chunk;
-                s.spawn(move || {
-                    for (off, slot) in h_slice.iter_mut().enumerate() {
-                        let i = row0 + off;
-                        let g = dot_w4_row(
-                            x,
+    // Flat intermediate buffer: `h_all[u * 4 * i_dim + k * i_dim + i]` (disjoint per `(u, i)`!).
+    let mut h_all = vec![0.0f32; units.len() * 4 * i_dim];
+    let h_ptr = SyncMutPtr(h_all.as_mut_ptr());
+
+    // Phase 1: Gate + Up + SiLU across ALL cores (`64`-row stripes per unit -> 24..96 jobs!).
+    let i_stripe = 64usize.min(i_dim).max(1);
+    let i_stripes_per_unit = i_dim.div_ceil(i_stripe);
+    let phase1_jobs = units.len() * i_stripes_per_unit;
+    let units_ref = &units;
+    pool.execute(phase1_jobs, move |job_idx| {
+        let u_idx = job_idx / i_stripes_per_unit;
+        let s_idx = job_idx % i_stripes_per_unit;
+        let i_start = s_idx * i_stripe;
+        let i_end = (i_start + i_stripe).min(i_dim);
+        let (expert_idx, ref toks) = units_ref[u_idx];
+        let expert = &experts[expert_idx];
+        let base_u = u_idx * 4 * i_dim;
+
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let ran_fast = if use_avx2 && toks.len() == 4 {
+            let x0 = &x_host[toks[0].0 * d_model..(toks[0].0 + 1) * d_model];
+            let x1 = &x_host[toks[1].0 * d_model..(toks[1].0 + 1) * d_model];
+            let x2 = &x_host[toks[2].0 * d_model..(toks[2].0 + 1) * d_model];
+            let x3 = &x_host[toks[3].0 * d_model..(toks[3].0 + 1) * d_model];
+            for i in i_start..i_end {
+                // SAFETY: `use_avx2` verified `cpu_has_avx2_fma()`.
+                let (g, u) = unsafe {
+                    (
+                        dot_w4_row_batch4_avx2_fma(
+                            x0,
+                            x1,
+                            x2,
+                            x3,
                             &expert.gate_q[i * wpr_d..(i + 1) * wpr_d],
                             &expert.gate_s[i * gpr_d..(i + 1) * gpr_d],
-                            use_avx2,
-                        );
-                        let u = dot_w4_row(
-                            x,
+                        ),
+                        dot_w4_row_batch4_avx2_fma(
+                            x0,
+                            x1,
+                            x2,
+                            x3,
                             &expert.up_q[i * wpr_d..(i + 1) * wpr_d],
                             &expert.up_s[i * gpr_d..(i + 1) * gpr_d],
-                            use_avx2,
-                        );
-                        *slot = (g / (1.0 + (-g).exp())) * u;
-                    }
-                });
+                        ),
+                    )
+                };
+                // SAFETY: `(u_idx, i)` is unique to this stripe across all threads!
+                unsafe {
+                    let p = h_ptr.as_ptr();
+                    *p.add(base_u + i) = (g[0] / (1.0 + (-g[0]).exp())) * u[0];
+                    *p.add(base_u + i_dim + i) = (g[1] / (1.0 + (-g[1]).exp())) * u[1];
+                    *p.add(base_u + 2 * i_dim + i) = (g[2] / (1.0 + (-g[2]).exp())) * u[2];
+                    *p.add(base_u + 3 * i_dim + i) = (g[3] / (1.0 + (-g[3]).exp())) * u[3];
+                }
             }
-        });
+            true
+        } else {
+            false
+        };
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let ran_fast = false;
 
-        let out_row = &mut out_host[task.token_idx * d_model..(task.token_idx + 1) * d_model];
-        let d_chunk = d_model.div_ceil(n_workers);
-        let h_ref = &h_inter;
-        let rw = task.router_weight;
-        std::thread::scope(|s| {
-            for (tid, out_slice) in out_row.chunks_mut(d_chunk).enumerate() {
-                let row0 = tid * d_chunk;
-                s.spawn(move || match &expert.down_hi {
-                    Some(hi) => {
-                        for (off, dst) in out_slice.iter_mut().enumerate() {
-                            let row = row0 + off;
-                            let y = dot_w5_row(
-                                h_ref,
-                                &expert.down_q[row * wpr_i..(row + 1) * wpr_i],
-                                &hi[row * hpr_i..(row + 1) * hpr_i],
-                                &expert.down_s[row * gpr_i..(row + 1) * gpr_i],
-                                use_avx2,
-                            );
-                            *dst += rw * y;
-                        }
-                    }
-                    None => {
-                        for (off, dst) in out_slice.iter_mut().enumerate() {
-                            let row = row0 + off;
-                            let y = dot_w4_row(
-                                h_ref,
-                                &expert.down_q[row * wpr_i..(row + 1) * wpr_i],
-                                &expert.down_s[row * gpr_i..(row + 1) * gpr_i],
-                                use_avx2,
-                            );
-                            *dst += rw * y;
-                        }
-                    }
-                });
-            }
-        });
-        return;
-    }
-
-    // Multi-task parallel execution: each task runs on a worker thread with private `[M * D]` partial
-    // (tiny 8 KiB for M=1) merged cleanly at the end with zero lock contention!
-    let n_workers = max_threads.min(tasks.len());
-    let mut partials: Vec<Vec<f32>> = (0..n_workers)
-        .map(|_| vec![0.0f32; m_tokens * d_model])
-        .collect();
-    std::thread::scope(|s| {
-        for (wid, partial) in partials.iter_mut().enumerate() {
-            s.spawn(move || {
-                let mut idx = wid;
-                while idx < tasks.len() {
-                    let task = tasks[idx];
-                    let x = &x_host[task.token_idx * d_model..(task.token_idx + 1) * d_model];
-                    let out_slice =
-                        &mut partial[task.token_idx * d_model..(task.token_idx + 1) * d_model];
-                    eval_single_cold_expert_into(
-                        &experts[task.expert_idx],
+        if !ran_fast {
+            for (k, &(t_idx, _)) in toks.iter().enumerate() {
+                let x = &x_host[t_idx * d_model..(t_idx + 1) * d_model];
+                for i in i_start..i_end {
+                    let g = dot_w4_row(
                         x,
-                        task.router_weight,
-                        out_slice,
+                        &expert.gate_q[i * wpr_d..(i + 1) * wpr_d],
+                        &expert.gate_s[i * gpr_d..(i + 1) * gpr_d],
                         use_avx2,
                     );
-                    idx += n_workers;
+                    let u = dot_w4_row(
+                        x,
+                        &expert.up_q[i * wpr_d..(i + 1) * wpr_d],
+                        &expert.up_s[i * gpr_d..(i + 1) * gpr_d],
+                        use_avx2,
+                    );
+                    // SAFETY: `(u_idx, k, i)` is unique to this stripe across all threads!
+                    unsafe {
+                        *h_ptr.as_ptr().add(base_u + k * i_dim + i) = (g / (1.0 + (-g).exp())) * u;
+                    }
                 }
-            });
+            }
         }
     });
-    for partial in &partials {
-        for (dst, &src) in out_host.iter_mut().zip(partial.iter()) {
-            *dst += src;
+
+    // Phase 2: Down projection + router-weighted accumulate directly into `out_host` across ALL cores!
+    // Each stripe owns disjoint output rows `[d_start..d_end)` across all tokens -> ZERO atomics & ZERO partial copies!
+    let out_ptr = SyncMutPtr(out_host.as_mut_ptr());
+    let h_ref = &h_all;
+    let d_stripe = 128usize.min(d_model).max(1);
+    let d_stripes = d_model.div_ceil(d_stripe);
+    pool.execute(d_stripes, move |s_idx| {
+        let d_start = s_idx * d_stripe;
+        let d_end = (d_start + d_stripe).min(d_model);
+        for (u_idx, (expert_idx, toks)) in units_ref.iter().enumerate() {
+            let expert = &experts[*expert_idx];
+            let base_u = u_idx * 4 * i_dim;
+
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            let ran_fast = if use_avx2 && expert.down_hi.is_none() && toks.len() == 4 {
+                let h0 = &h_ref[base_u..base_u + i_dim];
+                let h1 = &h_ref[base_u + i_dim..base_u + 2 * i_dim];
+                let h2 = &h_ref[base_u + 2 * i_dim..base_u + 3 * i_dim];
+                let h3 = &h_ref[base_u + 3 * i_dim..base_u + 4 * i_dim];
+                let (t0, w0) = toks[0];
+                let (t1, w1) = toks[1];
+                let (t2, w2) = toks[2];
+                let (t3, w3) = toks[3];
+                for row in d_start..d_end {
+                    // SAFETY: `use_avx2` verified `cpu_has_avx2_fma()`.
+                    let y = unsafe {
+                        dot_w4_row_batch4_avx2_fma(
+                            h0,
+                            h1,
+                            h2,
+                            h3,
+                            &expert.down_q[row * wpr_i..(row + 1) * wpr_i],
+                            &expert.down_s[row * gpr_i..(row + 1) * gpr_i],
+                        )
+                    };
+                    // SAFETY: `row in d_start..d_end` is exclusively owned by this stripe!
+                    unsafe {
+                        let p = out_ptr.as_ptr();
+                        *p.add(t0 * d_model + row) += w0 * y[0];
+                        *p.add(t1 * d_model + row) += w1 * y[1];
+                        *p.add(t2 * d_model + row) += w2 * y[2];
+                        *p.add(t3 * d_model + row) += w3 * y[3];
+                    }
+                }
+                true
+            } else {
+                false
+            };
+            #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+            let ran_fast = false;
+
+            if !ran_fast {
+                for (k, &(t_idx, rw)) in toks.iter().enumerate() {
+                    let hk = &h_ref[base_u + k * i_dim..base_u + (k + 1) * i_dim];
+                    match &expert.down_hi {
+                        Some(hi) => {
+                            for row in d_start..d_end {
+                                let y = dot_w5_row(
+                                    hk,
+                                    &expert.down_q[row * wpr_i..(row + 1) * wpr_i],
+                                    &hi[row * hpr_i..(row + 1) * hpr_i],
+                                    &expert.down_s[row * gpr_i..(row + 1) * gpr_i],
+                                    use_avx2,
+                                );
+                                // SAFETY: `row in d_start..d_end` is exclusively owned by this stripe!
+                                unsafe {
+                                    *out_ptr.as_ptr().add(t_idx * d_model + row) += rw * y;
+                                }
+                            }
+                        }
+                        None => {
+                            for row in d_start..d_end {
+                                let y = dot_w4_row(
+                                    hk,
+                                    &expert.down_q[row * wpr_i..(row + 1) * wpr_i],
+                                    &expert.down_s[row * gpr_i..(row + 1) * gpr_i],
+                                    use_avx2,
+                                );
+                                // SAFETY: `row in d_start..d_end` is exclusively owned by this stripe!
+                                unsafe {
+                                    *out_ptr.as_ptr().add(t_idx * d_model + row) += rw * y;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-    }
+    });
 }

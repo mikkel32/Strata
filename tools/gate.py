@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 133
+TOTAL_STEPS = 135
 
 
 def check_no_stubs() -> bool:
@@ -1238,6 +1238,24 @@ def main() -> int:
         (
             f"[127/{TOTAL_STEPS}] M74-B Live RTX 2070 SUPER Oversized torch.compile(backend='strata', options={{vram_budget_mb}}) 6L Parity (0.00e0) & 1.586B-in-0.73GB",
             [torch_python, "bench/suites/race_m74_vram_virtualize.py"],
+        ),
+        (
+            f"[128/{TOTAL_STEPS}] M75 Live RTX 2070 SUPER Crucible S1 & S2-A: Real Qwen2.5-1.5B (239/480+ tok/s) & Distinct-40L Qwen4-35B-A3B (163-198 tok/s, 0 B Aliased)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m75_singularity_crucible",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[129/{TOTAL_STEPS}] M75 Master Singularity Crucible v11 (All 5 Pillars S1-S5 Live Audit, global_aliased_bytes == 0)",
+            [torch_python, "bench/singularity_crucible_v11.py"],
         ),
     ]
 

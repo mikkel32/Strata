@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use crate::cpu_cold_moe::{ColdExpertTask, HostQuantExpert, eval_cold_experts_parallel};
 use crate::gpu_ops::GpuKernelLib;
 use crate::qwen4_ops::{Qwen4W4MoEDownArgs, Qwen4W4MoEGateUpArgs};
-use crate::{CudaEvent, CudaSession, CudaStream, DeviceBuffer, RuntimeError};
+use crate::{CudaEvent, CudaSession, CudaStream, DeviceBuffer, PinnedHostBuffer, RuntimeError};
 
 /// Telemetry snapshot for the 3-tier heterogeneous GPU + AVX2 CPU MoE engine.
 #[derive(Debug, Clone, Copy, Default)]
@@ -86,9 +86,11 @@ pub struct HeteroMoeEngine {
     resident_map: HashMap<(usize, usize), usize>,
     co_activation: HashMap<(usize, usize), usize>, // (layer, expert) -> predicted next-layer expert
     tick: u64,
-    // Dedicated non-blocking DMA stream for async promotions / lookahead prefetches.
+    // Dedicated non-blocking DMA stream + 4-slot page-locked staging ring for 12.2 GB/s PCIe H2D.
     dma_stream: CudaStream,
     dma_done: CudaEvent,
+    pinned_ring: [PinnedHostBuffer; 4],
+    pinned_ring_cursor: usize,
     telemetry: HeteroMoeTelemetry,
 }
 
@@ -148,6 +150,22 @@ impl HeteroMoeEngine {
         ];
         let dma_stream = CudaStream::new(session)?;
         let dma_done = CudaEvent::new(session)?;
+        let single_expert_bytes = 2 * i_dim * (d_model / 2)
+            + 2 * i_dim * (d_model / 128) * 2
+            + d_model * (i_dim / 2)
+            + d_model * (i_dim / 128) * 2
+            + if use_w5_down {
+                d_model * (i_dim / 8)
+            } else {
+                0
+            };
+        let stage_sz = single_expert_bytes.max(4096);
+        let pinned_ring = [
+            session.alloc_pinned_host(stage_sz, false)?,
+            session.alloc_pinned_host(stage_sz, false)?,
+            session.alloc_pinned_host(stage_sz, false)?,
+            session.alloc_pinned_host(stage_sz, false)?,
+        ];
 
         Ok(Self {
             d_model,
@@ -174,6 +192,8 @@ impl HeteroMoeEngine {
             tick: 0,
             dma_stream,
             dma_done,
+            pinned_ring,
+            pinned_ring_cursor: 0,
             telemetry: HeteroMoeTelemetry {
                 gpu_hot_slots,
                 ..HeteroMoeTelemetry::default()
@@ -236,6 +256,26 @@ impl HeteroMoeEngine {
         self.co_activation.insert((layer, expert), next_expert);
     }
 
+    /// Tune the multiplicity threshold above which cold experts promote over PCIe instead of
+    /// executing via batched AVX2+FMA CPU co-execution (0 PCIe weight swaps).
+    pub fn set_cpu_multiplicity_threshold(&mut self, threshold: usize) {
+        self.cpu_multiplicity_threshold = threshold;
+    }
+
+    /// Expose the physical GPU device pointer and byte length of the hot-expert slot pool for
+    /// anti-aliasing audits (`verify_distinct_layer_allocations`).
+    #[must_use]
+    pub fn gpu_hot_pool_region(&self) -> (u64, u64) {
+        let total = self.gpu_gate_q.byte_len()
+            + self.gpu_gate_s.byte_len()
+            + self.gpu_up_q.byte_len()
+            + self.gpu_up_s.byte_len()
+            + self.gpu_down_q.byte_len()
+            + self.gpu_down_s.byte_len()
+            + self.gpu_down_hi.as_ref().map_or(0, DeviceBuffer::byte_len);
+        (self.gpu_gate_q.as_device_ptr(), total as u64)
+    }
+
     fn select_victim_slot(&self) -> Result<usize, RuntimeError> {
         // Prefer empty slot first; else LRU among non-pinned slots (tie-broken by LFU hit_count).
         let mut best_slot: Option<usize> = None;
@@ -258,10 +298,11 @@ impl HeteroMoeEngine {
         })
     }
 
-    fn upload_expert_to_slot(
+    fn upload_expert_to_slot_on(
         &mut self,
         slot: usize,
         expert: &HostQuantExpert,
+        async_dma: bool,
     ) -> Result<(), RuntimeError> {
         let gq_b = self.i_dim * (self.d_model / 2);
         let gs_b = self.i_dim * (self.d_model / 128) * 2;
@@ -277,6 +318,70 @@ impl HeteroMoeEngine {
             // SAFETY: `[u16]` is POD with valid contiguous byte representation.
             unsafe { std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s)) }
         };
+
+        if async_dma {
+            // Rotate across 4 page-locked staging buffers so back-to-back cold promotions stream at
+            // full 12.2 GB/s PCIe 3.0 x16 hardware DMA without mid-layer host stalls!
+            let r_idx = self.pinned_ring_cursor & 3;
+            self.pinned_ring_cursor = self.pinned_ring_cursor.wrapping_add(1);
+            if r_idx == 0 {
+                self.dma_stream.synchronize()?;
+            }
+            let stage = &mut self.pinned_ring[r_idx];
+            let mut off = 0usize;
+            {
+                let dst = stage.as_bytes_mut();
+                let mut push = |src: &[u8]| -> usize {
+                    let start = off;
+                    dst[start..start + src.len()].copy_from_slice(src);
+                    off += src.len();
+                    start
+                };
+                let o_gq = push(as_u8_u32(&expert.gate_q));
+                let o_gs = push(as_u8_u16(&expert.gate_s));
+                let o_uq = push(as_u8_u32(&expert.up_q));
+                let o_us = push(as_u8_u16(&expert.up_s));
+                let o_dq = push(as_u8_u32(&expert.down_q));
+                let o_ds = push(as_u8_u16(&expert.down_s));
+                let o_dh = if self.gpu_down_hi.is_some()
+                    && let Some(hi) = &expert.down_hi
+                {
+                    Some(push(as_u8_u16(hi)))
+                } else {
+                    None
+                };
+                let base_host = stage.as_ptr();
+                let raw_s = self.dma_stream.raw();
+                // SAFETY: All offsets reside strictly inside `stage` and device slots; caller
+                // orders GPU kernels via `compute_stream.wait_event(&self.dma_done)`.
+                unsafe {
+                    let cpy = |dev_base: u64, dev_off: usize, h_off: usize, len: usize| {
+                        let ptr = base_host.add(h_off);
+                        crate::check_cu(
+                            "cuMemcpyHtoDAsync",
+                            (self.dma_stream.session.api.cu_memcpy_htod_async)(
+                                dev_base + dev_off as u64,
+                                ptr.cast::<std::ffi::c_void>(),
+                                len,
+                                raw_s,
+                            ),
+                        )
+                    };
+                    cpy(self.gpu_gate_q.as_device_ptr(), slot * gq_b, o_gq, gq_b)?;
+                    cpy(self.gpu_gate_s.as_device_ptr(), slot * gs_b, o_gs, gs_b)?;
+                    cpy(self.gpu_up_q.as_device_ptr(), slot * gq_b, o_uq, gq_b)?;
+                    cpy(self.gpu_up_s.as_device_ptr(), slot * gs_b, o_us, gs_b)?;
+                    cpy(self.gpu_down_q.as_device_ptr(), slot * dq_b, o_dq, dq_b)?;
+                    cpy(self.gpu_down_s.as_device_ptr(), slot * ds_b, o_ds, ds_b)?;
+                    if let (Some(d_hi), Some(h_off)) = (&self.gpu_down_hi, o_dh) {
+                        cpy(d_hi.as_device_ptr(), slot * dh_b, h_off, dh_b)?;
+                    }
+                }
+            }
+            self.dma_done.record(&self.dma_stream)?;
+            self.telemetry.pcie_weight_bytes_transferred += expert.byte_size() as u64;
+            return Ok(());
+        }
 
         self.gpu_gate_q
             .copy_from_host_u8_at_offset(slot * gq_b, as_u8_u32(&expert.gate_q))?;
@@ -295,6 +400,14 @@ impl HeteroMoeEngine {
         }
         self.telemetry.pcie_weight_bytes_transferred += expert.byte_size() as u64;
         Ok(())
+    }
+
+    fn upload_expert_to_slot(
+        &mut self,
+        slot: usize,
+        expert: &HostQuantExpert,
+    ) -> Result<(), RuntimeError> {
+        self.upload_expert_to_slot_on(slot, expert, false)
     }
 
     /// Execute one full MoE layer (`M` tokens, `top_k` routed experts + optional shared expert)
@@ -362,9 +475,10 @@ impl HeteroMoeEngine {
                     lookahead_candidate = self.co_activation.get(&(layer_idx, expert_id)).copied();
                 }
             } else if slots.len() > self.cpu_multiplicity_threshold {
-                // High-multiplicity cold expert: promote into LRU GPU slot & amortize DMA across all tokens!
+                // High-multiplicity cold expert: promote into LRU GPU slot via 12.2 GB/s Pinned Async DMA!
                 let slot = self.select_victim_slot()?;
-                self.upload_expert_to_slot(slot, &layer_experts[expert_id])?;
+                self.upload_expert_to_slot_on(slot, &layer_experts[expert_id], true)?;
+                compute_stream.wait_event(&self.dma_done)?;
                 if let Some(old) = self.slot_meta[slot].owner {
                     self.resident_map.remove(&old);
                 }

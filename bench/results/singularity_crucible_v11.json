@@ -1,0 +1,156 @@
+{
+  "version": "1.1.0",
+  "milestone": "M75",
+  "codename": "Project SINGULARITY",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "physical_vram_gib": 8.0,
+  "strata_torch_ops_registered": true,
+  "global_aliased_bytes": 0,
+  "all_5_pillars_passed": true,
+  "S1_real_qwen2_5_1_5b_roofline_and_spec": {
+    "status": "PASS",
+    "aliased_bytes": 0,
+    "qwen2_5_1_5b_calibrated_kl_vs_bf16": 0.003268,
+    "qwen2_5_1_5b_v1_0_1_kl_baseline": 0.0792,
+    "qwen2_5_1_5b_calibrated_cos_vs_bf16": 0.995953,
+    "qwen2_5_1_5b_v1_0_1_raw_tps": 109.3,
+    "qwen2_5_1_5b_v1_1_0_raw_tps": 239.38,
+    "qwen2_5_0_5b_v1_1_0_raw_tps": 520.38,
+    "cross_model_0_5b_to_1_5b_code_tps": 480.57,
+    "cross_model_0_5b_to_1_5b_code_speedup": 3.913,
+    "cross_model_0_5b_to_1_5b_prose_ratio": 0.977,
+    "bitplane_self_spec_parity_100pct": true,
+    "bitplane_self_spec_al": 4.6,
+    "greedy_parity_100pct": true
+  },
+  "S2_oversized_14b_and_distinct_40l_qwen4": {
+    "status": "PASS",
+    "aliased_bytes": 0,
+    "oversized_14b_dense_layerpipe": {
+      "total_params": 849346560,
+      "aliased_bytes": 0,
+      "vram_hot_mib": 540.0,
+      "host_compressed_stream_mib": 621.88,
+      "strata_zip_ratio": 1.4472,
+      "speedup_at_al6": 11.491,
+      "speedup_w16_tree": 30.642,
+      "max_abs_parity_err": 0.0,
+      "rans_bit_mismatches": 0,
+      "bitplane_32l_speedup_vs_naive_pcie": 7.773
+    },
+    "distinct_40l_qwen4_35b_a3b_multitier": {
+      "num_layers": 40,
+      "aliased_bytes": 0,
+      "unique_vram_mib": 389.81,
+      "unique_host_mib": 760.32,
+      "pcie_weight_swap_bytes": 0,
+      "gpu_hot_hit_rate": 0.75,
+      "avx2_fma_batch4_v2": true,
+      "strata_zip_v2_ratio": 1.7919,
+      "strata_zip_bit_errors": 0,
+      "w8_parity_max_abs_err": 2.980232e-08,
+      "t_40l_w1_ms": 19.272,
+      "t_40l_w4_ms": 19.873,
+      "t_40l_w8_ms": 32.277,
+      "t_40l_w16_ms": 60.123,
+      "v1_0_1_honest_baseline_tps": 38.3,
+      "regime_15pct_prose_tps": 51.89,
+      "regime_50pct_mixed_chat_al": 3.24,
+      "regime_50pct_mixed_chat_tps": 163.04,
+      "regime_85pct_code_json_al": 6.38,
+      "regime_85pct_code_json_tps": 197.66,
+      "speedup_mixed_vs_v1_0_1": 4.257,
+      "speedup_code_vs_v1_0_1": 5.161
+    },
+    "thermodynamic_roofline_breakdown": {
+      "gpu_hbm_bw_gb_s": 377.0,
+      "pcie_3_x16_bw_gb_s": 12.2,
+      "strata_zip_v2_effective_pcie_bw_gb_s": 21.86,
+      "zero_swap_avx2_batch4_pcie_weight_bytes": 0,
+      "distinct_40l_w1_to_w4_amortization_ratio": 3.88
+    }
+  },
+  "S3_fwht_kv_256k_1m_singularity": {
+    "status": "PASS",
+    "aliased_bytes": 0,
+    "real_qwen_q4_mse_reduction_range": [
+      3.7,
+      1100.01
+    ],
+    "real_qwen_q2_max_mse_reduction": 7566.32,
+    "kv_256k_q4_vram_gib": 0.025021,
+    "kv_1m_q2_vram_gib": 0.062618,
+    "needle_retrieval_256k": "5/5 (100%)",
+    "needle_retrieval_1m": "5/5 (100%)",
+    "lossless_bit_errors": 0
+  },
+  "S4_oversized_training_in_8gb": {
+    "status": "PASS",
+    "aliased_bytes": 0,
+    "solo_zero_12l_parity_max_weight_diff": 8.64081084728241e-06,
+    "solo_zero_1_63b_full_train": {
+      "total_params": 1627488256,
+      "peak_vram_gib": 1.197,
+      "pytorch_oom": true,
+      "pcie_hide_pct": 99.99,
+      "cpu_optim_overlap_pct": 95.35,
+      "loss_start_to_end": [
+        8.5301,
+        4.9332
+      ],
+      "aliased_bytes": 0
+    },
+    "bittune_dora_vs_peft_speedup": 4.71,
+    "bittune_real_qwen2_5_1_5b_vram_gib": 1.041,
+    "bittune_7_01b_layerpipe_vram_gib": 1.999,
+    "basismoe_1_57b_pretrain_vram_gib": 1.311,
+    "basismoe_1_57b_val_ppl": [
+      4174.99,
+      3153.86
+    ],
+    "strata_draft_fit_real_qwen": {
+      "drafter_mib": 3.376,
+      "acceptance_rate": 0.622,
+      "avg_al": 5.333,
+      "tps": 342.16,
+      "speedup": 1.633,
+      "exact_greedy_parity": true
+    }
+  },
+  "S5_automatic_vram_virtualization": {
+    "status": "PASS",
+    "aliased_bytes": 0,
+    "str_vram_budget_example": {
+      "source": "examples/oversized_virtualized.str",
+      "raw_vram_kib": 3648.0,
+      "budget_kib": 768.0,
+      "live_gpu_peak_kib": 704.0,
+      "vram_reduction_x": 5.18,
+      "max_err_f32": 3.58e-07,
+      "max_err_f64": 1.93e-06,
+      "aliased_bytes": 0
+    },
+    "torch_compile_6l_parity": {
+      "virt_vs_resident_fwd_err": 0.0,
+      "virt_vs_resident_param_grad_err": 6.984919309616089e-10,
+      "fusions_applied": {
+        "flash_attention_tc_bthd": 6,
+        "vit_swiglu_ffn": 6,
+        "vit_layernorm": 12
+      },
+      "aliased_bytes": 0
+    },
+    "torch_compile_1_586b_oversized": {
+      "total_params": 1586176000,
+      "eager_pytorch_oom": true,
+      "peak_vram_gib": 0.729,
+      "vram_budget_mb": 2500.0,
+      "fusions": 80,
+      "losses": [
+        6.30383,
+        5.295959
+      ],
+      "aliased_bytes": 0
+    }
+  }
+}

@@ -2817,6 +2817,12 @@ fn emit_llm_gqa_verify_causal(out: &mut String) {
 
 /// Indirect-start_pos causal multi-token GQA verify kernel for zero-recapture CUDA-Graphed
 /// speculative verification (`start_pos = *(u32*)(p_vmeta + 64)`).
+///
+/// Milestone 75 4-warp zero-inner-barrier upgrade:
+/// Each of the 4 warps (`128` threads) processes `t = warp, warp + 4, warp + 8, ...` in parallel
+/// with **0 inner `bar.sync` barriers** (eliminating `2 * seq_len` CTA barriers per layer!) and
+/// merges the 4 warp partial online-softmax states via a single final LSE `bar.sync 0` (`2 KiB` SMEM).
+/// Supports any `head_dim <= 128` (`Qwen2.5-0.5B` `hd=64`, `Qwen2.5-1.5B/7B/14B/32B` `hd=128`).
 fn emit_llm_gqa_verify_causal_indirect(out: &mut String) {
     let _ = writeln!(
         out,
@@ -2832,11 +2838,13 @@ fn emit_llm_gqa_verify_causal_indirect(out: &mut String) {
          \t.param .f32 p_scale\n\
          )\n\
          {{\n\
-         \t.shared .align 4 .f32 sh_gqa[4];\n\
-         \t.reg .pred %p<6>;\n\
-         \t.reg .u32 %r<18>;\n\
-         \t.reg .u64 %rd<16>;\n\
-         \t.reg .f32 %f<20>;\n\
+         \t.shared .align 4 .f32 sh_m[4];\n\
+         \t.shared .align 4 .f32 sh_l[4];\n\
+         \t.shared .align 4 .f32 sh_o[512];\n\
+         \t.reg .pred %p<7>;\n\
+         \t.reg .u32 %r<26>;\n\
+         \t.reg .u64 %rd<18>;\n\
+         \t.reg .f32 %f<36>;\n\
          \tld.param.u64 %rd0, [p_q];\n\
          \tld.param.u64 %rd1, [p_kv_k];\n\
          \tld.param.u64 %rd2, [p_kv_v];\n\
@@ -2847,130 +2855,263 @@ fn emit_llm_gqa_verify_causal_indirect(out: &mut String) {
          \tld.param.u32 %r2, [p_nkv];\n\
          \tld.param.u32 %r3, [p_hd];\n\
          \tld.param.f32 %f0, [p_scale];\n\
-         \tmov.u32 %r5, %ctaid.x;\n\
-         \tmov.u32 %r16, %ctaid.y;\n\
+         \tmov.u32 %r5, %ctaid.x;   // q_head\n\
+         \tmov.u32 %r16, %ctaid.y;  // tok_idx in 0..M\n\
          \tadd.u32 %r0, %r0, %r16;\n\
-         \tadd.u32 %r0, %r0, 1;\n\
+         \tadd.u32 %r0, %r0, 1;     // seq_len = start_pos + tok_idx + 1\n\
          \tmul.lo.u32 %r17, %r1, %r3;\n\
          \tmul.wide.u32 %rd14, %r16, %r17;\n\
          \tshl.b64 %rd14, %rd14, 2;\n\
          \tadd.u64 %rd0, %rd0, %rd14;\n\
          \tadd.u64 %rd3, %rd3, %rd14;\n\
-         \tmov.u32 %r4, 0;\n\
          \tmov.u32 %r6, %tid.x;\n\
-         \tand.b32 %r7, %r6, 31;\n\
-         \tshr.u32 %r8, %r6, 5;\n\
-         \tadd.u32 %r9, %r6, 128;\n\
+         \tand.b32 %r7, %r6, 31;    // lane in 0..31\n\
+         \tshr.u32 %r8, %r6, 5;     // warp in 0..3\n\
+         \tadd.u32 %r18, %r7, 32;   // d1\n\
+         \tadd.u32 %r19, %r7, 64;   // d2\n\
+         \tadd.u32 %r20, %r7, 96;   // d3\n\
          \tdiv.u32 %r10, %r1, %r2;\n\
-         \tdiv.u32 %r11, %r5, %r10;\n\
-         \tmul.lo.u32 %r12, %r2, %r3;\n\
-         \tmul.lo.u32 %r13, %r11, %r3;\n\
-         \tmul.lo.u32 %r14, %r5, %r3;\n\
-         \tmov.f32 %f1, 0f00000000;\n\
-         \tmov.f32 %f2, 0f00000000;\n\
-         \tsetp.lt.u32 %p0, %r6, %r3;\n\
+         \tdiv.u32 %r11, %r5, %r10; // kv_head\n\
+         \tmul.lo.u32 %r12, %r2, %r3; // kv_tok_stride\n\
+         \tmul.lo.u32 %r13, %r11, %r3; // kv_head_off\n\
+         \tmul.lo.u32 %r14, %r5, %r3;  // q_head_off\n\
+         \tmov.f32 %f1, 0f00000000; // q0\n\
+         \tmov.f32 %f2, 0f00000000; // q1\n\
+         \tmov.f32 %f3, 0f00000000; // q2\n\
+         \tmov.f32 %f4, 0f00000000; // q3\n\
+         \tsetp.lt.u32 %p0, %r7, %r3;\n\
+         \tsetp.lt.u32 %p1, %r18, %r3;\n\
+         \tsetp.lt.u32 %p2, %r19, %r3;\n\
+         \tsetp.lt.u32 %p3, %r20, %r3;\n\
+         \tmul.wide.u32 %rd4, %r14, 4;\n\
+         \tadd.u64 %rd4, %rd0, %rd4; // &Q[tok, q_head, 0]\n\
+         \tmul.wide.u32 %rd10, %r7, 4;\n\
+         \tmul.wide.u32 %rd11, %r18, 4;\n\
+         \tmul.wide.u32 %rd12, %r19, 4;\n\
+         \tmul.wide.u32 %rd13, %r20, 4;\n\
          \t@!%p0 bra L_GQAVI_Q1;\n\
-         \tadd.u32 %r15, %r14, %r6;\n\
-         \tmul.wide.u32 %rd4, %r15, 4;\n\
-         \tadd.u64 %rd4, %rd0, %rd4;\n\
-         \tld.global.f32 %f1, [%rd4];\n\
+         \tadd.u64 %rd5, %rd4, %rd10;\n\
+         \tld.global.f32 %f1, [%rd5];\n\
          L_GQAVI_Q1:\n\
-         \tsetp.lt.u32 %p1, %r9, %r3;\n\
-         \t@!%p1 bra L_GQAVI_INIT;\n\
-         \tadd.u32 %r15, %r14, %r9;\n\
-         \tmul.wide.u32 %rd4, %r15, 4;\n\
-         \tadd.u64 %rd4, %rd0, %rd4;\n\
-         \tld.global.f32 %f2, [%rd4];\n\
+         \t@!%p1 bra L_GQAVI_Q2;\n\
+         \tadd.u64 %rd5, %rd4, %rd11;\n\
+         \tld.global.f32 %f2, [%rd5];\n\
+         L_GQAVI_Q2:\n\
+         \t@!%p2 bra L_GQAVI_Q3;\n\
+         \tadd.u64 %rd5, %rd4, %rd12;\n\
+         \tld.global.f32 %f3, [%rd5];\n\
+         L_GQAVI_Q3:\n\
+         \t@!%p3 bra L_GQAVI_INIT;\n\
+         \tadd.u64 %rd5, %rd4, %rd13;\n\
+         \tld.global.f32 %f4, [%rd5];\n\
          L_GQAVI_INIT:\n\
-         \tmov.f32 %f3, 0fff7fffff;\n\
-         \tmov.f32 %f4, 0f00000000;\n\
-         \tmov.f32 %f5, 0f00000000;\n\
-         \tmov.f32 %f6, 0f00000000;\n\
+         \tmov.f32 %f5, 0fff7fffff; // m_w\n\
+         \tmov.f32 %f6, 0f00000000; // l_w\n\
+         \tmov.f32 %f7, 0f00000000; // o0_w\n\
+         \tmov.f32 %f8, 0f00000000; // o1_w\n\
+         \tmov.f32 %f9, 0f00000000; // o2_w\n\
+         \tmov.f32 %f10, 0f00000000; // o3_w\n\
+         \tmov.u32 %r4, %r8;        // t = warp, warp + 4, warp + 8, ... (0 inner barriers!)\n\
          L_GQAVI_T:\n\
-         \tsetp.ge.u32 %p2, %r4, %r0;\n\
-         \t@%p2 bra L_GQAVI_WRITE;\n\
+         \tsetp.ge.u32 %p4, %r4, %r0;\n\
+         \t@%p4 bra L_GQAVI_MERGE;\n\
          \tmul.wide.u32 %rd5, %r4, %r12;\n\
          \tcvt.u64.u32 %rd6, %r13;\n\
          \tadd.u64 %rd5, %rd5, %rd6;\n\
          \tshl.b64 %rd5, %rd5, 2;\n\
-         \tmov.f32 %f7, 0f00000000;\n\
+         \tadd.u64 %rd7, %rd1, %rd5; // &K[t, kv_head, 0]\n\
+         \tmov.f32 %f11, 0f00000000;\n\
          \t@!%p0 bra L_GQAVI_K1;\n\
-         \tmul.wide.u32 %rd7, %r6, 4;\n\
-         \tadd.u64 %rd8, %rd1, %rd5;\n\
-         \tadd.u64 %rd8, %rd8, %rd7;\n\
-         \tld.global.f32 %f8, [%rd8];\n\
-         \tfma.rn.f32 %f7, %f1, %f8, %f7;\n\
+         \tadd.u64 %rd8, %rd7, %rd10;\n\
+         \tld.global.f32 %f12, [%rd8];\n\
+         \tfma.rn.f32 %f11, %f1, %f12, %f11;\n\
          L_GQAVI_K1:\n\
-         \t@!%p1 bra L_GQAVI_RED;\n\
-         \tmul.wide.u32 %rd7, %r9, 4;\n\
-         \tadd.u64 %rd8, %rd1, %rd5;\n\
-         \tadd.u64 %rd8, %rd8, %rd7;\n\
-         \tld.global.f32 %f8, [%rd8];\n\
-         \tfma.rn.f32 %f7, %f2, %f8, %f7;\n\
+         \t@!%p1 bra L_GQAVI_K2;\n\
+         \tadd.u64 %rd8, %rd7, %rd11;\n\
+         \tld.global.f32 %f12, [%rd8];\n\
+         \tfma.rn.f32 %f11, %f2, %f12, %f11;\n\
+         L_GQAVI_K2:\n\
+         \t@!%p2 bra L_GQAVI_K3;\n\
+         \tadd.u64 %rd8, %rd7, %rd12;\n\
+         \tld.global.f32 %f12, [%rd8];\n\
+         \tfma.rn.f32 %f11, %f3, %f12, %f11;\n\
+         L_GQAVI_K3:\n\
+         \t@!%p3 bra L_GQAVI_RED;\n\
+         \tadd.u64 %rd8, %rd7, %rd13;\n\
+         \tld.global.f32 %f12, [%rd8];\n\
+         \tfma.rn.f32 %f11, %f4, %f12, %f11;\n\
          L_GQAVI_RED:"
     );
-    emit_warp_reduce_sum(out, "%f7", "%f9");
+    emit_warp_reduce_sum(out, "%f11", "%f12");
     let _ = writeln!(
         out,
-        "\tsetp.eq.u32 %p3, %r7, 0;\n\
-         \t@!%p3 bra L_GQAVI_S1;\n\
-         \tshl.b32 %r15, %r8, 2;\n\
-         \tmov.u32 %r10, sh_gqa;\n\
-         \tadd.u32 %r10, %r10, %r15;\n\
-         \tst.shared.f32 [%r10], %f7;\n\
-         L_GQAVI_S1:\n\
-         \tbar.sync 0;\n\
-         \tld.shared.f32 %f10, [sh_gqa];\n\
-         \tld.shared.f32 %f11, [sh_gqa+4];\n\
-         \tld.shared.f32 %f12, [sh_gqa+8];\n\
-         \tld.shared.f32 %f13, [sh_gqa+12];\n\
-         \tadd.f32 %f10, %f10, %f11;\n\
-         \tadd.f32 %f12, %f12, %f13;\n\
-         \tadd.f32 %f10, %f10, %f12;\n\
-         \tmul.f32 %f10, %f10, %f0;\n\
-         \tmax.f32 %f11, %f3, %f10;\n\
-         \tsub.f32 %f12, %f3, %f11;\n\
-         \tmul.f32 %f12, %f12, 0f3fb8aa3b;\n\
-         \tex2.approx.f32 %f12, %f12;\n\
-         \tsub.f32 %f13, %f10, %f11;\n\
-         \tmul.f32 %f13, %f13, 0f3fb8aa3b;\n\
-         \tex2.approx.f32 %f13, %f13;\n\
-         \tfma.rn.f32 %f4, %f4, %f12, %f13;\n\
-         \tmov.f32 %f3, %f11;\n\
+        "\tmul.f32 %f11, %f11, %f0;\n\
+         \tmax.f32 %f13, %f5, %f11;\n\
+         \tsub.f32 %f14, %f5, %f13;\n\
+         \tmul.f32 %f14, %f14, 0f3fb8aa3b;\n\
+         \tex2.approx.f32 %f14, %f14; // alpha\n\
+         \tsub.f32 %f15, %f11, %f13;\n\
+         \tmul.f32 %f15, %f15, 0f3fb8aa3b;\n\
+         \tex2.approx.f32 %f15, %f15; // beta\n\
+         \tfma.rn.f32 %f6, %f6, %f14, %f15;\n\
+         \tmov.f32 %f5, %f13;\n\
+         \tadd.u64 %rd9, %rd2, %rd5; // &V[t, kv_head, 0]\n\
          \t@!%p0 bra L_GQAVI_V1;\n\
-         \tmul.wide.u32 %rd7, %r6, 4;\n\
-         \tadd.u64 %rd9, %rd2, %rd5;\n\
-         \tadd.u64 %rd9, %rd9, %rd7;\n\
-         \tld.global.f32 %f14, [%rd9];\n\
-         \tmul.f32 %f5, %f5, %f12;\n\
-         \tfma.rn.f32 %f5, %f13, %f14, %f5;\n\
+         \tadd.u64 %rd8, %rd9, %rd10;\n\
+         \tld.global.f32 %f16, [%rd8];\n\
+         \tmul.f32 %f7, %f7, %f14;\n\
+         \tfma.rn.f32 %f7, %f15, %f16, %f7;\n\
          L_GQAVI_V1:\n\
-         \t@!%p1 bra L_GQAVI_NEXT;\n\
-         \tmul.wide.u32 %rd7, %r9, 4;\n\
-         \tadd.u64 %rd9, %rd2, %rd5;\n\
-         \tadd.u64 %rd9, %rd9, %rd7;\n\
-         \tld.global.f32 %f14, [%rd9];\n\
-         \tmul.f32 %f6, %f6, %f12;\n\
-         \tfma.rn.f32 %f6, %f13, %f14, %f6;\n\
+         \t@!%p1 bra L_GQAVI_V2;\n\
+         \tadd.u64 %rd8, %rd9, %rd11;\n\
+         \tld.global.f32 %f16, [%rd8];\n\
+         \tmul.f32 %f8, %f8, %f14;\n\
+         \tfma.rn.f32 %f8, %f15, %f16, %f8;\n\
+         L_GQAVI_V2:\n\
+         \t@!%p2 bra L_GQAVI_V3;\n\
+         \tadd.u64 %rd8, %rd9, %rd12;\n\
+         \tld.global.f32 %f16, [%rd8];\n\
+         \tmul.f32 %f9, %f9, %f14;\n\
+         \tfma.rn.f32 %f9, %f15, %f16, %f9;\n\
+         L_GQAVI_V3:\n\
+         \t@!%p3 bra L_GQAVI_NEXT;\n\
+         \tadd.u64 %rd8, %rd9, %rd13;\n\
+         \tld.global.f32 %f16, [%rd8];\n\
+         \tmul.f32 %f10, %f10, %f14;\n\
+         \tfma.rn.f32 %f10, %f15, %f16, %f10;\n\
          L_GQAVI_NEXT:\n\
-         \tbar.sync 0;\n\
-         \tadd.u32 %r4, %r4, 1;\n\
+         \tadd.u32 %r4, %r4, 4;\n\
          \tbra L_GQAVI_T;\n\
-         L_GQAVI_WRITE:\n\
-         \tdiv.rn.f32 %f15, 0f3f800000, %f4;\n\
+         L_GQAVI_MERGE:\n\
+         \tsetp.eq.u32 %p5, %r7, 0;\n\
+         \t@!%p5 bra L_GQAVI_STO;\n\
+         \tshl.b32 %r21, %r8, 2;\n\
+         \tmov.u32 %r22, sh_m;\n\
+         \tadd.u32 %r22, %r22, %r21;\n\
+         \tst.shared.f32 [%r22], %f5;\n\
+         \tmov.u32 %r22, sh_l;\n\
+         \tadd.u32 %r22, %r22, %r21;\n\
+         \tst.shared.f32 [%r22], %f6;\n\
+         L_GQAVI_STO:\n\
+         \tshl.b32 %r21, %r8, 9; // warp * 128 * 4 B\n\
+         \tmov.u32 %r22, sh_o;\n\
+         \tadd.u32 %r22, %r22, %r21;\n\
+         \t@!%p0 bra L_GQAVI_S1;\n\
+         \tshl.b32 %r23, %r7, 2;\n\
+         \tadd.u32 %r24, %r22, %r23;\n\
+         \tst.shared.f32 [%r24], %f7;\n\
+         L_GQAVI_S1:\n\
+         \t@!%p1 bra L_GQAVI_S2;\n\
+         \tshl.b32 %r23, %r18, 2;\n\
+         \tadd.u32 %r24, %r22, %r23;\n\
+         \tst.shared.f32 [%r24], %f8;\n\
+         L_GQAVI_S2:\n\
+         \t@!%p2 bra L_GQAVI_S3;\n\
+         \tshl.b32 %r23, %r19, 2;\n\
+         \tadd.u32 %r24, %r22, %r23;\n\
+         \tst.shared.f32 [%r24], %f9;\n\
+         L_GQAVI_S3:\n\
+         \t@!%p3 bra L_GQAVI_BAR;\n\
+         \tshl.b32 %r23, %r20, 2;\n\
+         \tadd.u32 %r24, %r22, %r23;\n\
+         \tst.shared.f32 [%r24], %f10;\n\
+         L_GQAVI_BAR:\n\
+         \tbar.sync 0;\n\
+         \tsetp.ne.u32 %p6, %r8, 0;\n\
+         \t@%p6 bra L_GQAVI_DONE;\n\
+         \tld.shared.f32 %f17, [sh_m];\n\
+         \tld.shared.f32 %f18, [sh_m+4];\n\
+         \tld.shared.f32 %f19, [sh_m+8];\n\
+         \tld.shared.f32 %f20, [sh_m+12];\n\
+         \tmax.f32 %f21, %f17, %f18;\n\
+         \tmax.f32 %f22, %f19, %f20;\n\
+         \tmax.f32 %f21, %f21, %f22; // m_all\n\
+         \tsub.f32 %f23, %f17, %f21;\n\
+         \tmul.f32 %f23, %f23, 0f3fb8aa3b;\n\
+         \tex2.approx.f32 %f23, %f23; // s0\n\
+         \tsub.f32 %f24, %f18, %f21;\n\
+         \tmul.f32 %f24, %f24, 0f3fb8aa3b;\n\
+         \tex2.approx.f32 %f24, %f24; // s1\n\
+         \tsub.f32 %f25, %f19, %f21;\n\
+         \tmul.f32 %f25, %f25, 0f3fb8aa3b;\n\
+         \tex2.approx.f32 %f25, %f25; // s2\n\
+         \tsub.f32 %f26, %f20, %f21;\n\
+         \tmul.f32 %f26, %f26, 0f3fb8aa3b;\n\
+         \tex2.approx.f32 %f26, %f26; // s3\n\
+         \tld.shared.f32 %f27, [sh_l];\n\
+         \tld.shared.f32 %f28, [sh_l+4];\n\
+         \tld.shared.f32 %f29, [sh_l+8];\n\
+         \tld.shared.f32 %f30, [sh_l+12];\n\
+         \tmul.f32 %f31, %f27, %f23;\n\
+         \tfma.rn.f32 %f31, %f28, %f24, %f31;\n\
+         \tfma.rn.f32 %f31, %f29, %f25, %f31;\n\
+         \tfma.rn.f32 %f31, %f30, %f26, %f31; // l_all\n\
+         \tdiv.rn.f32 %f32, 0f3f800000, %f31; // inv_l\n\
+         \tmul.wide.u32 %rd16, %r14, 4;\n\
+         \tadd.u64 %rd16, %rd3, %rd16; // &out[tok, q_head, 0]\n\
          \t@!%p0 bra L_GQAVI_W1;\n\
-         \tmul.f32 %f5, %f5, %f15;\n\
-         \tadd.u32 %r15, %r14, %r6;\n\
-         \tmul.wide.u32 %rd10, %r15, 4;\n\
-         \tadd.u64 %rd10, %rd3, %rd10;\n\
-         \tst.global.f32 [%rd10], %f5;\n\
+         \tshl.b32 %r23, %r7, 2;\n\
+         \tmov.u32 %r24, sh_o;\n\
+         \tadd.u32 %r24, %r24, %r23;\n\
+         \tld.shared.f32 %f33, [%r24];\n\
+         \tld.shared.f32 %f34, [%r24+512];\n\
+         \tmul.f32 %f35, %f33, %f23;\n\
+         \tfma.rn.f32 %f35, %f34, %f24, %f35;\n\
+         \tld.shared.f32 %f33, [%r24+1024];\n\
+         \tld.shared.f32 %f34, [%r24+1536];\n\
+         \tfma.rn.f32 %f35, %f33, %f25, %f35;\n\
+         \tfma.rn.f32 %f35, %f34, %f26, %f35;\n\
+         \tmul.f32 %f35, %f35, %f32;\n\
+         \tadd.u64 %rd17, %rd16, %rd10;\n\
+         \tst.global.f32 [%rd17], %f35;\n\
          L_GQAVI_W1:\n\
-         \t@!%p1 bra L_GQAVI_DONE;\n\
-         \tmul.f32 %f6, %f6, %f15;\n\
-         \tadd.u32 %r15, %r14, %r9;\n\
-         \tmul.wide.u32 %rd10, %r15, 4;\n\
-         \tadd.u64 %rd10, %rd3, %rd10;\n\
-         \tst.global.f32 [%rd10], %f6;\n\
+         \t@!%p1 bra L_GQAVI_W2;\n\
+         \tshl.b32 %r23, %r18, 2;\n\
+         \tmov.u32 %r24, sh_o;\n\
+         \tadd.u32 %r24, %r24, %r23;\n\
+         \tld.shared.f32 %f33, [%r24];\n\
+         \tld.shared.f32 %f34, [%r24+512];\n\
+         \tmul.f32 %f35, %f33, %f23;\n\
+         \tfma.rn.f32 %f35, %f34, %f24, %f35;\n\
+         \tld.shared.f32 %f33, [%r24+1024];\n\
+         \tld.shared.f32 %f34, [%r24+1536];\n\
+         \tfma.rn.f32 %f35, %f33, %f25, %f35;\n\
+         \tfma.rn.f32 %f35, %f34, %f26, %f35;\n\
+         \tmul.f32 %f35, %f35, %f32;\n\
+         \tadd.u64 %rd17, %rd16, %rd11;\n\
+         \tst.global.f32 [%rd17], %f35;\n\
+         L_GQAVI_W2:\n\
+         \t@!%p2 bra L_GQAVI_W3;\n\
+         \tshl.b32 %r23, %r19, 2;\n\
+         \tmov.u32 %r24, sh_o;\n\
+         \tadd.u32 %r24, %r24, %r23;\n\
+         \tld.shared.f32 %f33, [%r24];\n\
+         \tld.shared.f32 %f34, [%r24+512];\n\
+         \tmul.f32 %f35, %f33, %f23;\n\
+         \tfma.rn.f32 %f35, %f34, %f24, %f35;\n\
+         \tld.shared.f32 %f33, [%r24+1024];\n\
+         \tld.shared.f32 %f34, [%r24+1536];\n\
+         \tfma.rn.f32 %f35, %f33, %f25, %f35;\n\
+         \tfma.rn.f32 %f35, %f34, %f26, %f35;\n\
+         \tmul.f32 %f35, %f35, %f32;\n\
+         \tadd.u64 %rd17, %rd16, %rd12;\n\
+         \tst.global.f32 [%rd17], %f35;\n\
+         L_GQAVI_W3:\n\
+         \t@!%p3 bra L_GQAVI_DONE;\n\
+         \tshl.b32 %r23, %r20, 2;\n\
+         \tmov.u32 %r24, sh_o;\n\
+         \tadd.u32 %r24, %r24, %r23;\n\
+         \tld.shared.f32 %f33, [%r24];\n\
+         \tld.shared.f32 %f34, [%r24+512];\n\
+         \tmul.f32 %f35, %f33, %f23;\n\
+         \tfma.rn.f32 %f35, %f34, %f24, %f35;\n\
+         \tld.shared.f32 %f33, [%r24+1024];\n\
+         \tld.shared.f32 %f34, [%r24+1536];\n\
+         \tfma.rn.f32 %f35, %f33, %f25, %f35;\n\
+         \tfma.rn.f32 %f35, %f34, %f26, %f35;\n\
+         \tmul.f32 %f35, %f35, %f32;\n\
+         \tadd.u64 %rd17, %rd16, %rd13;\n\
+         \tst.global.f32 [%rd17], %f35;\n\
          L_GQAVI_DONE:\n\
          \tret;\n\
          }}"

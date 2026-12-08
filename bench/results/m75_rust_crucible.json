@@ -1,0 +1,41 @@
+{
+  "milestone": "M75-Rust",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "s1_real_qwen2_5_1_5b": {
+    "raw_w1_tps": 239.38,
+    "code_refactor_standalone_tps": 122.83,
+    "code_refactor_cross_spec_tps": 480.57,
+    "code_refactor_speedup": 3.913,
+    "code_refactor_al": 7.667,
+    "code_refactor_tokens": 230,
+    "prose_standalone_tps": 213.76,
+    "prose_cross_spec_tps": 208.88,
+    "prose_ratio": 0.977,
+    "parity_100pct": true,
+    "aliased_bytes": 0
+  },
+  "s2a_distinct_40l_qwen4_35b_a3b": {
+    "num_layers": 40,
+    "aliased_bytes": 0,
+    "unique_vram_mib": 389.81,
+    "unique_host_mib": 760.32,
+    "pcie_weight_swap_bytes": 0,
+    "gpu_hot_hit_rate": 0.7500,
+    "avx2_fma_batch4_v2": true,
+    "strata_zip_v2_ratio": 1.7919,
+    "strata_zip_bit_errors": 0,
+    "w8_parity_max_abs_err": 2.980232e-8,
+    "t_40l_w1_ms": 19.272,
+    "t_40l_w4_ms": 19.873,
+    "t_40l_w8_ms": 32.277,
+    "t_40l_w16_ms": 60.123,
+    "v1_0_1_honest_baseline_tps": 38.3,
+    "regime_15pct_prose_tps": 51.89,
+    "regime_50pct_mixed_chat_al": 3.24,
+    "regime_50pct_mixed_chat_tps": 163.04,
+    "regime_85pct_code_json_al": 6.38,
+    "regime_85pct_code_json_tps": 197.66,
+    "speedup_mixed_vs_v1_0_1": 4.257,
+    "speedup_code_vs_v1_0_1": 5.161
+  }
+}
