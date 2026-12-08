@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 135
+TOTAL_STEPS = 137
 
 
 def check_no_stubs() -> bool:
@@ -120,6 +120,10 @@ def check_python_baselines() -> bool:
         "bench/suites/race_m56_model_zoo.py",
         "bench/suites/race_m57_flash_mla_and_tiers.py",
         "bench/suites/race_m58_quant_zip_multilora.py",
+        "bench/suites/race_m72_solo_zero.py",
+        "bench/train_singularity_1b.py",
+        "bench/suites/race_m74_vram_virtualize.py",
+        "bench/singularity_crucible_v11.py",
         "bench/suites/full_block_arena.py",
         "bench/train_pytorch_vs_strata.py",
         "bench/train_dinov3_vs_pytorch.py",
@@ -134,6 +138,10 @@ def check_python_baselines() -> bool:
         "python/strata_torch/ops_vision.py",
         "python/strata_torch/basis_moe.py",
         "python/strata_torch/reversible.py",
+        "python/strata_torch/solo_zero.py",
+        "python/strata_torch/bittune.py",
+        "python/strata_torch/compiler_backend.py",
+        "python/strata_torch/diffusion.py",
         "python/strata_torch/qwen4.py",
         "python/strata_torch/serve.py",
         "python/strata_torch/nn.py",
@@ -145,6 +153,7 @@ def check_python_baselines() -> bool:
         "tools/package_release.py",
         "tools/headless_cloud.py",
         "tools/bench_qwen4_cloud.py",
+        "tools/strata_cloud_arena.py",
     ]
     for rel in scripts:
         p = ROOT / rel
@@ -1257,6 +1266,14 @@ def main() -> int:
             f"[129/{TOTAL_STEPS}] M75 Master Singularity Crucible v11 (All 5 Pillars S1-S5 Live Audit, global_aliased_bytes == 0)",
             [torch_python, "bench/singularity_crucible_v11.py"],
         ),
+        (
+            f"[130/{TOTAL_STEPS}] M76 Cloud Mega-Scale Singularity Arena (`tools/strata_cloud_arena.py --suite singularity --local-check --dry-run`)",
+            [sys.executable, "tools/strata_cloud_arena.py", "--suite", "singularity", "--local-check", "--dry-run"],
+        ),
+        (
+            f"[131/{TOTAL_STEPS}] M76 Cloud Qwen4-35B/70B Singularity Runner (`tools/bench_qwen4_cloud.py --suite singularity --local-check --dry-run`)",
+            [sys.executable, "tools/bench_qwen4_cloud.py", "--suite", "singularity", "--local-check", "--dry-run"],
+        ),
     ]
 
     for label, cmd in steps:
@@ -1386,7 +1403,7 @@ def check_v2_release_binaries() -> bool:
 
 def check_m26_release_package() -> bool:
     """Verify packaged Strata release artifacts in dist/ (binaries, PEP 427 wheel, OPC VSIX)."""
-    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26/M31/M36/M44/M54/M66 Strata v1.0.1 release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
+    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26/M31/M36/M44/M54/M66/M76 Strata v1.1.0 release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
     print(f"\n==> {label}", flush=True)
     dist_dir = ROOT / "dist"
     if not dist_dir.is_dir():

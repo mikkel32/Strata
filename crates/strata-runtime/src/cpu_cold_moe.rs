@@ -1158,10 +1158,40 @@ pub struct ColdExpertTask {
 /// Automatically parallelizes across tasks when `tasks.len() >= 2`, OR partitions the `I` & `D`
 /// rows across all cores when executing a single cold expert (`tasks.len() == 1`) so even 1 cold
 /// expert saturates full multi-core DDR bandwidth!
-struct ColdMoeJobState {
+/// Per-dispatch job packet owning isolated `next_job`, `remaining`, and `active_workers` counters
+/// so late-waking workers from generation `N` can NEVER touch generation `N+1` or a returned stack frame!
+struct ColdMoeJobPacket {
     fn_ptr: usize,
     fn_vtable: usize,
     n_jobs: usize,
+    next_job: std::sync::atomic::AtomicUsize,
+    remaining: std::sync::atomic::AtomicUsize,
+    active_workers: std::sync::atomic::AtomicUsize,
+}
+
+impl ColdMoeJobPacket {
+    fn run_jobs(&self) {
+        use std::sync::atomic::Ordering;
+        // SAFETY: `fn_ptr`/`fn_vtable` were decomposed from a live `&(dyn Fn(usize) + Sync)` on
+        // the `execute()` stack frame, which cannot return until `state.packet` is cleared under
+        // `state` lock AND both `remaining == 0` and `active_workers == 0`!
+        let f: &(dyn Fn(usize) + Sync) =
+            unsafe { std::mem::transmute([self.fn_ptr, self.fn_vtable]) };
+        loop {
+            let idx = self.next_job.fetch_add(1, Ordering::Relaxed);
+            if idx >= self.n_jobs {
+                break;
+            }
+            f(idx);
+            self.remaining.fetch_sub(1, Ordering::Release);
+        }
+    }
+}
+
+struct ColdMoeJobState {
+    /// Non-null only while `execute()` is active; workers increment `active_workers` BEFORE
+    /// dropping the `state` mutex, guaranteeing `packet` stays valid until `active_workers == 0`.
+    packet_ptr: usize,
     generation: u64,
 }
 
@@ -1171,8 +1201,6 @@ struct ColdMoePool {
     dispatch_lock: std::sync::Mutex<()>,
     state: std::sync::Mutex<ColdMoeJobState>,
     cv: std::sync::Condvar,
-    next_job: std::sync::atomic::AtomicUsize,
-    remaining: std::sync::atomic::AtomicUsize,
 }
 
 impl ColdMoePool {
@@ -1188,14 +1216,10 @@ impl ColdMoePool {
                 n_workers: total_cores,
                 dispatch_lock: std::sync::Mutex::new(()),
                 state: std::sync::Mutex::new(ColdMoeJobState {
-                    fn_ptr: 0,
-                    fn_vtable: 0,
-                    n_jobs: 0,
+                    packet_ptr: 0,
                     generation: 0,
                 }),
                 cv: std::sync::Condvar::new(),
-                next_job: std::sync::atomic::AtomicUsize::new(0),
-                remaining: std::sync::atomic::AtomicUsize::new(0),
             }));
             for _ in 0..bg_threads {
                 let _ = std::thread::Builder::new()
@@ -1206,25 +1230,11 @@ impl ColdMoePool {
         })
     }
 
-    fn run_jobs(&self, fn_ptr: usize, fn_vtable: usize, n_jobs: usize) {
-        use std::sync::atomic::Ordering;
-        // SAFETY: `fn_ptr`/`fn_vtable` were decomposed from a live `&(dyn Fn(usize) + Sync)` whose
-        // owner in `execute()` blocks until `self.remaining` hits 0 before returning!
-        let f: &(dyn Fn(usize) + Sync) = unsafe { std::mem::transmute([fn_ptr, fn_vtable]) };
-        loop {
-            let idx = self.next_job.fetch_add(1, Ordering::Relaxed);
-            if idx >= n_jobs {
-                break;
-            }
-            f(idx);
-            self.remaining.fetch_sub(1, Ordering::Release);
-        }
-    }
-
     fn worker_loop(&self) {
+        use std::sync::atomic::Ordering;
         let mut seen_gen = 0u64;
         loop {
-            let (fn_ptr, fn_vtable, n_jobs) = {
+            let pkt_ptr = {
                 let mut guard = match self.state.lock() {
                     Ok(g) => g,
                     Err(e) => e.into_inner(),
@@ -1236,16 +1246,27 @@ impl ColdMoePool {
                     };
                 }
                 seen_gen = guard.generation;
-                (guard.fn_ptr, guard.fn_vtable, guard.n_jobs)
+                let ptr = guard.packet_ptr;
+                if ptr != 0 {
+                    // SAFETY: `guard` holds `self.state`, so `execute()` cannot clear `packet_ptr`
+                    // or observe `active_workers == 0` until AFTER we increment here and release.
+                    let pkt = unsafe { &*(ptr as *const ColdMoeJobPacket) };
+                    pkt.active_workers.fetch_add(1, Ordering::AcqRel);
+                }
+                ptr
             };
-            if fn_ptr != 0 && n_jobs > 0 {
-                self.run_jobs(fn_ptr, fn_vtable, n_jobs);
+            if pkt_ptr != 0 {
+                // SAFETY: `active_workers` was incremented under `self.state` lock, pinning the
+                // stack frame of `execute()` alive until we decrement `active_workers` below.
+                let pkt = unsafe { &*(pkt_ptr as *const ColdMoeJobPacket) };
+                pkt.run_jobs();
+                pkt.active_workers.fetch_sub(1, Ordering::AcqRel);
             }
         }
     }
 
     fn execute<F: Fn(usize) + Sync>(&self, n_jobs: usize, job: F) {
-        use std::sync::atomic::Ordering;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         if n_jobs == 0 {
             return;
         }
@@ -1261,31 +1282,43 @@ impl ColdMoePool {
         };
         let trait_obj: &(dyn Fn(usize) + Sync) = &job;
         // SAFETY: Decomposing a fat pointer `&dyn Fn` into `[data, vtable]` is layout-compatible on
-        // all Rust targets and strictly bounded to this function scope (blocked until `remaining == 0`).
+        // all Rust targets and strictly bounded to this function scope (pinned by `active_workers`).
         let [fn_ptr, fn_vtable]: [usize; 2] = unsafe { std::mem::transmute(trait_obj) };
-        self.next_job.store(0, Ordering::Relaxed);
-        self.remaining.store(n_jobs, Ordering::Release);
+        let packet = ColdMoeJobPacket {
+            fn_ptr,
+            fn_vtable,
+            n_jobs,
+            next_job: AtomicUsize::new(0),
+            remaining: AtomicUsize::new(n_jobs),
+            active_workers: AtomicUsize::new(0),
+        };
+        let pkt_addr = (&packet as *const ColdMoeJobPacket) as usize;
         {
             let mut guard = match self.state.lock() {
                 Ok(g) => g,
                 Err(e) => e.into_inner(),
             };
-            guard.fn_ptr = fn_ptr;
-            guard.fn_vtable = fn_vtable;
-            guard.n_jobs = n_jobs;
+            guard.packet_ptr = pkt_addr;
             guard.generation = guard.generation.wrapping_add(1);
             self.cv.notify_all();
         }
         // Main thread actively steals work too!
-        self.run_jobs(fn_ptr, fn_vtable, n_jobs);
-        // Spin-wait briefly for all background workers to finish their final stripe before returning!
-        while self.remaining.load(Ordering::Acquire) != 0 {
+        packet.run_jobs();
+        // Wait for all dispatched jobs to complete!
+        while packet.remaining.load(Ordering::Acquire) != 0 {
             std::hint::spin_loop();
         }
-        if let Ok(mut guard) = self.state.lock() {
-            guard.fn_ptr = 0;
-            guard.fn_vtable = 0;
-            guard.n_jobs = 0;
+        // Clear `packet_ptr` under `state` lock so ZERO late-waking workers can claim `packet`.
+        {
+            let mut guard = match self.state.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            guard.packet_ptr = 0;
+        }
+        // Wait for every worker that claimed `packet` before we cleared it to exit `run_jobs()`.
+        while packet.active_workers.load(Ordering::Acquire) != 0 {
+            std::hint::spin_loop();
         }
     }
 }

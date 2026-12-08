@@ -1,14 +1,14 @@
 {
   "gpu": "NVIDIA GeForce RTX 2070 SUPER",
-  "oneshot_4x16k_us": 2.2,
-  "oneshot_pytorch_us": 5.253,
+  "oneshot_4x16k_us": 2.407,
+  "oneshot_pytorch_us": 5.95,
   "oneshot_max_err": 0.0,
-  "twoshot_4x512k_us": 12.664,
+  "twoshot_4x512k_us": 10.875,
   "twoshot_max_err": 0.0,
-  "fused_ar_resid_rmsnorm_us": 11.186,
-  "pytorch_unfused_ar_resid_rmsnorm_us": 29.159,
-  "fused_speedup": 2.607,
-  "ep_seq_us": 116.777,
-  "ep_overlap_us": 108.502,
-  "ep_overlap_speedup": 1.076
+  "fused_ar_resid_rmsnorm_us": 11.733,
+  "pytorch_unfused_ar_resid_rmsnorm_us": 28.063,
+  "fused_speedup": 2.392,
+  "ep_seq_us": 108.052,
+  "ep_overlap_us": 99.846,
+  "ep_overlap_speedup": 1.082
 }

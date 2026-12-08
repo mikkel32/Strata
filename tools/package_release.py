@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Milestone 26 / 31 / 36 / 44 / 54 / 66 — Strata v1.0.0 Project OMNISCIENCE Release Packaging Tool (`tools/package_release.py`).
+"""Milestone 26 / 31 / 36 / 44 / 54 / 66 / 76 — Strata v1.1.0 Project SINGULARITY Release Packaging Tool (`tools/package_release.py`).
 
 Stages release binaries (`strata`, `strata-lsp`, `strata-serve`, `strata_py.dll`/`.so`), builds an
-installable PEP 427 Python wheel (`dist/strata_torch-1.0.0-*.whl`) with verified SHA-256 `RECORD`
-digests and bundled native library (all 16 Python modules including `diffusion.py`,
-`compiler_backend.py`, `basis_moe.py`, `reversible.py`, `qwen4.py`, `serve.py`), packages the
-self-contained VS Code extension (`dist/strata-lang-1.0.0.vsix`), and writes `dist/SHA256SUMS.txt`.
+installable PEP 427 Python wheel (`dist/strata_torch-1.1.0-*.whl`) with verified SHA-256 `RECORD`
+digests and bundled native library (all 18 Python modules including `solo_zero.py`, `bittune.py`,
+`compiler_backend.py`, `diffusion.py`, `basis_moe.py`, `reversible.py`, `qwen4.py`, `serve.py`),
+packages the self-contained VS Code extension (`dist/strata-lang-1.1.0.vsix`), and writes `dist/SHA256SUMS.txt`.
 
 Usage:
   python tools/package_release.py           # Build release artifacts + package dist/
@@ -28,7 +28,7 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 
 
 def platform_tag() -> str:
@@ -75,6 +75,8 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         "ops_vision.py",
         "basis_moe.py",
         "reversible.py",
+        "solo_zero.py",
+        "bittune.py",
         "diffusion.py",
         "compiler_backend.py",
         "qwen4.py",
@@ -91,14 +93,14 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         f"Metadata-Version: 2.1\n"
         f"Name: strata-torch\n"
         f"Version: {VERSION}\n"
-        f"Summary: Zero-copy PyTorch custom_op & torch.compile(backend='strata') bridge for Strata v1.0.1 Battle-Tested\n"
+        f"Summary: Zero-copy PyTorch custom_op & oversized torch.compile(backend='strata') bridge for Strata v1.1.0 Project SINGULARITY\n"
         f"License: MIT\n"
         f"Requires-Python: >=3.9\n"
         f"\n"
-        f"Drop-in zero-copy CUDA kernels & one-line torch.compile(backend='strata') FX compiler from Strata v1.0.0\n"
-        f"(Universal 5-Family Model Zoo, TC FlashMLA 128K, FWHT+GPTQ, strata-zip v2, 64-Adapter Multi-LoRA, Sub-20us\n"
-        f"P2P AllReduce, Any-Res VLM + 12L Video-DiT/Flux, Metal 4 + SPIR-V 1.6 + MT-CPU, Self-Evolving strata evolve,\n"
-        f"Qwen4-35B-A3B DeltaNet + 1M QSA + W4/W5 Decode-MoE + 248K Grammar Sampler + DFlash 2 TC, and DINOv3 SSL).\n"
+        f"Drop-in zero-copy CUDA kernels & one-line oversized torch.compile(backend='strata', options={{'vram_budget_mb': ...}})\n"
+        f"compiler from Strata v1.1.0 Project SINGULARITY (Bit-Plane Self-Speculation, LayerPipe + Hot-Neuron AVX2 Co-Exec,\n"
+        f"Cross-Model Spec + strata draft-fit, FWHT 2-Bit/4-Bit 1M Tiered KV, Strata-SoloZeRO 1.6B-in-8GB Training,\n"
+        f"Strata-BitTune 7B DoRA, Automatic @vram_budget Virtualization, Qwen4-35B-A3B Multi-Tier, and DINOv3 SSL).\n"
     ).encode("utf-8")
 
     wheel_meta = (
@@ -256,6 +258,8 @@ def verify_dist() -> bool:
             "strata_torch/ops_vision.py",
             "strata_torch/basis_moe.py",
             "strata_torch/reversible.py",
+            "strata_torch/solo_zero.py",
+            "strata_torch/bittune.py",
             "strata_torch/diffusion.py",
             "strata_torch/compiler_backend.py",
             "strata_torch/qwen4.py",
@@ -295,7 +299,7 @@ def verify_dist() -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Package & verify Strata v1.0.0 release artifacts")
+    ap = argparse.ArgumentParser(description="Package & verify Strata v1.1.0 release artifacts")
     ap.add_argument("--no-build", action="store_true", help="Skip cargo build --release")
     ap.add_argument("--check", action="store_true", help="Only verify existing dist/ artifacts")
     args = ap.parse_args()

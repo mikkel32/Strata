@@ -291,9 +291,9 @@ fn m70_strata_draft_fit_real_qwen_distill_pack_and_live_speedup() {
         rank: if cfg!(debug_assertions) { 48 } else { 128 },
         max_short_vocab: if cfg!(debug_assertions) { 96 } else { 192 },
         top_k: 8,
-        steps: if cfg!(debug_assertions) { 8 } else { 140 },
-        lr: 8e-3,
-        kl_weight: 1.0,
+        steps: if cfg!(debug_assertions) { 8 } else { 180 },
+        lr: 4e-3,
+        kl_weight: 3.0,
         feat_weight: 3.0,
         max_corpus_tokens: if cfg!(debug_assertions) { 96 } else { 220 },
     };

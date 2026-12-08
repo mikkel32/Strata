@@ -3,9 +3,9 @@
   "models": [
     {
       "model": "4L-Llama-Transformer",
-      "pytorch_ms": 30.8562,
-      "strata_ms": 23.9436,
-      "speedup": 1.289,
+      "pytorch_ms": 31.6801,
+      "strata_ms": 24.7357,
+      "speedup": 1.281,
       "pytorch_peak_delta_mib": 383.87,
       "strata_peak_delta_mib": 270.63,
       "vram_reduction": 1.418,
@@ -23,14 +23,20 @@
           "flash_attention_tc_bthd": 4,
           "vit_swiglu_ffn": 4,
           "rmsnorm": 8
-        }
+        },
+        "vram_virtualized": false,
+        "vram_budget_mb": 0.0,
+        "raw_param_mb": 0.0,
+        "virtualized_segments": 0,
+        "streamed_param_count": 0,
+        "aliased_bytes": 0
       }
     },
     {
       "model": "4L-Video-DiT",
-      "pytorch_ms": 32.9648,
-      "strata_ms": 29.4062,
-      "speedup": 1.121,
+      "pytorch_ms": 35.3853,
+      "strata_ms": 31.9104,
+      "speedup": 1.109,
       "pytorch_peak_delta_mib": 250.75,
       "strata_peak_delta_mib": 211.77,
       "vram_reduction": 1.184,
@@ -38,7 +44,7 @@
       "rel_fwd_err": 0.001520912547528517,
       "fwd_cosine": 0.9999994039535522,
       "rel_grad_max_err": 0.0017041581458759373,
-      "min_grad_cosine": 0.9999988079071045,
+      "min_grad_cosine": 0.9999987483024597,
       "compile_report": {
         "subgraphs_compiled": 1,
         "nodes_before": 162,
@@ -48,14 +54,20 @@
           "dit_adaln_mod": 8,
           "flash_attention_tc_bthd": 4,
           "vit_fused_mlp": 4
-        }
+        },
+        "vram_virtualized": false,
+        "vram_budget_mb": 0.0,
+        "raw_param_mb": 0.0,
+        "virtualized_segments": 0,
+        "streamed_param_count": 0,
+        "aliased_bytes": 0
       }
     },
     {
       "model": "4L-ConvNeXt",
-      "pytorch_ms": 17.0751,
-      "strata_ms": 15.4307,
-      "speedup": 1.107,
+      "pytorch_ms": 18.3038,
+      "strata_ms": 16.4744,
+      "speedup": 1.111,
       "pytorch_peak_delta_mib": 284.65,
       "strata_peak_delta_mib": 216.98,
       "vram_reduction": 1.312,
@@ -72,7 +84,13 @@
         "fusions_applied": {
           "convnext_dwconv7_ln": 4,
           "vit_fused_mlp": 4
-        }
+        },
+        "vram_virtualized": false,
+        "vram_budget_mb": 0.0,
+        "raw_param_mb": 0.0,
+        "virtualized_segments": 0,
+        "streamed_param_count": 0,
+        "aliased_bytes": 0
       }
     }
   ]

@@ -359,7 +359,7 @@ def main() -> int:
     )
 
     train_imgs, train_labels, _ = generate_textured_scene_dataset(n_per_class=32, img_size=128, seed=1001)
-    test_imgs, test_labels, test_masks = generate_textured_scene_dataset(n_per_class=16, img_size=128, seed=2002)
+    test_imgs, test_labels, test_masks = generate_textured_scene_dataset(n_per_class=64, img_size=128, seed=2002)
     train_gpu = train_imgs.to(dev)
     n_train = int(train_gpu.shape[0])
 

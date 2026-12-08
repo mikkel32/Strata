@@ -231,31 +231,37 @@ def run_m58_race() -> None:
     torch.cuda.synchronize()
     ev_s, ev_e = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     base_samples, total_samples, paired_ovh = [], [], []
-    for _ in range(10):
-        # Symmetric ABBA paired measurement cancels GPU boost-clock thermal drift!
+    reps_pair = 2
+    for _ in range(11):
+        # Symmetric ABBA paired measurement (2 replays/sample, 11 odd trials for true median)
+        # cancels both GPU boost-clock thermal drift and single-launch Windows WDDM sync jitter!
         ev_s.record()
-        g_base.replay()
+        for _ in range(reps_pair):
+            g_base.replay()
         ev_e.record()
         torch.cuda.synchronize()
-        b0 = ev_s.elapsed_time(ev_e)
+        b0 = ev_s.elapsed_time(ev_e) / float(reps_pair)
 
         ev_s.record()
-        g_total.replay()
+        for _ in range(reps_pair):
+            g_total.replay()
         ev_e.record()
         torch.cuda.synchronize()
-        t0 = ev_s.elapsed_time(ev_e)
+        t0 = ev_s.elapsed_time(ev_e) / float(reps_pair)
 
         ev_s.record()
-        g_total.replay()
+        for _ in range(reps_pair):
+            g_total.replay()
         ev_e.record()
         torch.cuda.synchronize()
-        t1 = ev_s.elapsed_time(ev_e)
+        t1 = ev_s.elapsed_time(ev_e) / float(reps_pair)
 
         ev_s.record()
-        g_base.replay()
+        for _ in range(reps_pair):
+            g_base.replay()
         ev_e.record()
         torch.cuda.synchronize()
-        b1 = ev_s.elapsed_time(ev_e)
+        b1 = ev_s.elapsed_time(ev_e) / float(reps_pair)
 
         b_avg = 0.5 * (b0 + b1)
         t_avg = 0.5 * (t0 + t1)

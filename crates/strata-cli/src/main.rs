@@ -35,7 +35,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "-V" | "--version" | "version" => {
-            println!("strata 1.0.1 (Strata 10.0 — Battle-Tested)");
+            println!("strata 1.1.0 (Strata 11.0 — Project SINGULARITY)");
             ExitCode::SUCCESS
         }
         "check" => cmd_check(&args[1..]),
@@ -71,7 +71,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata 1.0.1 (Strata 10.0 — Battle-Tested)
+strata 1.1.0 (Strata 11.0 — Project SINGULARITY)
 
 USAGE:
     strata check <file.str>                                           Parse, check, and verify TensorIR

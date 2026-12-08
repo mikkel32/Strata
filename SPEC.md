@@ -1209,3 +1209,10 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - **S3:** Real `Qwen2.5-1.5B` `FWHT`-KV (`3.70×–1,100×` Q4 MSE cut) + 256K (`0.0250 GiB`) & 1M (`0.0626 GiB`) `100%` Rank `#1` needle retrieval (`0` bit errors, `0 B` aliased).
   - **S4:** `SoloZeRO` `1.627B` in `1.197 GiB` (PyTorch OOM `22.27 GiB`), `BitTune` `4.71×` vs PEFT, `7.01B` in `1.999 GiB`, `1.57B` `BasisMoE` (`val_ppl 4175 -> 3154`), `strata draft-fit` (`342.2 tok/s`, `1.63×`, `0 B` aliased).
   - **S5:** Pure `.str` `@vram_budget` (`3,648 -> 704.0 KiB`, `5.18×`, `3.58e-7` err) + one-line `torch.compile(backend="strata")` `1.586B` in `0.729 GiB` (vs PyTorch `22.47 GiB` OOM, `0.00e0` drift, `0 B` aliased).
+
+### 10.28 Cloud Mega-Scale Harness & `Strata v1.1.0` Release Graduation (Milestone 76)
+- **Cloud Singularity Suite (`tools/strata_cloud_arena.py --suite singularity`, `tools/bench_qwen4_cloud.py --suite singularity`):**
+  - Extends turnkey cloud orchestration to **NVIDIA L4 (24 GB `sm_89`)** (`strata_torch-1.1.0-py3-none-manylinux_2_17_x86_64.whl` wheel build, M45–M75 arena, 7B–14B `SoloZeRO` + `BitTune` training on a single 24 GB L4, and `BitPlane` + `LayerPipe` oversized 70B inference) and **A100/H100/B200/RTX 5090** (real `Qwen4-35B-A3B` + `BitPlane`/`DFlash 2` + `FWHT-KV` + `strata draft-fit` vs vLLM/`llama.cpp`), verified via `--suite singularity --local-check --dry-run` in `tools/gate.py`.
+- **`Strata v1.1.0` Release Artifacts (`dist/`):**
+  - Cleanly bumped all 15 workspace crates, `strata-torch`, VS Code extension (`strata-lang`), CLI (`strata`), and `strata-serve` to **`1.1.0`**.
+  - Rebuilt, SHA-256 verified, and live-installed Windows `v1.1.0` artifacts in `dist/` (`strata.exe`, `strata-serve.exe`, `strata-lsp.exe`, `strata_py.dll`, `strata_torch-1.1.0-py3-none-win_amd64.whl` bundling all 18 Python modules including `solo_zero.py` and `bittune.py`, `strata-lang-1.1.0.vsix`, `SHA256SUMS.txt`).

@@ -140,13 +140,17 @@ def main() -> int:
             o = st.flash_attention_tc(q1, k1, v1, causal=True)
             o.backward(do)
 
-        # Interleave 3 trials and take medians to remove Windows WDDM boost/preemption jitter.
+        # Interleave 5 symmetric ABBA paired trials to eliminate Windows WDDM boost/preemption jitter.
         pt_trials, st_trials = [], []
-        for _ in range(3):
-            pt_trials.append(bench_cuda(pt_step, warmup=6, iters=20))
-            st_trials.append(bench_cuda(st_step, warmup=6, iters=20))
-        t_pt = sorted(pt_trials)[1]
-        t_st = sorted(st_trials)[1]
+        for _ in range(5):
+            p0 = bench_cuda(pt_step, warmup=6, iters=30)
+            s0 = bench_cuda(st_step, warmup=6, iters=30)
+            s1 = bench_cuda(st_step, warmup=6, iters=30)
+            p1 = bench_cuda(pt_step, warmup=6, iters=30)
+            pt_trials.append(0.5 * (p0 + p1))
+            st_trials.append(0.5 * (s0 + s1))
+        t_pt = sorted(pt_trials)[len(pt_trials) // 2]
+        t_st = sorted(st_trials)[len(st_trials) // 2]
         sp = t_pt / t_st
         fa_results.append({"shape": f"B={b},T={t},H={h},D={d}", "pt_ms": round(t_pt, 3), "strata_ms": round(t_st, 3), "speedup": round(sp, 3)})
         print(f"  [RACE] FA4 Fwd+Bwd B={b} T={t:4d} H={h} D={d:3d}: PyTorch SDPA={t_pt:.3f} ms | Strata FA4={t_st:.3f} ms ({sp:.2f}x)")

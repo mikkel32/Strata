@@ -119,6 +119,7 @@ def build_qwen4_plan(
     model_path: str | None = None,
     dflash2_path: str | None = None,
     skip_build: bool = False,
+    suite: str = "default",
 ) -> list[dict[str, Any]]:
     plan: list[dict[str, Any]] = []
     if not skip_build:
@@ -170,6 +171,37 @@ def build_qwen4_plan(
         ("audit_53d_quality", "Live M53 Zero-Quality-Sacrifice Audit (0.00e0 Zip/Rollback, KL<0.015, 1M Needles)", "bench/qwen4_quality_audit.py"),
     ]:
         plan.append({"id": step_id, "desc": desc, "cmd": [python_exe, script]})
+
+    if suite == "singularity":
+        for test_name, desc in [
+            ("m68_bitplane_self_spec", "M68 Exact Bit-Plane Self-Speculation & Residual DMA"),
+            ("m69_layerpipe_hotcold_nvme", "M69 LayerPipe Compressed PCIe + Hot-Neuron AVX2 + Async NVMe"),
+            ("m70_cross_spec_and_draft_fit", "M70 Cross-Model Speculative Engine & strata draft-fit Auto-Distiller"),
+            ("m71_fwht_tiered_kv", "M71 FWHT-Rotated 2-Bit/4-Bit Paged KV & 256K-1M Lossless Sparse Paging"),
+            ("m75_singularity_crucible", "M75 Real Qwen2.5 + Distinct-40L Qwen4-35B-A3B Multi-Tier v2 (0 B Aliased)"),
+        ]:
+            plan.append(
+                {
+                    "id": f"rust_{test_name}",
+                    "desc": desc,
+                    "cmd": ["cargo", "test", "--release", "-p", "strata-cli", "--test", test_name, "--", "--test-threads=1"],
+                }
+            )
+        plan.append(
+            {
+                "id": "singularity_crucible_v11",
+                "desc": f"M75 Strata v1.1.0 Singularity Crucible ({prof.residency_mode}, 500-1,000+ TPS cloud target vs vLLM/llama.cpp)",
+                "cmd": [python_exe, "bench/singularity_crucible_v11.py"],
+            }
+        )
+        if prof.vram_gib >= 20.0:
+            plan.append(
+                {
+                    "id": "singularity_cloud_7b_14b_solo_zero",
+                    "desc": f"M76 Cloud 7B-14B Training via SoloZeRO + Reversible AD + BitTune on {prof.gpu_name}",
+                    "cmd": [python_exe, "bench/suites/race_m72_solo_zero.py"],
+                }
+            )
     return plan
 
 
@@ -191,7 +223,7 @@ def render_qwen4_report(prof: Qwen4CloudProfile, logs: list[dict[str, Any]]) -> 
     return "\n".join(lines)
 
 
-def run_local_check(python_exe: str) -> int:
+def run_local_check(python_exe: str, suite: str = "default") -> int:
     required = [
         "bench/suites/race_m49_qwen4_kernels.py",
         "bench/suites/race_m50_decode_moe_sampler.py",
@@ -199,10 +231,19 @@ def run_local_check(python_exe: str) -> int:
         "bench/suites/race_m52_serve_e2e.py",
         "bench/suites/race_m53_qwen4_crucible.py",
         "bench/qwen4_quality_audit.py",
+        "bench/singularity_crucible_v11.py",
+        "bench/suites/race_m72_solo_zero.py",
+        "bench/train_singularity_1b.py",
+        "bench/suites/race_m74_vram_virtualize.py",
         "crates/strata-cli/tests/m49_qwen4_core_kernels.rs",
         "crates/strata-cli/tests/m50_w4a16_sampler_hetero.rs",
         "crates/strata-cli/tests/m51_dflash2_spec_megakernel.rs",
         "crates/strata-cli/tests/m52_loader_pack_serve.rs",
+        "crates/strata-cli/tests/m68_bitplane_self_spec.rs",
+        "crates/strata-cli/tests/m69_layerpipe_hotcold_nvme.rs",
+        "crates/strata-cli/tests/m70_cross_spec_and_draft_fit.rs",
+        "crates/strata-cli/tests/m71_fwht_tiered_kv.rs",
+        "crates/strata-cli/tests/m75_singularity_crucible.rs",
     ]
     missing = [r for r in required if not (ROOT / r).is_file()]
     if missing:
@@ -219,21 +260,23 @@ def run_local_check(python_exe: str) -> int:
     assert p_5090.residency_mode == "full-vram-32gb-w4w5-dflash2" and p_5090.use_pdl
     assert p_h100.residency_mode == "full-vram-80gb-bf16-w4w5-pdl" and p_h100.use_pdl
 
-    plan = build_qwen4_plan(p_l4, python_exe)
-    assert len(plan) >= 12
+    plan = build_qwen4_plan(p_l4, python_exe, suite=suite)
+    min_steps = 18 if suite == "singularity" else 12
+    assert len(plan) >= min_steps, f"expected >= {min_steps} steps for suite={suite}, got {len(plan)}"
     md = render_qwen4_report(p_l4, [{"id": s["id"], "desc": s["desc"], "status": "DRY_RUN", "elapsed_s": 0.0} for s in plan])
     assert "# Strata 9.0 — Qwen4-35B-A3B Cloud Benchmark Report" in md
     print(
-        f"OK: bench_qwen4_cloud --local-check verified ({len(required)} assets, 4 GPU residency tiers [8GB/L4-24GB/5090-32GB/H100-80GB], {len(plan)} steps)",
+        f"OK: bench_qwen4_cloud --local-check verified (suite={suite}, {len(required)} assets, 4 GPU residency tiers [8GB/L4-24GB/5090-32GB/H100-80GB], {len(plan)} steps)",
         flush=True,
     )
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Strata 9.0 Turnkey Cloud Qwen4-35B-A3B Runner")
+    ap = argparse.ArgumentParser(description="Strata v1.1.0 Turnkey Cloud Qwen4-35B-A3B & Singularity Runner")
     ap.add_argument("--dry-run", action="store_true", help="Print detected GPU profile & plan as JSON")
     ap.add_argument("--local-check", action="store_true", help="Validate all scripts, residency tiers & renderer locally")
+    ap.add_argument("--suite", default="default", choices=["default", "singularity"], help="Benchmark suite (default or singularity)")
     ap.add_argument("--model", type=str, default=None, help="Optional real HuggingFace/GGUF checkpoint to pack")
     ap.add_argument("--dflash2", type=str, default=None, help="Optional real RadixArk DFlash 2 checkpoint")
     ap.add_argument("--skip-build", action="store_true", help="Skip cargo build --release")
@@ -245,12 +288,19 @@ def main(argv: list[str] | None = None) -> int:
     python_exe = args.python or (str(venv_py) if venv_py.is_file() else sys.executable)
 
     if args.local_check:
-        rc = run_local_check(python_exe)
+        rc = run_local_check(python_exe, suite=args.suite)
         if rc != 0 or not args.dry_run:
             return rc
 
     prof = probe_qwen4_env(python_exe)
-    plan = build_qwen4_plan(prof, python_exe, model_path=args.model, dflash2_path=args.dflash2, skip_build=args.skip_build)
+    plan = build_qwen4_plan(
+        prof,
+        python_exe,
+        model_path=args.model,
+        dflash2_path=args.dflash2,
+        skip_build=args.skip_build,
+        suite=args.suite,
+    )
 
     if args.dry_run:
         print(json.dumps({"mode": "dry-run", "profile": asdict(prof), "steps": plan}, indent=2), flush=True)

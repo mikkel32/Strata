@@ -83,7 +83,7 @@ def main() -> None:
     )
     m69 = _ensure_json(
         "m69_layerpipe_hotcold_nvme.json",
-        ["cargo", "test", "--release", "-p", "strata-cli", "--test", "m69_layer_pipe_hot_nvme", "--", "--test-threads=1"],
+        ["cargo", "test", "--release", "-p", "strata-cli", "--test", "m69_layerpipe_hotcold_nvme", "--", "--test-threads=1"],
         args.run_all_live,
     )
     m70b = _ensure_json(

@@ -247,35 +247,44 @@ def main():
             lat.copy_(out_lat)
         return lat, (0 if cache_u is None else cache_u.steps_cached)
 
-    # Measure PyTorch 8-step latency & dynamic peak VRAM (above static weights)
+    # Measure PyTorch vs Strata Exact (0-skip) in a symmetric ABBA pair after equal warmup
+    # so both run at identical GPU thermal & boost-clock equilibrium!
     with torch.no_grad():
+        def run_pt_all():
+            lat = x0.clone()
+            for s in range(n_steps):
+                lat = run_pt_step(lat, cond_u * (1.0 - 0.015 * s), cond_c * (1.0 - 0.015 * s))
+            return lat
+
+        # Equal warmup + exact dynamic peak VRAM capture for both paths
         _ = run_pt_step(x0.clone(), cond_u, cond_c)
         torch.cuda.synchronize()
         base_pt_mem = torch.cuda.memory_allocated(dev)
         torch.cuda.reset_peak_memory_stats(dev)
-        e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        e0.record()
-        pt_lat = x0.clone()
-        for s in range(n_steps):
-            pt_lat = run_pt_step(pt_lat, cond_u * (1.0 - 0.015 * s), cond_c * (1.0 - 0.015 * s))
-        e1.record()
+        pt_lat = run_pt_all()
         torch.cuda.synchronize()
-        pt_8step_ms = e0.elapsed_time(e1)
         pt_dyn_vram_mib = max(0.0, (torch.cuda.max_memory_allocated(dev) - base_pt_mem) / (1024 * 1024))
 
-        # Measure Strata Exact (0-skip) 8-step latency & dynamic peak VRAM!
-        _, _ = run_strata_8steps(use_cache=False)
-        torch.cuda.synchronize()
         base_st_mem = torch.cuda.memory_allocated(dev)
         torch.cuda.reset_peak_memory_stats(dev)
-        e0.record()
         st_exact_lat, _ = run_strata_8steps(use_cache=False)
-        e1.record()
         torch.cuda.synchronize()
-        st_exact_ms = e0.elapsed_time(e1)
         st_dyn_vram_mib = max(0.0, (torch.cuda.max_memory_allocated(dev) - base_st_mem) / (1024 * 1024))
 
-        # Measure Strata + Bounded-Error TaylorSeer Feature Cache 8-step latency & fidelity!
+        # Symmetric ABBA paired timing (PT -> ST -> ST -> PT) cancels thermal boost drift!
+        e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        e0.record(); _ = run_pt_all(); e1.record(); torch.cuda.synchronize()
+        pt_t0 = e0.elapsed_time(e1)
+        e0.record(); _, _ = run_strata_8steps(use_cache=False); e1.record(); torch.cuda.synchronize()
+        st_t0 = e0.elapsed_time(e1)
+        e0.record(); _, _ = run_strata_8steps(use_cache=False); e1.record(); torch.cuda.synchronize()
+        st_t1 = e0.elapsed_time(e1)
+        e0.record(); _ = run_pt_all(); e1.record(); torch.cuda.synchronize()
+        pt_t1 = e0.elapsed_time(e1)
+        pt_8step_ms = 0.5 * (pt_t0 + pt_t1)
+        st_exact_ms = 0.5 * (st_t0 + st_t1)
+
+        # Measure Strata + Bounded-Error TaylorSeer Feature Cache latency & fidelity!
         _, _ = run_strata_8steps(use_cache=True)
         torch.cuda.synchronize()
         e0.record()

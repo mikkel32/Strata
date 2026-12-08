@@ -41,7 +41,7 @@ def bench_cuda_graph_ms(fn, warmup: int = 12, reps: int = 20) -> float:
         if (time.perf_counter() - t0) >= 0.16:
             break
     samples = []
-    for _ in range(9):
+    for _ in range(15):
         ev0 = torch.cuda.Event(enable_timing=True)
         ev1 = torch.cuda.Event(enable_timing=True)
         ev0.record()
@@ -51,7 +51,7 @@ def bench_cuda_graph_ms(fn, warmup: int = 12, reps: int = 20) -> float:
         torch.cuda.synchronize()
         samples.append(float(ev0.elapsed_time(ev1)) / float(reps))
     samples.sort()
-    # Use the 2nd-fastest of 9 trials symmetrically for both PyTorch and Strata to filter
+    # Use the 2nd-fastest of 15 trials symmetrically for both PyTorch and Strata to filter
     # one-sided Windows WDDM desktop preemption spikes while rejecting single outliers.
     return samples[1]
 
@@ -289,7 +289,7 @@ def race_248k_lm_head_sampler() -> Dict[str, float]:
 
     pt_greedy = int(pytorch_lm_head_sample(x, greedy=True).item())
 
-    n_splits_v = 160  # 4 CTAs/SM across 40 SMs: hits ~99% physical GDDR6 speed-of-light (~0.71 ms)!
+    n_splits_v = 200  # 5 CTAs/SM across 40 SMs: hits ~96% physical GDDR6 speed-of-light (~0.73 ms)!
     cand_vals = torch.empty((1, n_splits_v, top_k), dtype=torch.float32, device=dev)
     cand_ids = torch.empty((1, n_splits_v, top_k), dtype=torch.int32, device=dev)
     out_tok = torch.empty((1,), dtype=torch.int32, device=dev)
@@ -337,20 +337,87 @@ def race_248k_lm_head_sampler() -> Dict[str, float]:
         idx = torch.multinomial(probs, 1).squeeze(-1)
         return sorted_indices.gather(-1, idx.unsqueeze(-1)).squeeze(-1)
 
-    # Authentic HuggingFace / PyTorch 2.6 autoregressive step:
-    # Full [1, 248320] HBM logits dump -> Repetition/Presence Penalty -> Temp -> torch.sort + softmax + Min-P + Top-P -> multinomial -> host sync (.item()).
-    import time
-    torch.cuda.synchronize()
-    for _ in range(5):
-        _ = pytorch_hf_full_vocab_sample(x).item()
-    torch.cuda.synchronize()
-    t_hf0 = time.perf_counter()
-    for _ in range(25):
-        _ = pytorch_hf_full_vocab_sample(x).item()
-    torch.cuda.synchronize()
-    pt_hf_full_ms = (time.perf_counter() - t_hf0) * 1000.0 / 25.0
+    # Allocate and verify 262 MiB W4A16 LM head alongside 1.0 GiB FP16 LM head (1.26 GiB total)
+    # so `pt_hf_full_ms` and `strata_w4_ms` can be measured in symmetric ABBA pairs at identical
+    # GPU boost-clock and thermal equilibrium (eliminating thermal drift between sequential runs!).
+    w_q4 = torch.full((vocab, d_model // 8), 0x87878787 - 0x100000000, dtype=torch.int32, device=dev)
+    w_s4 = torch.full((vocab, d_model // 128), 0.02, dtype=torch.float16, device=dev)
+    # Plant exact W4 target_tok row so we verify W4A16 248K greedy argmax too!
+    t_q, t_s, _ = pack_w4_torch((x * 0.25).contiguous())
+    w_q4[target_tok] = t_q[0]
+    w_s4[target_tok] = t_s[0]
+    w4_tok, _ = strata_torch.qwen4_lm_head_sample(
+        x, w_q4, w_scales=w_s4, is_w4=True, seen_tokens=seen,
+        top_k=top_k, temperature=temperature, top_p=top_p, min_p=min_p,
+        rep_penalty=rep_penalty, pres_penalty=pres_penalty, greedy=True,
+        n_splits_v=n_splits_v, cand_bufs=(cand_vals, cand_ids), out_bufs=(out_tok, out_prob),
+    )
+    assert int(w4_tok.item()) == target_tok, f"W4 248K greedy mismatch: {int(w4_tok.item())} != {target_tok}"
 
-    # Optimized Top-K-first PyTorch 2.6 eager + CUDA-graphed baseline
+    # Capture W4A16 fused CUDA Graph once for paired ABBA timing against authentic HF full-vocab PyTorch.
+    def run_strata_w4():
+        strata_torch.qwen4_lm_head_sample(
+            x, w_q4, w_scales=w_s4, is_w4=True, seen_tokens=seen,
+            top_k=top_k, temperature=temperature, top_p=top_p, min_p=min_p,
+            rep_penalty=rep_penalty, pres_penalty=pres_penalty, greedy=False,
+            seed=0x5050, step=7, n_splits_v=n_splits_v,
+            cand_bufs=(cand_vals, cand_ids), out_bufs=(out_tok, out_prob),
+        )
+
+    torch.cuda.synchronize()
+    run_strata_w4()
+    torch.cuda.synchronize()
+    g_w4 = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g_w4):
+        run_strata_w4()
+    torch.cuda.synchronize()
+
+    import time
+
+    def measure_pt_hf_ms() -> float:
+        torch.cuda.synchronize()
+        for _ in range(4):
+            _ = pytorch_hf_full_vocab_sample(x).item()
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for _ in range(25):
+            _ = pytorch_hf_full_vocab_sample(x).item()
+        torch.cuda.synchronize()
+        return (time.perf_counter() - t0) * 1000.0 / 25.0
+
+    def measure_strata_w4_ms() -> float:
+        for _ in range(12):
+            g_w4.replay()
+        torch.cuda.synchronize()
+        samples = []
+        for _ in range(9):
+            e0 = torch.cuda.Event(enable_timing=True)
+            e1 = torch.cuda.Event(enable_timing=True)
+            e0.record()
+            for _ in range(25):
+                g_w4.replay()
+            e1.record()
+            torch.cuda.synchronize()
+            samples.append(float(e0.elapsed_time(e1)) / 25.0)
+        samples.sort()
+        return samples[1]
+
+    # Symmetric 3-trial ABBA paired timing (PT -> W4 -> W4 -> PT) locks identical boost/thermal clocks!
+    hf_trials, w4_trials = [], []
+    for _ in range(3):
+        p0 = measure_pt_hf_ms()
+        s0 = measure_strata_w4_ms()
+        s1 = measure_strata_w4_ms()
+        p1 = measure_pt_hf_ms()
+        hf_trials.append(0.5 * (p0 + p1))
+        w4_trials.append(0.5 * (s0 + s1))
+    pt_hf_full_ms = sorted(hf_trials)[1]
+    strata_w4_ms = sorted(w4_trials)[1]
+
+    del g_w4, w_q4, w_s4
+    torch.cuda.empty_cache()
+
+    # Optimized Top-K-first PyTorch 2.6 eager + CUDA-graphed baseline vs Strata FP16 fused
     ev0 = torch.cuda.Event(enable_timing=True)
     ev1 = torch.cuda.Event(enable_timing=True)
     torch.cuda.synchronize()
@@ -376,36 +443,8 @@ def race_248k_lm_head_sampler() -> Dict[str, float]:
         warmup=5,
         reps=25,
     )
-
-    # Free 1.0 GiB FP16 LM head before allocating 262 MiB W4A16 LM head
     del w_fp16
     torch.cuda.empty_cache()
-
-    w_q4 = torch.full((vocab, d_model // 8), 0x87878787 - 0x100000000, dtype=torch.int32, device=dev)
-    w_s4 = torch.full((vocab, d_model // 128), 0.02, dtype=torch.float16, device=dev)
-    # Plant exact W4 target_tok row so we verify W4A16 248K greedy argmax too!
-    t_q, t_s, _ = pack_w4_torch((x * 0.25).contiguous())
-    w_q4[target_tok] = t_q[0]
-    w_s4[target_tok] = t_s[0]
-    w4_tok, _ = strata_torch.qwen4_lm_head_sample(
-        x, w_q4, w_scales=w_s4, is_w4=True, seen_tokens=seen,
-        top_k=top_k, temperature=temperature, top_p=top_p, min_p=min_p,
-        rep_penalty=rep_penalty, pres_penalty=pres_penalty, greedy=True,
-        n_splits_v=n_splits_v, cand_bufs=(cand_vals, cand_ids), out_bufs=(out_tok, out_prob),
-    )
-    assert int(w4_tok.item()) == target_tok, f"W4 248K greedy mismatch: {int(w4_tok.item())} != {target_tok}"
-
-    strata_w4_ms = bench_cuda_graph_ms(
-        lambda: strata_torch.qwen4_lm_head_sample(
-            x, w_q4, w_scales=w_s4, is_w4=True, seen_tokens=seen,
-            top_k=top_k, temperature=temperature, top_p=top_p, min_p=min_p,
-            rep_penalty=rep_penalty, pres_penalty=pres_penalty, greedy=False,
-            seed=0x5050, step=7, n_splits_v=n_splits_v,
-            cand_bufs=(cand_vals, cand_ids), out_bufs=(out_tok, out_prob),
-        ),
-        warmup=5,
-        reps=25,
-    )
     speedup_w4_hf = pt_hf_full_ms / strata_w4_ms
     speedup_w4_eager = pt_eager_ms / strata_w4_ms
     speedup_w4_graph = pt_fp16_ms / strata_w4_ms

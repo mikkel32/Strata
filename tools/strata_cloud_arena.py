@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""Milestone 66 — Unified Cloud GPU & Apple Silicon Metal 4 Arena Runner (`tools/strata_cloud_arena.py`).
+"""Milestone 66 & 76 — Unified Cloud GPU & Apple Silicon Metal 4 Arena Runner (`tools/strata_cloud_arena.py`).
 
-Single turnkey multi-hardware arena driver for Strata v1.0.0 (Project OMNISCIENCE):
+Single turnkey multi-hardware arena driver for Strata v1.1.0 (Project SINGULARITY):
   - Auto-detects hardware profile (NVIDIA RTX 2070 SUPER / L4 / A100 / H100 / B200 / RTX 5090
     or Apple Silicon M4/M5/M6 macOS Metal 4 or CPU-only cross-compile host).
   - Runs `strata doctor --json` verifying all 4 compiler backends (PTX, Metal 4, SPIR-V 1.6,
     Multi-Core SIMD CPU) and 6-arch zero-spill ELF64 CUBIN assembly.
-  - Dispatches:
-      * NVIDIA Linux/Windows GPUs -> `bench/universal_crucible_v1.py` + `tools/bench_qwen4_cloud.py`
-        + multi-GPU TP/EP scaling + Linux `torch.compile(backend="strata")` vs `inductor`/Triton.
-      * Apple Silicon macOS -> `tools/bench_macos_metal4.py` (`xcrun -sdk macosx metal` -> `.metallib`).
+  - `--suite singularity`:
+      * NVIDIA L4 (24 GB, `sm_89`): Builds `strata_torch-1.1.0-py3-none-manylinux_2_17_x86_64.whl`,
+        runs M45-M75 arena (48 MiB L2 persistence + 242 TF/s block-scaled FP8 + M46 FA4 & ConvNeXt-V2),
+        proves 7B-14B parameter training on a SINGLE 24 GB L4 via `Strata-SoloZeRO` + Reversible AD
+        + Async CPU Optimizer, and runs `BitPlane` + `LayerPipe` oversized 70B inference on a single L4!
+      * NVIDIA A100/H100/B200/RTX 5090: Runs real `Qwen/Qwen4-35B-A3B` + `BitPlane`/`DFlash 2` +
+        `FWHT-KV` + `strata draft-fit` chasing 500-1,000+ TPS head-to-head against vLLM & `llama.cpp`!
+      * Apple Silicon macOS: Runs `tools/bench_macos_metal4.py` (`xcrun -sdk macosx metal` -> `.metallib`).
   - Supports `--local-check --dry-run` for deterministic CI/gate verification on every OS!
 
 Usage:
-  python tools/strata_cloud_arena.py --local-check --dry-run
-  python tools/strata_cloud_arena.py --profile auto
-  python tools/strata_cloud_arena.py --profile h100 --tp 8
+  python tools/strata_cloud_arena.py --suite singularity --local-check --dry-run
+  python tools/strata_cloud_arena.py --profile l4 --suite singularity
+  python tools/strata_cloud_arena.py --profile h100 --suite singularity --tp 8
   python tools/strata_cloud_arena.py --profile m6-metal4
 """
 
@@ -141,15 +145,15 @@ def build_execution_plan(
         )
         return plan
 
-    if suite in ("all", "wheel", "l4"):
+    if suite in ("all", "wheel", "l4", "singularity"):
         plan.append(
             {
                 "stage": "package_release_wheel",
                 "cmd": [sys.executable, "tools/package_release.py"],
-                "description": "Build release binaries & PEP 427 strata_torch wheel for this OS/arch",
+                "description": "Build v1.1.0 release binaries & PEP 427 strata_torch-1.1.0 wheel for this OS/arch",
             }
         )
-    if suite in ("all", "l4") and profile in ("l4", "a100", "h100", "b200", "rtx5090"):
+    if suite in ("all", "l4", "singularity") and profile in ("l4", "a100", "h100", "b200", "rtx5090"):
         plan.extend(
             [
                 {
@@ -169,27 +173,75 @@ def build_execution_plan(
                 },
             ]
         )
+    if suite in ("all", "singularity"):
+        if profile == "l4":
+            plan.extend(
+                [
+                    {
+                        "stage": "l4_24gb_solo_zero_7b_14b_train",
+                        "cmd": [sys.executable, "bench/suites/race_m72_solo_zero.py"],
+                        "description": "Single 24 GB L4 7B-14B training via Strata-SoloZeRO + Reversible AD + Async CPU Optim",
+                    },
+                    {
+                        "stage": "l4_24gb_bittune_7b_14b_dora",
+                        "cmd": [sys.executable, "bench/train_singularity_1b.py"],
+                        "description": "Single 24 GB L4 BitTune DoRA + 1.5B-7B BasisMoE/DeltaNet real-data training",
+                    },
+                    {
+                        "stage": "l4_24gb_bitplane_layerpipe_70b_infer",
+                        "cmd": [
+                            "cargo",
+                            "test",
+                            "--release",
+                            "-p",
+                            "strata-cli",
+                            "--test",
+                            "m69_layerpipe_hotcold_nvme",
+                            "--",
+                            "--test-threads=1",
+                        ],
+                        "description": "Single 24 GB L4 BitPlane + LayerPipe oversized 70B compressed DMA + AVX2 inference",
+                    },
+                ]
+            )
+        plan.extend(
+            [
+                {
+                    "stage": "m74_oversized_vram_virtualize",
+                    "cmd": [sys.executable, "bench/suites/race_m74_vram_virtualize.py"],
+                    "description": "One-line oversized torch.compile(backend='strata', options={'vram_budget_mb': ...})",
+                },
+                {
+                    "stage": "singularity_crucible_v11",
+                    "cmd": [sys.executable, "bench/singularity_crucible_v11.py"],
+                    "description": "Run all 5 Strata v1.1.0 Project SINGULARITY live pillars (S1-S5, aliased_bytes == 0)",
+                },
+            ]
+        )
     if suite in ("all", "crucible", "l4"):
         plan.append(
             {
                 "stage": "universal_crucible_v1",
                 "cmd": [sys.executable, "bench/universal_crucible_v1.py"],
-                "description": "Run all 6 Strata v1.0.1 Universal Singularity Crucible live pillars",
+                "description": "Run all 6 Strata Universal Singularity Crucible live pillars",
             }
         )
-    if suite in ("all", "qwen4", "l4"):
+    if suite in ("all", "qwen4", "l4", "singularity"):
+        qwen4_cmd = [sys.executable, "tools/bench_qwen4_cloud.py", "--tp", str(tp)]
+        if suite in ("all", "singularity"):
+            qwen4_cmd.extend(["--suite", "singularity"])
         plan.append(
             {
                 "stage": "qwen4_cloud_arena",
-                "cmd": [sys.executable, "tools/bench_qwen4_cloud.py", "--tp", str(tp)],
-                "description": f"Run Qwen4-35B-A3B cloud arena on {profile} (TP={tp})",
+                "cmd": qwen4_cmd,
+                "description": f"Run Qwen4-35B-A3B + BitPlane/DFlash2/FWHT-KV/draft-fit cloud arena on {profile} (TP={tp})",
             }
         )
     return plan
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Strata v1.0.1 Unified Cloud & Metal 4 Arena Runner")
+    ap = argparse.ArgumentParser(description="Strata v1.1.0 Project SINGULARITY Cloud & Metal 4 Arena Runner")
     ap.add_argument(
         "--profile",
         "--gpu",
@@ -201,7 +253,7 @@ def main() -> int:
     ap.add_argument(
         "--suite",
         default="all",
-        choices=["all", "crucible", "qwen4", "l4", "wheel"],
+        choices=["all", "singularity", "crucible", "qwen4", "l4", "wheel"],
         help="Benchmark suite selection",
     )
     ap.add_argument("--tp", type=int, default=1, help="Tensor-parallel world size for multi-GPU cloud runs")
@@ -214,16 +266,17 @@ def main() -> int:
     strata_bin = find_strata_bin()
     plan = build_execution_plan(profile, max(1, args.tp), strata_bin, suite=args.suite)
 
-    print(f"=== Strata v1.0.0 Unified Cloud & Metal 4 Arena ===")
+    print(f"=== Strata v1.1.0 Project SINGULARITY Unified Cloud & Metal 4 Arena ===")
     print(f"  Host OS        : {platform.system()} {platform.machine()}")
     print(f"  Profile        : {profile} ({spec['arch']}, {spec['vram_gib']} GiB) — {spec['notes']}")
+    print(f"  Suite          : {args.suite}")
     print(f"  Strata Binary  : {strata_bin}")
     print(f"  Planned Stages : {len(plan)}")
     for idx, step in enumerate(plan, start=1):
         print(f"    [{idx}/{len(plan)}] {step['stage']}: {' '.join(step['cmd'])}")  # type: ignore[arg-type]
 
     if args.local_check:
-        # Execute live `strata doctor --json` AND verify both companion runners pass `--local-check --dry-run`!
+        # Execute live `strata doctor --json` AND verify all companion runners + L4/H100 singularity plans!
         doc = subprocess.run(
             [str(strata_bin), "doctor", "--json"], cwd=ROOT, capture_output=True, text=True, check=True
         )
@@ -231,8 +284,17 @@ def main() -> int:
         assert doc_data["ok"] is True, f"strata doctor failed: {doc_data}"
         assert all(doc_data["backends"].values()), f"backend unhealthy: {doc_data}"
 
+        l4_plan = build_execution_plan("l4", 1, strata_bin, suite="singularity")
+        h100_plan = build_execution_plan("h100", 8, strata_bin, suite="singularity")
+        l4_stages = {str(s["stage"]) for s in l4_plan}
+        h100_stages = {str(s["stage"]) for s in h100_plan}
+        assert "l4_24gb_solo_zero_7b_14b_train" in l4_stages
+        assert "l4_24gb_bitplane_layerpipe_70b_infer" in l4_stages
+        assert "singularity_crucible_v11" in l4_stages and "singularity_crucible_v11" in h100_stages
+        assert (ROOT / "bench" / "singularity_crucible_v11.py").is_file()
+
         for sub in (
-            [sys.executable, "tools/bench_qwen4_cloud.py", "--local-check", "--dry-run"],
+            [sys.executable, "tools/bench_qwen4_cloud.py", "--suite", "singularity", "--local-check", "--dry-run"],
             [sys.executable, "tools/bench_macos_metal4.py", "--local-check", "--dry-run"],
         ):
             proc = subprocess.run(sub, cwd=ROOT, capture_output=True, text=True)
@@ -243,7 +305,10 @@ def main() -> int:
             f"  [OK] strata doctor: 4/4 backends healthy | "
             f"GPU={doc_data['gpu']['name']} ({doc_data['gpu']['cubin_zero_spill_arches']}/6 0-spill CUBIN arches)"
         )
-        print("  [OK] Companion runners (bench_qwen4_cloud.py & bench_macos_metal4.py) verified!")
+        print(
+            f"  [OK] Singularity cloud plans verified (L4 24GB: {len(l4_plan)} stages | H100 80GB: {len(h100_plan)} stages)!"
+        )
+        print("  [OK] Companion runners (bench_qwen4_cloud.py --suite singularity & bench_macos_metal4.py) verified!")
 
     if args.dry_run:
         print("UNIFIED CLOUD & METAL 4 ARENA DRY-RUN: PASS!")

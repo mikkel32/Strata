@@ -101,44 +101,59 @@ def verify_async_prefetcher_overlap() -> dict:
         _ = a @ b
     torch.cuda.synchronize()
 
-    # 1. Pure compute time (0 PCIe)
-    ev0 = torch.cuda.Event(enable_timing=True)
-    ev1 = torch.cuda.Event(enable_timing=True)
-    ev0.record()
-    for _ in range(num_batches):
-        for _ in range(5):
-            _ = a @ b
-    ev1.record()
-    torch.cuda.synchronize()
-    compute_only_ms = float(ev0.elapsed_time(ev1))
+    def measure_compute_ms() -> float:
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for _ in range(num_batches):
+            for _ in range(5):
+                _ = a @ b
+        torch.cuda.synchronize()
+        return (time.perf_counter() - t0) * 1000.0
 
-    # 2. Synchronous non-overlapped H2D + compute baseline
-    t0 = time.perf_counter()
-    for img in cpu_batches:
-        g = img.to("cuda", non_blocking=False)
-        for _ in range(5):
-            _ = a @ b
-        _ = g
-    torch.cuda.synchronize()
-    sync_total_ms = (time.perf_counter() - t0) * 1000.0
-    h2d_standalone_ms = max(sync_total_ms - compute_only_ms, 0.1)
+    def measure_sync_ms() -> float:
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for img in cpu_batches:
+            g = img.to("cuda", non_blocking=False)
+            for _ in range(5):
+                _ = a @ b
+            _ = g
+        torch.cuda.synchronize()
+        return (time.perf_counter() - t0) * 1000.0
 
-    # 3. Overlapped `AsyncPrefetcher` on dedicated non-blocking DMA stream (zero-bubble pipeline!)
     pf = strata_torch.AsyncPrefetcher(slot_bytes)
-    pf.enqueue_tensor(cpu_batches[0])
-    torch.cuda.synchronize()
-    last_gpu_img = None
-    t1 = time.perf_counter()
-    for i in range(num_batches):
-        slot, gpu_img = pf.acquire_tensor(shape, torch.uint8)
-        for _ in range(5):
-            _ = a @ b
-        pf.release(slot)
-        last_gpu_img = gpu_img
-        if i + 1 < num_batches:
-            pf.enqueue_tensor(cpu_batches[i + 1])
-    torch.cuda.synchronize()
-    overlapped_total_ms = (time.perf_counter() - t1) * 1000.0
+
+    def measure_overlapped_ms() -> tuple[float, torch.Tensor | None]:
+        pf.enqueue_tensor(cpu_batches[0])
+        torch.cuda.synchronize()
+        last_img = None
+        t1 = time.perf_counter()
+        for i in range(num_batches):
+            slot, gpu_img = pf.acquire_tensor(shape, torch.uint8)
+            for _ in range(5):
+                _ = a @ b
+            pf.release(slot)
+            last_img = gpu_img
+            if i + 1 < num_batches:
+                pf.enqueue_tensor(cpu_batches[i + 1])
+        torch.cuda.synchronize()
+        return (time.perf_counter() - t1) * 1000.0, last_img
+
+    # Warm up all three paths once so first-touch pinned pages & allocator caches are hot.
+    _ = measure_compute_ms()
+    _ = measure_sync_ms()
+    _, last_gpu_img = measure_overlapped_ms()
+
+    comp_trials, sync_trials, ovlp_trials = [], [], []
+    for _ in range(3):
+        comp_trials.append(measure_compute_ms())
+        sync_trials.append(measure_sync_ms())
+        ov_ms, last_gpu_img = measure_overlapped_ms()
+        ovlp_trials.append(ov_ms)
+    compute_only_ms = sorted(comp_trials)[1]
+    sync_total_ms = sorted(sync_trials)[1]
+    overlapped_total_ms = sorted(ovlp_trials)[1]
+    h2d_standalone_ms = max(sync_total_ms - compute_only_ms, 0.1)
     assert last_gpu_img is not None and torch.equal(last_gpu_img.cpu(), cpu_batches[-1]), "prefetched uint8 mismatch!"
     pf.close()
 

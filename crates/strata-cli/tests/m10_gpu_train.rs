@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Mutex;
+
+static GPU_LOCK: Mutex<()> = Mutex::new(());
 
 use strata_cli::compile_source;
 use strata_codegen_cpu::run_function_value;
@@ -135,6 +138,7 @@ fn strata_run_device_cuda_matches_cpu_oracle_on_examples() {
     let Some(dev) = devs.first() else {
         return;
     };
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let session = CudaSession::new(dev.ordinal).expect("open CUDA session");
     let gpu_rep = run_function_gpu(&session, &module, "main", &[]).expect("GPU run matmul");
     assert!(
@@ -181,6 +185,7 @@ fn live_gpu_m10_step1_cpu_parity_and_shakespeare_60_step_training_with_safetenso
     let Some(dev) = devs.first() else {
         return;
     };
+    let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let session = CudaSession::new(dev.ordinal).expect("open CUDA session");
     let root = repo_root();
     let corpus_path = root.join("examples/data/shakespeare_corpus.txt");
