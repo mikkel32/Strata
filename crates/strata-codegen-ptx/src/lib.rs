@@ -62,6 +62,7 @@ mod emit_strata_zip;
 mod emit_superopt_tc;
 mod emit_t158;
 mod emit_t158_sparse;
+mod emit_ttt_bwd;
 mod emit_ttt_sram;
 mod emit_tunable_gemm;
 mod emit_varlen_vit_attn;
@@ -131,6 +132,7 @@ pub use emit_sm90::emit_hopper_sm90a_ptx;
 pub use emit_sm100::emit_blackwell_sm100a_ptx;
 pub use emit_strata_zip::emit_strata_zip_only_ptx;
 pub use emit_superopt_tc::emit_superopt_tc_gemm_ptx;
+pub use emit_ttt_bwd::emit_ttt_bwd_only_ptx;
 pub use emit_ttt_sram::{
     MUON_NS_A, MUON_NS_B, MUON_NS_C, MUON_NS_EPS, TTT_HEAD_DIM, emit_ttt_sram_only_ptx,
 };
@@ -189,6 +191,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_procedural_gemm::emit_procedural_gemm_kernels(target, &mut out);
     out.push('\n');
     emit_ttt_sram::emit_ttt_sram_kernels(target, &mut out);
+    out.push('\n');
+    emit_ttt_bwd::emit_ttt_bwd_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

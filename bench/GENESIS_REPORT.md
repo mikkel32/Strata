@@ -124,4 +124,20 @@ Keeping the entire 2-layer residual nonlinear fast-weight MLP/SwiGLU + momentum 
 | **`TTT-SwiGLU + Muon NS-2 (b=32, T=1024)`** | `77.80 ms` | **`5.653 ms`** | **`13.8×`** | **`5.96e-8` / `8.94e-8`** |
 | **Speculative Rollback (`512 KiB` / 32H) & `T = 131,072` $O(1)$ State** | — | **`9.99 us` (`18.92 us` Py) · `16.0 KiB/head`** | **`< 25 us`, `0.00e0`** | **`0 B` spills (`sm_75..sm_100a`)** |
 
-*(Milestones 84–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
+### Milestone 84 — Exact Second-Order Bilevel Meta-Gradients (`46.5 KiB` Static SRAM + $\sqrt{N}$ Strided Rematerialization)
+
+Compiling exact reverse-over-reverse second-order bilevel gradients `(dQ, dK, dV, d_eta, d_lambda, dState_in)` through nonlinear `SiLU`/`SwiGLU` inner backprop (`silu''`) and 2-step quintic Newton-Schulz orthogonalization (`D_sym = dB + dB^T`, `P = D_sym @ A`) inside **`46.5 KiB <= 48 KiB` static SRAM** (`crates/strata-codegen-ptx/src/emit_ttt_bwd.rs`, `0 B` spills across `sm_75..sm_100a`) with $\sqrt{N}$ strided checkpoint rematerialization and `strata::ttt_living_weights` / `StrataLivingWeights`:
+
+| Bilevel Training Config (`BH=32, T=512, D=32`, `bench/results/m84_ttt_bilevel.json`) | PyTorch `create_graph=True` | **Strata M83+M84 SRAM** | Speedup | Peak VRAM (Strata vs PyTorch) | VRAM Reduction |
+|---|---:|---:|---:|---:|---:|
+| **`MLP-SiLU + SGD-Mom (b=1, S=16)`** | `2,388.09 ms` | **`23.07 ms`** | **`103.53×`** | **`25.38 MiB` vs `412.31 MiB`** | **`16.25×`** |
+| **`MLP-SiLU + SGD-Mom (b=8, S=8)`** | `311.06 ms` | **`17.79 ms`** | **`17.48×`** | **`13.38 MiB` vs `75.23 MiB`** | **`5.62×`** |
+| **`SwiGLU + SGD-Mom (b=8, S=8)`** | `367.11 ms` | **`24.72 ms`** | **`14.85×`** | **`13.38 MiB` vs `74.99 MiB`** | **`5.61×`** |
+| **`MLP-SiLU + MuonNS2 (b=16, S=8)`** | `271.57 ms` | **`25.36 ms`** | **`10.71×`** | **`11.38 MiB` vs `104.22 MiB`** | **`9.16×`** |
+| **`SwiGLU + MuonNS2 (b=16, S=8)`** | `300.58 ms` | **`17.88 ms`** | **`16.81×`** | **`11.38 MiB` vs `103.97 MiB`** | **`9.14×`** |
+| **`SwiGLU + MuonNS2 (b=32, S=4)`** | `150.32 ms` | **`15.53 ms`** | **`9.68×`** | **`11.38 MiB` vs `64.68 MiB`** | **`5.69×`** |
+
+- **Live CUDA `torch.autograd.gradcheck`:** **PASS on ALL 6 inputs `(Q, K, V, eta, lam, state_in)` across ALL 4 modes** (`vs create_graph max_err = 7.15e-7 .. 1.91e-6`, FP64 CPU golden oracle parity `3.73e-9 .. 1.91e-6`).
+- **6-Arch `cuLink*` ELF64 CUBINs:** `sm_75, sm_80, sm_89, sm_90, sm_90a, sm_100a` ALL **`0 B` spills / `0 B` lmem / `0 B` stack** (`max_regs = 96..106`).
+
+*(Milestones 85–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*

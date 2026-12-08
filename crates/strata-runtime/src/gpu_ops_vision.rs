@@ -4440,6 +4440,7 @@ impl<'a> GpuKernelLib<'a> {
         act_mode: u32,
         opt_mode: u32,
         mu: f32,
+        ckpt_stride: u32,
     ) -> Result<(), RuntimeError> {
         if bh == 0 || seq_len == 0 {
             return Ok(());
@@ -4458,9 +4459,16 @@ impl<'a> GpuKernelLib<'a> {
         let mut p6 = out_f32.as_device_ptr();
         let mut p7 = state_out_ptr;
         let mut p8 = ckpt_ptr;
-        let (mut pbh, mut pt, mut pb, mut pact, mut popt, mut pmu) =
-            (bh, seq_len, b_ttt, act_mode, opt_mode, mu);
-        let mut params: [*mut c_void; 15] = [
+        let (mut pbh, mut pt, mut pb, mut pact, mut popt, mut pmu, mut pstr) = (
+            bh,
+            seq_len,
+            b_ttt,
+            act_mode,
+            opt_mode,
+            mu,
+            ckpt_stride.max(1),
+        );
+        let mut params: [*mut c_void; 16] = [
             (&mut p0 as *mut u64).cast(),
             (&mut p1 as *mut u64).cast(),
             (&mut p2 as *mut u64).cast(),
@@ -4476,6 +4484,7 @@ impl<'a> GpuKernelLib<'a> {
             (&mut pact as *mut u32).cast(),
             (&mut popt as *mut u32).cast(),
             (&mut pmu as *mut f32).cast(),
+            (&mut pstr as *mut u32).cast(),
         ];
         self.launch_vision(
             "strata_rt_ttt_living_fwd_d32",
@@ -4512,6 +4521,102 @@ impl<'a> GpuKernelLib<'a> {
             "strata_rt_ttt_state_copy_f32",
             (pn4.div_ceil(256), 1, 1),
             (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Milestone 84 — Exact Second-Order Bilevel Meta-Backward (`46.5 KiB` SRAM)
+    // -------------------------------------------------------------------------
+
+    /// M84 Single-Kernel `46.5 KiB` Static-SRAM Chunk-Checkpointed Exact Second-Order Bilevel
+    /// Meta-Backward for Nonlinear `TTT-MLP` (`SiLU`) & `TTT-SwiGLU` (`TTT-SGD-Mom` & `TTT-Muon`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ttt_living_bwd_d32_async(
+        &self,
+        q_f32: &DeviceBuffer,
+        k_f32: &DeviceBuffer,
+        v_f32: &DeviceBuffer,
+        eta_f32: &DeviceBuffer,
+        lambda_f32: &DeviceBuffer,
+        ckpt_f32: &DeviceBuffer,
+        dout_f32: &DeviceBuffer,
+        dstate_out_ptr: u64,
+        dq_f32: &DeviceBuffer,
+        dk_f32: &DeviceBuffer,
+        dv_f32: &DeviceBuffer,
+        deta_f32: &DeviceBuffer,
+        dlambda_f32: &DeviceBuffer,
+        dstate_in_ptr: u64,
+        w_scratch_f32: &DeviceBuffer,
+        bh: u32,
+        seq_len: u32,
+        b_ttt: u32,
+        act_mode: u32,
+        opt_mode: u32,
+        mu: f32,
+        ckpt_stride: u32,
+    ) -> Result<(), RuntimeError> {
+        if bh == 0 || seq_len == 0 {
+            return Ok(());
+        }
+        if b_ttt == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "ttt_living_bwd_d32_async requires b_ttt >= 1".to_string(),
+            ));
+        }
+        let mut p0 = q_f32.as_device_ptr();
+        let mut p1 = k_f32.as_device_ptr();
+        let mut p2 = v_f32.as_device_ptr();
+        let mut p3 = eta_f32.as_device_ptr();
+        let mut p4 = lambda_f32.as_device_ptr();
+        let mut p5 = ckpt_f32.as_device_ptr();
+        let mut p6 = dout_f32.as_device_ptr();
+        let mut p7 = dstate_out_ptr;
+        let mut p8 = dq_f32.as_device_ptr();
+        let mut p9 = dk_f32.as_device_ptr();
+        let mut p10 = dv_f32.as_device_ptr();
+        let mut p11 = deta_f32.as_device_ptr();
+        let mut p12 = dlambda_f32.as_device_ptr();
+        let mut p13 = dstate_in_ptr;
+        let mut p14 = w_scratch_f32.as_device_ptr();
+        let (mut pbh, mut pt, mut pb, mut pact, mut popt, mut pmu, mut pstr) = (
+            bh,
+            seq_len,
+            b_ttt,
+            act_mode,
+            opt_mode,
+            mu,
+            ckpt_stride.max(1),
+        );
+        let mut params: [*mut c_void; 22] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut p9 as *mut u64).cast(),
+            (&mut p10 as *mut u64).cast(),
+            (&mut p11 as *mut u64).cast(),
+            (&mut p12 as *mut u64).cast(),
+            (&mut p13 as *mut u64).cast(),
+            (&mut p14 as *mut u64).cast(),
+            (&mut pbh as *mut u32).cast(),
+            (&mut pt as *mut u32).cast(),
+            (&mut pb as *mut u32).cast(),
+            (&mut pact as *mut u32).cast(),
+            (&mut popt as *mut u32).cast(),
+            (&mut pmu as *mut f32).cast(),
+            (&mut pstr as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_ttt_living_bwd_d32",
+            (bh, 1, 1),
+            (128, 1, 1),
             &mut params,
         )
     }

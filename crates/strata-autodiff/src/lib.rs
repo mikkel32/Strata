@@ -1,3 +1,4 @@
+pub mod bilevel;
 pub mod error;
 pub mod remat;
 pub mod reversible;
@@ -5,6 +6,11 @@ pub mod trace;
 pub mod vjp;
 mod vjp_ops;
 
+pub use bilevel::{
+    BILEVEL_MUON_A, BILEVEL_MUON_B, BILEVEL_MUON_C, BILEVEL_MUON_EPS, BILEVEL_TTT_D,
+    BilevelTttConfig, BilevelTttGrads, BilevelTttPlan, plan_bilevel_ttt_remat,
+    ttt_living_bwd_cpu_f64, ttt_living_fwd_cpu_f64,
+};
 pub use error::AutodiffError;
 pub use remat::{RematPlan, SavedTensorInfo, simulate_saved_activation_hbm};
 pub use reversible::{

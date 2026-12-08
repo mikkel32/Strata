@@ -1,0 +1,148 @@
+{
+  "milestone": "M84",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "static_sram_bytes": 47616,
+  "gradcheck": {
+    "MLP-SiLU+SGD-Mom": {
+      "gradcheck_pass": true,
+      "create_graph_max_err": 1.9073486328125e-06,
+      "per_input_err": {
+        "dQ": 1.1920928955078125e-07,
+        "dK": 5.960464477539062e-07,
+        "dV": 3.5762786865234375e-07,
+        "dEta": 8.940696716308594e-07,
+        "dLam": 1.9073486328125e-06,
+        "dW0": 9.5367431640625e-07
+      }
+    },
+    "SwiGLU+SGD-Mom": {
+      "gradcheck_pass": true,
+      "create_graph_max_err": 7.152557373046875e-07,
+      "per_input_err": {
+        "dQ": 2.9802322387695312e-08,
+        "dK": 7.82310962677002e-08,
+        "dV": 5.960464477539063e-08,
+        "dEta": 5.364418029785156e-07,
+        "dLam": 4.76837158203125e-07,
+        "dW0": 7.152557373046875e-07
+      }
+    },
+    "MLP-SiLU+MuonNS2": {
+      "gradcheck_pass": true,
+      "create_graph_max_err": 1.430511474609375e-06,
+      "per_input_err": {
+        "dQ": 2.384185791015625e-07,
+        "dK": 7.748603820800781e-07,
+        "dV": 4.172325134277344e-07,
+        "dEta": 9.5367431640625e-07,
+        "dLam": 1.430511474609375e-06,
+        "dW0": 1.430511474609375e-06
+      }
+    },
+    "SwiGLU+MuonNS2": {
+      "gradcheck_pass": true,
+      "create_graph_max_err": 1.1920928955078125e-06,
+      "per_input_err": {
+        "dQ": 1.1920928955078125e-07,
+        "dK": 1.341104507446289e-07,
+        "dV": 8.940696716308594e-08,
+        "dEta": 1.1920928955078125e-06,
+        "dLam": 0.0,
+        "dW0": 4.76837158203125e-07
+      }
+    }
+  },
+  "audit_6arch": {
+    "max_regs": 106,
+    "total_spills": 0,
+    "targets": 6
+  },
+  "race": [
+    {
+      "config": "MLP-SiLU + SGD-Mom (b=1, T=512)",
+      "bh": 32,
+      "seq_len": 512,
+      "b_ttt": 1,
+      "act_mode": 0,
+      "opt_mode": 0,
+      "strata_fwd_bwd_ms": 23.0677,
+      "pytorch_create_graph_ms": 2388.0886,
+      "speedup_x": 103.53,
+      "strata_peak_vram_mib": 25.375,
+      "pytorch_peak_vram_mib": 412.312,
+      "vram_compression_x": 16.25
+    },
+    {
+      "config": "MLP-SiLU + SGD-Mom (b=8, T=512)",
+      "bh": 32,
+      "seq_len": 512,
+      "b_ttt": 8,
+      "act_mode": 0,
+      "opt_mode": 0,
+      "strata_fwd_bwd_ms": 17.7903,
+      "pytorch_create_graph_ms": 311.0593,
+      "speedup_x": 17.48,
+      "strata_peak_vram_mib": 13.375,
+      "pytorch_peak_vram_mib": 75.231,
+      "vram_compression_x": 5.62
+    },
+    {
+      "config": "SwiGLU   + SGD-Mom (b=8, T=512)",
+      "bh": 32,
+      "seq_len": 512,
+      "b_ttt": 8,
+      "act_mode": 1,
+      "opt_mode": 0,
+      "strata_fwd_bwd_ms": 24.7204,
+      "pytorch_create_graph_ms": 367.1143,
+      "speedup_x": 14.85,
+      "strata_peak_vram_mib": 13.375,
+      "pytorch_peak_vram_mib": 74.989,
+      "vram_compression_x": 5.61
+    },
+    {
+      "config": "MLP-SiLU + MuonNS2 (b=16, T=512)",
+      "bh": 32,
+      "seq_len": 512,
+      "b_ttt": 16,
+      "act_mode": 0,
+      "opt_mode": 1,
+      "strata_fwd_bwd_ms": 25.3624,
+      "pytorch_create_graph_ms": 271.5734,
+      "speedup_x": 10.71,
+      "strata_peak_vram_mib": 11.375,
+      "pytorch_peak_vram_mib": 104.215,
+      "vram_compression_x": 9.16
+    },
+    {
+      "config": "SwiGLU   + MuonNS2 (b=16, T=512)",
+      "bh": 32,
+      "seq_len": 512,
+      "b_ttt": 16,
+      "act_mode": 1,
+      "opt_mode": 1,
+      "strata_fwd_bwd_ms": 17.8758,
+      "pytorch_create_graph_ms": 300.5761,
+      "speedup_x": 16.81,
+      "strata_peak_vram_mib": 11.375,
+      "pytorch_peak_vram_mib": 103.973,
+      "vram_compression_x": 9.14
+    },
+    {
+      "config": "SwiGLU   + MuonNS2 (b=32, T=512)",
+      "bh": 32,
+      "seq_len": 512,
+      "b_ttt": 32,
+      "act_mode": 1,
+      "opt_mode": 1,
+      "strata_fwd_bwd_ms": 15.5252,
+      "pytorch_create_graph_ms": 150.3161,
+      "speedup_x": 9.68,
+      "strata_peak_vram_mib": 11.375,
+      "pytorch_peak_vram_mib": 64.677,
+      "vram_compression_x": 5.69
+    }
+  ],
+  "peak_speedup_x": 103.53,
+  "peak_vram_compression_x": 16.25
+}

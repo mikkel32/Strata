@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 152
+TOTAL_STEPS = 154
 
 
 def check_no_stubs() -> bool:
@@ -1399,6 +1399,24 @@ def main() -> int:
         (
             f"[146/{TOTAL_STEPS}] M83 Live RTX 2070 SUPER SRAM TTT Forward Arena (141.7x vs PyTorch Eager, O(1) to 131K & 0.00e0 Rollback)",
             [torch_python, "bench/m83_ttt_fwd_arena.py"],
+        ),
+        (
+            f"[147/{TOTAL_STEPS}] M84 Exact Second-Order Bilevel TTT Meta-Backward (46.5 KiB SRAM, Strided Remat, 6-Arch 0-Spill & FP64 Parity)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m84_ttt_bilevel_bwd",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[148/{TOTAL_STEPS}] M84 Live CUDA 6-Input Gradcheck (All 4 Modes) & 103.5x Speed / 16.25x VRAM Bilevel Arena Gate",
+            [torch_python, "bench/m84_ttt_bilevel_arena.py", "--gate"],
         ),
     ]
 

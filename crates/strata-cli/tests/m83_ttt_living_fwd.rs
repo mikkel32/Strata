@@ -361,6 +361,7 @@ fn m83_gpu_vs_cpu_parity_all_modes_and_speculative_rollback() {
                 act_mode,
                 opt_mode,
                 mu,
+                1,
             )
             .expect("ttt fwd");
         session.synchronize().expect("sync");

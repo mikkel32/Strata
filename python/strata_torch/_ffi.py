@@ -1323,7 +1323,7 @@ class StrataLib:
         # Milestone 83: Single-Kernel SRAM-Resident Nonlinear TTT-MLP/SwiGLU + Muon Forward
         c.strata_py_ttt_living_fwd_d32.argtypes = [
             _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
-            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
         ]
         c.strata_py_ttt_living_fwd_d32.restype = _C_I32
 
@@ -1334,6 +1334,19 @@ class StrataLib:
             ctypes.POINTER(_C_U32), ctypes.POINTER(_C_U32),
         ]
         c.strata_py_audit_ttt_sram_6arch.restype = _C_I32
+
+        # Milestone 84: Exact Second-Order Bilevel TTT Meta-Backward (`46.5 KiB` SRAM)
+        c.strata_py_ttt_living_bwd_d32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_ttt_living_bwd_d32.restype = _C_I32
+
+        c.strata_py_audit_ttt_bwd_6arch.argtypes = [
+            ctypes.POINTER(_C_U32), ctypes.POINTER(_C_U32),
+        ]
+        c.strata_py_audit_ttt_bwd_6arch.restype = _C_I32
 
     def check(self, code: int, op: str) -> None:
         if code != 0:

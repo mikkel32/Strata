@@ -49,7 +49,7 @@ pub(crate) fn emit_ttt_sram_kernels(target: PtxTarget, out: &mut String) {
 }
 
 /// Warp butterfly sum across all 32 lanes (all lanes receive identical sum).
-fn emit_warp_sum(reg: &str, tmp: &str, out: &mut String) {
+pub(crate) fn emit_warp_sum(reg: &str, tmp: &str, out: &mut String) {
     for off in [16_u32, 8, 4, 2, 1] {
         let _ = writeln!(
             out,
@@ -60,7 +60,7 @@ fn emit_warp_sum(reg: &str, tmp: &str, out: &mut String) {
 }
 
 /// Emit `sig(x)` into `dst` (clamped `[-20, 20]` for IEEE-754 overflow safety, `max_err < 1e-6`).
-fn emit_sigmoid(dst: &str, x: &str, t0: &str, out: &mut String) {
+pub(crate) fn emit_sigmoid(dst: &str, x: &str, t0: &str, out: &mut String) {
     let neg_log2e = ptx_f32_hex(-std::f32::consts::LOG2_E);
     let one_hex = ptx_f32_hex(1.0);
     let lo_hex = ptx_f32_hex(-20.0);
@@ -77,7 +77,7 @@ fn emit_sigmoid(dst: &str, x: &str, t0: &str, out: &mut String) {
 /// (each warp owns 8 rows `r = 0..7`, `lane = 0..31` dots col `lane`, `lane 0` writes `out_vec`).
 /// Clobbers `%f0, %f1, %f2`, `%r12, %r13`.
 #[allow(clippy::too_many_arguments)]
-fn emit_sram_matvec_32(
+pub(crate) fn emit_sram_matvec_32(
     out: &mut String,
     r_mat: &str,
     r_in: &str,
@@ -126,7 +126,13 @@ fn emit_sram_matvec_32(
 /// - `transpose_a == true`:  `C[row, lane] = sum_k A[k, row] * B[k, lane]` (for `X^T @ X`!)
 ///
 /// Leaves `8` outputs for `row = warp_id*8 + (0..7)` in `%f0..%f7`!
-fn emit_sram_matmul_32_regs(out: &mut String, r_a: &str, r_b: &str, transpose_a: bool, tag: &str) {
+pub(crate) fn emit_sram_matmul_32_regs(
+    out: &mut String,
+    r_a: &str,
+    r_b: &str,
+    transpose_a: bool,
+    tag: &str,
+) {
     for r in 0..8u32 {
         let _ = writeln!(out, "\tmov.f32 %f{r}, 0f00000000;");
     }
@@ -314,7 +320,8 @@ fn emit_ttt_living_fwd_d32(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "\t.param .u32 p_b_ttt,");
     let _ = writeln!(out, "\t.param .u32 p_act_mode,");
     let _ = writeln!(out, "\t.param .u32 p_opt_mode,");
-    let _ = writeln!(out, "\t.param .f32 p_mu");
+    let _ = writeln!(out, "\t.param .f32 p_mu,");
+    let _ = writeln!(out, "\t.param .u32 p_ckpt_stride");
     let _ = writeln!(out, ") .maxntid 128, 1, 1 {{");
 
     // Total SRAM = 7 * 4096 + 2048 = 30,720 bytes (30.0 KiB <= 32 KiB -> 2 CTAs/SM on sm_75!)
@@ -418,11 +425,16 @@ fn emit_ttt_living_fwd_d32(target: PtxTarget, out: &mut String) {
     }
     let _ = writeln!(out, "\tbar.sync 0;");
 
-    // Compute checkpoint head base if saving checkpoints: n_chunks = (T + b_ttt - 1) / b_ttt
+    // Compute strided checkpoint head base: n_ckpts = (n_chunks + stride - 1) / stride
     let _ = writeln!(out, "\tadd.u32 %r16, %r1, %r2;");
     let _ = writeln!(out, "\tsub.u32 %r16, %r16, 1;");
     let _ = writeln!(out, "\tdiv.u32 %r16, %r16, %r2;"); // n_chunks
-    let _ = writeln!(out, "\tmul.wide.u32 %rd12, %r9, %r16;"); // bh * n_chunks
+    let _ = writeln!(out, "\tld.param.u32 %r12, [p_ckpt_stride];");
+    let _ = writeln!(out, "\tmax.u32 %r12, %r12, 1;");
+    let _ = writeln!(out, "\tadd.u32 %r13, %r16, %r12;");
+    let _ = writeln!(out, "\tsub.u32 %r13, %r13, 1;");
+    let _ = writeln!(out, "\tdiv.u32 %r13, %r13, %r12;"); // n_ckpts
+    let _ = writeln!(out, "\tmul.wide.u32 %rd12, %r9, %r13;"); // bh * n_ckpts
     let _ = writeln!(out, "\tshl.b64 %rd12, %rd12, 14;"); // * 16384 bytes
     let _ = writeln!(out, "\tadd.u64 %rd8, %rd8, %rd12;"); // ckpt[bh, 0]
 
@@ -440,9 +452,15 @@ fn emit_ttt_living_fwd_d32(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "\tcvt.rn.f32.u32 %f18, %r34;");
     let _ = writeln!(out, "\trcp.rn.f32 %f18, %f18;"); // inv_bc = 1 / B_c
 
-    // Optional checkpoint save BEFORE mini-batch update (only when p_ckpt != 0!)
+    // Optional strided checkpoint save BEFORE mini-batch update (only when p_ckpt != 0 and c % stride == 0!)
     let _ = writeln!(out, "\t@!%p3 bra L_TTT_ZGRAD;");
-    let _ = writeln!(out, "\tmul.wide.u32 %rd12, %r17, 16384;");
+    let _ = writeln!(out, "\tld.param.u32 %r12, [p_ckpt_stride];");
+    let _ = writeln!(out, "\tmax.u32 %r12, %r12, 1;");
+    let _ = writeln!(out, "\trem.u32 %r13, %r17, %r12;");
+    let _ = writeln!(out, "\tsetp.ne.u32 %p4, %r13, 0;");
+    let _ = writeln!(out, "\t@%p4 bra L_TTT_ZGRAD;");
+    let _ = writeln!(out, "\tdiv.u32 %r13, %r17, %r12;"); // sb = c / stride
+    let _ = writeln!(out, "\tmul.wide.u32 %rd12, %r13, 16384;");
     let _ = writeln!(out, "\tadd.u64 %rd12, %rd8, %rd12;");
     let _ = writeln!(out, "\tcvt.u64.u32 %rd13, %r7;");
     let _ = writeln!(out, "\tadd.u64 %rd12, %rd12, %rd13;");

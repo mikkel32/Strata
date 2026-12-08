@@ -155,6 +155,7 @@ def strata_ttt_fwd(
         act_mode,
         opt_mode,
         float(mu),
+        1,
         st_ptr,
     )
     lib.check(rc, "strata_py_ttt_living_fwd_d32")
@@ -303,8 +304,15 @@ def main() -> int:
     rb_err = float((state_draft - state_orig).abs().max().item())
     assert rb_err == 0.0, f"rollback error {rb_err} != 0.0!"
 
-    # Measure rollback latency in microseconds
-    rb_us = time_cuda_ms(lambda: _copy(state_snap, state_live), warmup=10, iters=100) * 1000.0
+    # Measure pure GPU rollback latency in microseconds (median of 5 trials to avoid Windows WDDM spikes)
+    src_p, dst_p = state_snap.data_ptr(), state_live.data_ptr()
+    st_p = int(torch.cuda.current_stream(dev).cuda_stream)
+    copy_fn = lib.cdll.strata_py_ttt_state_copy
+    trials_us = sorted(
+        time_cuda_ms(lambda: copy_fn(src_p, dst_p, n_floats, st_p), warmup=5, iters=50) * 1000.0
+        for _ in range(5)
+    )
+    rb_us = trials_us[2]
     print(f"  512 KiB (32H) Speculative Rollback: {rb_us:.2f} us (< 25 us!) | parity = {rb_err:.2e} (bit-exact!)")
     assert rb_us < 25.0, f"rollback {rb_us:.2f} us >= 25 us!"
 
@@ -347,6 +355,7 @@ def main() -> int:
                     1,
                     1,
                     0.9,
+                    1,
                     st_ptr,
                 ),
                 "ttt_o1_stream",

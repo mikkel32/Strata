@@ -149,3 +149,25 @@ Every scientific discovery, null result, failure diagnosis, bug caught on live R
   - **Speed Race vs PyTorch Eager TTT (`BH=32, D=32`):** **`141.7×`** (`TTT-MLP + SGD-Mom b=1`, `1.706 ms` vs `241.77 ms`), **`23.3×`** (`TTT-MLP + MuonNS2 b=16`, `5.884 ms` vs `136.86 ms`), **`20.3×`** (`b=8`), **`15.3×`** (`TTT-SwiGLU b=16`), **`13.8×`** (`TTT-SwiGLU + MuonNS2 b=32`).
   - **Speculative Rollback (`512 KiB` / `32H`):** **`9.99 us`** (Rust CUDA event) / **`18.92 us`** (Python) — `< 25 us` gate with **`0.00e0` bit-exact** parity!
   - **Strict $O(1)$ Memory Scaling (`T = 512 .. 131,072`):** Exact constant **`16.0 KiB/head`** (`64.0 KiB` total for 4 heads) and linear **`4.74 -> 5.40 ms/1K`** time up to **`131,072` tokens** (`708.22 ms` total)!
+
+---
+
+## Milestone 84 — Exact Second-Order Bilevel Meta-Gradients (`emit_ttt_bwd.rs`, `strata-autodiff::bilevel`, `StrataLivingWeights`)
+
+### Iteration 1 — First-Try `1e-8` Parity & `164.6×` Speedup, Plus Live VRAM Falsification Catch!
+- **Architectural Design:** Built `crates/strata-autodiff/src/bilevel.rs` (`#![forbid(unsafe_code)]`, FP64 second-order golden oracle verified against central finite differences on all 6 inputs across all 4 modes) and `crates/strata-codegen-ptx/src/emit_ttt_bwd.rs` (`46.5 KiB <= 48 KiB` static SRAM, exploiting the exact Muon NS symmetry identity $D_{\text{sym}} = \bar{B} + \bar{B}^\top, P = D_{\text{sym}} A \implies \bar{A} + \bar{A}^\top = b D_{\text{sym}} + c(P + P^\top)$ so full 2-step spectral reverse runs in-SRAM in only 3 scratch matrices).
+- **Live Silicon Verification:** Passed `torch.autograd.gradcheck` on ALL 6 inputs `(Q, K, V, eta, lam, state_in)` across all 4 modes (`max_err = 7.15e-7 .. 1.91e-6`), `6/6` SM targets `0 B` spills, and **`164.60×` speedup** (`15.15 ms` vs `2,493.21 ms` on `b=1`).
+- **Falsification Finding (Peak VRAM `521.62 MiB` on `b=1`, only `2.52×` max VRAM savings):** Two root causes identified by live VRAM profiling:
+  1. PyTorch `torch.library.custom_op` automatically materialized a `torch.zeros_like(ckpt)` (`_dckpt`) gradient tensor for the unused 3rd return value (`ckpt`), **doubling checkpoint VRAM (`2 × 256 MiB = 512 MiB`)**!
+  2. Saving a `16 KiB/head` checkpoint at *every* chunk (`ckpt_stride = 1`) grew linearly with `n_chunks = 512` on `b=1` (`256 MiB`).
+
+### Iteration 2 — `ctx.mark_non_differentiable(ckpt)` + $\sqrt{N}$ Strided Checkpoint Rematerialization (`ckpt_stride`) -> `103.53×` Speed AND `16.25×` Lower VRAM!
+- **Refinements:**
+  1. Added `ctx.set_materialize_grads(False)` + `ctx.mark_non_differentiable(ckpt)` in `python/strata_torch/living_weights.py` (eliminating `100%` of the bogus `_dckpt` allocation!).
+  2. Added native **$\sqrt{N}$ strided checkpoint rematerialization (`p_ckpt_stride`)** directly inside BOTH `emit_ttt_sram.rs` (save every `S` chunks) and `emit_ttt_bwd.rs` (Step B0 rolls forward `(W1, W2, M1, M2)` in pure SRAM from `ckpt[c / S]` to `c` using the 7 already-free working matrices + one `8 KiB/head` $O(1)$ L1-hot `w_scratch`!).
+- **Live RTX 2070 SUPER Measured Outcome (`bench/results/m84_ttt_bilevel.json`):**
+  - **6-Arch `cuLink*` ELF64 CUBINs:** `sm_75, sm_80, sm_89, sm_90, sm_90a, sm_100a` ALL **`0 B` spills, `0 B` lmem, `0 B` stack** (`max_regs = 96..106`, *lower* than Iteration 1!).
+  - **Live CUDA `torch.autograd.gradcheck` (with `ckpt_stride = 2`):** **PASS on ALL 6 inputs across ALL 4 modes** (`vs create_graph max_err = 7.15e-7 .. 1.91e-6`, FP64 CPU parity `3.73e-9 .. 1.91e-6`).
+  - **Live Speed & Peak-VRAM Race (`BH=32, T=512, D=32`):**
+    - `MLP-SiLU + SGD-Mom (b=1, S=16)`: **`23.07 ms` vs `2,388.09 ms` (`103.53×` faster!)** and **`25.38 MiB` vs `412.31 MiB` (`16.25×` lower VRAM — down `20.6×` from Iteration 1's `521.62 MiB`!)**.
+    - `SwiGLU + MuonNS2 (b=16, S=8)`: **`17.88 ms` vs `300.58 ms` (`16.81×` faster!)** and **`11.38 MiB` vs `103.97 MiB` (`9.14×` lower VRAM!)**.

@@ -8,7 +8,7 @@ use std::slice;
 use strata_codegen_ptx::{
     InventedOptPtxSpec, PtxTarget, emit_invented_mixer_only_ptx, emit_invented_opt_only_ptx,
     emit_lut_vq_only_ptx, emit_procedural_gemm_only_ptx, emit_specialized_invented_opt_ptx,
-    emit_ttt_sram_only_ptx,
+    emit_ttt_bwd_only_ptx, emit_ttt_sram_only_ptx,
 };
 use strata_invent::{
     CautionRule, KeyNormRule, LocalMixRule, MixerEquation, MixerEquationGenerator,
@@ -916,6 +916,7 @@ pub unsafe extern "C" fn strata_py_ttt_living_fwd_d32(
     act_mode: u32,
     opt_mode: u32,
     mu: f32,
+    ckpt_stride: u32,
     stream: u64,
 ) -> i32 {
     with_state(|st| {
@@ -930,8 +931,22 @@ pub unsafe extern "C" fn strata_py_ttt_living_fwd_d32(
         let prev = st.kernels.active_stream();
         st.kernels.set_active_stream(raw_stream(stream));
         let res = st.kernels.ttt_living_fwd_d32_async(
-            &bq, &bk, &bv, &be, &bl, &bsi, &bo, state_out, ckpt, bh, seq_len, b_ttt, act_mode,
-            opt_mode, mu,
+            &bq,
+            &bk,
+            &bv,
+            &be,
+            &bl,
+            &bsi,
+            &bo,
+            state_out,
+            ckpt,
+            bh,
+            seq_len,
+            b_ttt,
+            act_mode,
+            opt_mode,
+            mu,
+            ckpt_stride,
         );
         st.kernels.set_active_stream(prev);
         res.map_err(|e| e.to_string())
@@ -992,6 +1007,131 @@ pub unsafe extern "C" fn strata_py_audit_ttt_sram_6arch(
                 .map_err(|e| e.to_string())?;
             if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
                 return Err(format!("non-ELF TTT SRAM CUBIN for {}", target.sm_str()));
+            }
+            let st_l = parse_ptxas_log(&log);
+            max_regs = max_regs.max(st_l.max_registers);
+            total_spills = total_spills
+                .saturating_add(st_l.max_lmem_bytes)
+                .saturating_add(st_l.total_spill_stores)
+                .saturating_add(st_l.total_spill_loads)
+                .saturating_add(st_l.max_stack_frame_bytes);
+        }
+        unsafe {
+            *out_regs = max_regs;
+            *out_spills = total_spills;
+        }
+        Ok(())
+    })
+}
+
+/// M84 Single-Kernel `46.5 KiB` Static-SRAM Exact Second-Order Bilevel TTT Meta-Backward.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_ttt_living_bwd_d32(
+    q: u64,
+    k: u64,
+    v: u64,
+    eta: u64,
+    lambda: u64,
+    ckpt: u64,
+    dout: u64,
+    dstate_out: u64,
+    dq: u64,
+    dk: u64,
+    dv: u64,
+    deta: u64,
+    dlambda: u64,
+    dstate_in: u64,
+    w_scratch: u64,
+    bh: u32,
+    seq_len: u32,
+    b_ttt: u32,
+    act_mode: u32,
+    opt_mode: u32,
+    mu: f32,
+    ckpt_stride: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q, 1) };
+        let bk = unsafe { s.borrow_device_ptr(k, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v, 1) };
+        let be = unsafe { s.borrow_device_ptr(eta, 1) };
+        let bl = unsafe { s.borrow_device_ptr(lambda, 1) };
+        let bck = unsafe { s.borrow_device_ptr(ckpt, 1) };
+        let bdo = unsafe { s.borrow_device_ptr(dout, 1) };
+        let bdq = unsafe { s.borrow_device_ptr(dq, 1) };
+        let bdk = unsafe { s.borrow_device_ptr(dk, 1) };
+        let bdv = unsafe { s.borrow_device_ptr(dv, 1) };
+        let bde = unsafe { s.borrow_device_ptr(deta, 1) };
+        let bdl = unsafe { s.borrow_device_ptr(dlambda, 1) };
+        let bws = unsafe { s.borrow_device_ptr(w_scratch, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.ttt_living_bwd_d32_async(
+            &bq,
+            &bk,
+            &bv,
+            &be,
+            &bl,
+            &bck,
+            &bdo,
+            dstate_out,
+            &bdq,
+            &bdk,
+            &bdv,
+            &bde,
+            &bdl,
+            dstate_in,
+            &bws,
+            bh,
+            seq_len,
+            b_ttt,
+            act_mode,
+            opt_mode,
+            mu,
+            ckpt_stride,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M84 6-Arch (`sm_75..sm_100a`) real NVIDIA `cuLink*` ELF64 CUBIN spill audit for Bilevel TTT Backward.
+///
+/// # Safety
+/// `out_regs` and `out_spills` must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_audit_ttt_bwd_6arch(
+    out_regs: *mut u32,
+    out_spills: *mut u32,
+) -> i32 {
+    if out_regs.is_null() || out_spills.is_null() {
+        return -1;
+    }
+    with_state(|st| {
+        let s = st.session();
+        let targets = [
+            PtxTarget::Sm75,
+            PtxTarget::Sm80,
+            PtxTarget::Sm89,
+            PtxTarget::Sm90,
+            PtxTarget::Sm90a,
+            PtxTarget::Sm100a,
+        ];
+        let mut max_regs = 0u32;
+        let mut total_spills = 0u32;
+        for &target in &targets {
+            let ptx = emit_ttt_bwd_only_ptx(target).map_err(|e| e.to_string())?;
+            let (cubin, log) = s
+                .compile_ptx_for_target_with_opts(&ptx, target, None)
+                .map_err(|e| e.to_string())?;
+            if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
+                return Err(format!("non-ELF TTT Bwd CUBIN for {}", target.sm_str()));
             }
             let st_l = parse_ptxas_log(&log);
             max_regs = max_regs.max(st_l.max_registers);
