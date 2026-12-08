@@ -1875,6 +1875,128 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// M79 1-Warp SRAM-Resident Fused Sequence-Mixer Forward (`D = 32`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn invented_mixer_fwd_async(
+        &self,
+        q: &DeviceBuffer,
+        k: &DeviceBuffer,
+        v: &DeviceBuffer,
+        alpha: &DeviceBuffer,
+        beta: &DeviceBuffer,
+        out: &DeviceBuffer,
+        s_ckpt: &DeviceBuffer,
+        s_final_ptr: u64,
+        bh: u32,
+        seq_len: u32,
+        state_rule: u32,
+        nonlin_c: f32,
+        surp_gain: f32,
+        skip_gain: f32,
+        local_gain: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = q.as_device_ptr();
+        let mut p1 = k.as_device_ptr();
+        let mut p2 = v.as_device_ptr();
+        let mut p3 = alpha.as_device_ptr();
+        let mut p4 = beta.as_device_ptr();
+        let mut p5 = out.as_device_ptr();
+        let mut p6 = s_ckpt.as_device_ptr();
+        let mut p7 = s_final_ptr;
+        let (mut p8, mut p9, mut p10) = (bh, seq_len, state_rule);
+        let (mut p11, mut p12, mut p13, mut p14) = (nonlin_c, surp_gain, skip_gain, local_gain);
+        let mut params: [*mut c_void; 15] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u32).cast(),
+            (&mut p9 as *mut u32).cast(),
+            (&mut p10 as *mut u32).cast(),
+            (&mut p11 as *mut f32).cast(),
+            (&mut p12 as *mut f32).cast(),
+            (&mut p13 as *mut f32).cast(),
+            (&mut p14 as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_invented_mixer_fwd",
+            (bh.max(1), 1, 1),
+            (32, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M79 1-Warp Exact Chunk-Recomputed Reverse-Mode Sequence-Mixer Backward (`D = 32`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn invented_mixer_bwd_async(
+        &self,
+        q: &DeviceBuffer,
+        k: &DeviceBuffer,
+        v: &DeviceBuffer,
+        alpha: &DeviceBuffer,
+        beta: &DeviceBuffer,
+        dy: &DeviceBuffer,
+        s_ckpt: &DeviceBuffer,
+        dq: &DeviceBuffer,
+        dk: &DeviceBuffer,
+        dv: &DeviceBuffer,
+        dalpha: &DeviceBuffer,
+        dbeta: &DeviceBuffer,
+        bh: u32,
+        seq_len: u32,
+        state_rule: u32,
+        nonlin_c: f32,
+        surp_gain: f32,
+        skip_gain: f32,
+        local_gain: f32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = q.as_device_ptr();
+        let mut p1 = k.as_device_ptr();
+        let mut p2 = v.as_device_ptr();
+        let mut p3 = alpha.as_device_ptr();
+        let mut p4 = beta.as_device_ptr();
+        let mut p5 = dy.as_device_ptr();
+        let mut p6 = s_ckpt.as_device_ptr();
+        let mut p7 = dq.as_device_ptr();
+        let mut p8 = dk.as_device_ptr();
+        let mut p9 = dv.as_device_ptr();
+        let mut p10 = dalpha.as_device_ptr();
+        let mut p11 = dbeta.as_device_ptr();
+        let (mut p12, mut p13, mut p14) = (bh, seq_len, state_rule);
+        let (mut p15, mut p16, mut p17, mut p18) = (nonlin_c, surp_gain, skip_gain, local_gain);
+        let mut params: [*mut c_void; 19] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut p9 as *mut u64).cast(),
+            (&mut p10 as *mut u64).cast(),
+            (&mut p11 as *mut u64).cast(),
+            (&mut p12 as *mut u32).cast(),
+            (&mut p13 as *mut u32).cast(),
+            (&mut p14 as *mut u32).cast(),
+            (&mut p15 as *mut f32).cast(),
+            (&mut p16 as *mut f32).cast(),
+            (&mut p17 as *mut f32).cast(),
+            (&mut p18 as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_invented_mixer_bwd",
+            (bh.max(1), 1, 1),
+            (32, 1, 1),
+            &mut params,
+        )
+    }
+
     /// M43 Block-Scaled 16-Bit (`i16` `m` + `u16` `sqrt(v)` + FP32 block scales) Single-Pass
     /// Multi-Tensor `AdamW + GradClip + EMA Teacher + Dual Student/Teacher FP16 Mirror`.
     #[allow(clippy::too_many_arguments)]

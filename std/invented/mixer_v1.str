@@ -1,0 +1,39 @@
+// Auto-synthesized by `strata invent --mode block` (Milestone 79)
+// Formula: tanh_delta | l2 + conv4+local_attn4 + silu_rms (bmax=1.25, c=1.25, surp=0.00, skip=0.00, loc=0.55, db=4.20)
+// CanonicalHash: 288b981b028c21177c7dde5cf0450504
+fn invented_mixer_step(
+    q_hbm: Tensor<f32, [1, 32], HBM>,
+    k_hbm: Tensor<f32, [1, 32], HBM>,
+    v_hbm: Tensor<f32, [1, 32], HBM>,
+    g_hbm: Tensor<f32, [1, 32], HBM>,
+    s_hbm: Tensor<f32, [32, 32], HBM>,
+    alpha_hbm: Tensor<f32, [1, 1], HBM>,
+    beta_hbm: Tensor<f32, [1, 1], HBM>,
+) -> (Tensor<f32, [1, 32], HBM>, Tensor<f32, [32, 32], HBM>) {
+    let q_raw = load_reg(load_sram(q_hbm));
+    let k_raw = load_reg(load_sram(k_hbm));
+    let v = load_reg(load_sram(v_hbm));
+    let g = load_reg(load_sram(g_hbm));
+    let s_prev = load_reg(load_sram(s_hbm));
+    let alpha_s = broadcast<[32, 32]>(load_reg(load_sram(alpha_hbm)));
+    let beta_s = broadcast<[32, 32]>(load_reg(load_sram(beta_hbm)));
+    let eps_row = fill<f32, [1, 1], REG>(0.000001);
+    let c_one = fill<f32, [32, 32], REG>(1.000000);
+    let q_f = q_raw;
+    let k_f = k_raw;
+    let q = mul(q_f, broadcast<[1, 32]>(rsqrt(add(reduce_sum(mul(q_f, q_f), 1), eps_row))));
+    let k = mul(k_f, broadcast<[1, 32]>(rsqrt(add(reduce_sum(mul(k_f, k_f), 1), eps_row))));
+    let pred = matmul(k, s_prev);
+    let err = sub(v, pred);
+    let nl_c = fill<f32, [1, 32], REG>(1.250000);
+    let nl_inv = fill<f32, [1, 32], REG>(0.800000);
+    let e_eff = mul(nl_inv, tanh(mul(nl_c, err)));
+    let alpha_eff = alpha_s;
+    let write_outer = matmul(transpose(k, 0, 1), e_eff);
+    let s_new = add(mul(alpha_eff, s_prev), mul(beta_s, write_outer));
+    let y_mem = matmul(q, s_new);
+    let y_raw = y_mem;
+    let y_rms = mul(y_raw, broadcast<[1, 32]>(rsqrt(add(reduce_mean(mul(y_raw, y_raw), 1), eps_row))));
+    let y_out = mul(silu(g), y_rms);
+    return (store_hbm(store_sram(y_out)), store_hbm(store_sram(s_new)));
+}

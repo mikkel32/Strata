@@ -6,11 +6,14 @@ use std::ffi::{CStr, c_char};
 use std::slice;
 
 use strata_codegen_ptx::{
-    InventedOptPtxSpec, PtxTarget, emit_invented_opt_only_ptx, emit_specialized_invented_opt_ptx,
+    InventedOptPtxSpec, PtxTarget, emit_invented_mixer_only_ptx, emit_invented_opt_only_ptx,
+    emit_specialized_invented_opt_ptx,
 };
 use strata_invent::{
-    CautionRule, MomentumRule, OptEquation, OptEquationGenerator, OptStateMode, PrecondRule,
-    TrustRule, WeightDecayMode, compile_opt_equation_str,
+    CautionRule, KeyNormRule, LocalMixRule, MixerEquation, MixerEquationGenerator,
+    MixerReadoutRule, MixerStateRule, MomentumRule, OptEquation, OptEquationGenerator,
+    OptStateMode, PrecondRule, TrustRule, WeightDecayMode, compile_mixer_equation_str,
+    compile_opt_equation_str,
 };
 use strata_runtime::parse_ptxas_log;
 
@@ -247,6 +250,279 @@ pub unsafe extern "C" fn strata_py_export_opt_str(
         eps: params[7],
     };
     let Ok((src, _module)) = compile_opt_equation_str(&eq, n_elems.max(16) as usize) else {
+        return -3;
+    };
+    let path = std::path::Path::new(path_str);
+    if let Some(parent) = path.parent()
+        && let Err(_e) = std::fs::create_dir_all(parent)
+    {
+        return -4;
+    }
+    if std::fs::write(path, src).is_err() {
+        return -5;
+    }
+    0
+}
+
+// =============================================================================
+// Milestone 79 — Fused SRAM Sequence-Mixer Forward / Exact Backward & Discovery
+// =============================================================================
+
+/// M79 1-Warp SRAM-Resident Sequence-Mixer Forward (`D = 32`).
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_invented_mixer_fwd(
+    q: u64,
+    k: u64,
+    v: u64,
+    alpha: u64,
+    beta: u64,
+    out: u64,
+    s_ckpt: u64,
+    s_final_ptr: u64,
+    bh: u32,
+    seq_len: u32,
+    state_rule: u32,
+    nonlin_c: f32,
+    surp_gain: f32,
+    skip_gain: f32,
+    local_gain: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q, 1) };
+        let bk = unsafe { s.borrow_device_ptr(k, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v, 1) };
+        let ba = unsafe { s.borrow_device_ptr(alpha, 1) };
+        let bb = unsafe { s.borrow_device_ptr(beta, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out, 1) };
+        let bck = unsafe { s.borrow_device_ptr(s_ckpt, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.invented_mixer_fwd_async(
+            &bq,
+            &bk,
+            &bv,
+            &ba,
+            &bb,
+            &bo,
+            &bck,
+            s_final_ptr,
+            bh,
+            seq_len,
+            state_rule,
+            nonlin_c,
+            surp_gain,
+            skip_gain,
+            local_gain,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M79 1-Warp Exact Reverse-Mode Sequence-Mixer Backward (`D = 32`).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_invented_mixer_bwd(
+    q: u64,
+    k: u64,
+    v: u64,
+    alpha: u64,
+    beta: u64,
+    dy: u64,
+    s_ckpt: u64,
+    dq: u64,
+    dk: u64,
+    dv: u64,
+    dalpha: u64,
+    dbeta: u64,
+    bh: u32,
+    seq_len: u32,
+    state_rule: u32,
+    nonlin_c: f32,
+    surp_gain: f32,
+    skip_gain: f32,
+    local_gain: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q, 1) };
+        let bk = unsafe { s.borrow_device_ptr(k, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v, 1) };
+        let ba = unsafe { s.borrow_device_ptr(alpha, 1) };
+        let bb = unsafe { s.borrow_device_ptr(beta, 1) };
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bck = unsafe { s.borrow_device_ptr(s_ckpt, 1) };
+        let bdq = unsafe { s.borrow_device_ptr(dq, 1) };
+        let bdk = unsafe { s.borrow_device_ptr(dk, 1) };
+        let bdv = unsafe { s.borrow_device_ptr(dv, 1) };
+        let bda = unsafe { s.borrow_device_ptr(dalpha, 1) };
+        let bdb = unsafe { s.borrow_device_ptr(dbeta, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.invented_mixer_bwd_async(
+            &bq, &bk, &bv, &ba, &bb, &bdy, &bck, &bdq, &bdk, &bdv, &bda, &bdb, bh, seq_len,
+            state_rule, nonlin_c, surp_gain, skip_gain, local_gain,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M79 Generate `count` canonicalized, 128-bit deduplicated sequence-mixer equations from
+/// `crates/strata-invent::MixerEquationGenerator`.
+///
+/// # Safety
+/// Output buffers must have capacity for `count` records (`4 u32`, `6 f32`, `2 u64`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_generate_mixer_candidates(
+    seed: u64,
+    count: u32,
+    out_modes: *mut u32,
+    out_params: *mut f32,
+    out_hashes: *mut u64,
+    out_dups_skipped: *mut u32,
+) -> i32 {
+    if out_modes.is_null()
+        || out_params.is_null()
+        || out_hashes.is_null()
+        || out_dups_skipped.is_null()
+    {
+        return -1;
+    }
+    let n = count as usize;
+    let mut mgen = MixerEquationGenerator::new(seed);
+    let eqs = mgen.generate_unique(n);
+    let actual = eqs.len().min(n);
+    let modes_out = unsafe { slice::from_raw_parts_mut(out_modes, actual * 4) };
+    let params_out = unsafe { slice::from_raw_parts_mut(out_params, actual * 6) };
+    let hashes_out = unsafe { slice::from_raw_parts_mut(out_hashes, actual * 2) };
+    for (i, eq) in eqs.iter().take(actual).enumerate() {
+        let (m, p) = eq.to_descriptor();
+        modes_out[i * 4..(i + 1) * 4].copy_from_slice(&m);
+        params_out[i * 6..(i + 1) * 6].copy_from_slice(&p);
+        let h = eq.canonical_hash().0;
+        hashes_out[i * 2] = (h >> 64) as u64;
+        hashes_out[i * 2 + 1] = h as u64;
+    }
+    unsafe {
+        *out_dups_skipped = mgen.duplicates_skipped as u32;
+    }
+    actual as i32
+}
+
+/// M79 Audit `strata_rt_invented_mixer_fwd` & `strata_rt_invented_mixer_bwd` across all 6 SM
+/// targets (`sm_75..sm_100a`) via real NVIDIA `cuLink*`, returning `(max_regs, total_spills)`.
+///
+/// # Safety
+/// `out_regs` and `out_spills` must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_audit_invented_mixer_6arch(
+    out_regs: *mut u32,
+    out_spills: *mut u32,
+) -> i32 {
+    if out_regs.is_null() || out_spills.is_null() {
+        return -1;
+    }
+    with_state(|st| {
+        let s = st.session();
+        let targets = [
+            PtxTarget::Sm75,
+            PtxTarget::Sm80,
+            PtxTarget::Sm89,
+            PtxTarget::Sm90,
+            PtxTarget::Sm90a,
+            PtxTarget::Sm100a,
+        ];
+        let mut max_regs = 0u32;
+        let mut total_spills = 0u32;
+        for &target in &targets {
+            let ptx = emit_invented_mixer_only_ptx(target).map_err(|e| e.to_string())?;
+            let (cubin, log) = s
+                .compile_ptx_for_target_with_opts(&ptx, target, None)
+                .map_err(|e| e.to_string())?;
+            if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
+                return Err(format!("non-ELF mixer CUBIN for {}", target.sm_str()));
+            }
+            let st_m = parse_ptxas_log(&log);
+            max_regs = max_regs.max(st_m.max_registers);
+            total_spills = total_spills
+                .saturating_add(st_m.max_lmem_bytes)
+                .saturating_add(st_m.total_spill_stores)
+                .saturating_add(st_m.total_spill_loads)
+                .saturating_add(st_m.max_stack_frame_bytes);
+        }
+        unsafe {
+            *out_regs = max_regs;
+            *out_spills = total_spills;
+        }
+        Ok(())
+    })
+}
+
+/// M79 Export a verified winning sequence-mixer `.str` program (`std/invented/mixer_v1.str`).
+///
+/// # Safety
+/// `modes_ptr` (4 `u32`), `params_ptr` (6 `f32`), and NUL-terminated UTF-8 `out_path` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_export_mixer_str(
+    modes_ptr: *const u32,
+    params_ptr: *const f32,
+    d_head: u32,
+    out_path: *const c_char,
+) -> i32 {
+    if modes_ptr.is_null() || params_ptr.is_null() || out_path.is_null() {
+        return -1;
+    }
+    let modes = unsafe { slice::from_raw_parts(modes_ptr, 4) };
+    let params = unsafe { slice::from_raw_parts(params_ptr, 6) };
+    let Ok(path_str) = (unsafe { CStr::from_ptr(out_path) }).to_str() else {
+        return -2;
+    };
+    let eq = MixerEquation {
+        name: "strata_invented_mixer_v1".to_owned(),
+        state_rule: match modes[0] {
+            1 => MixerStateRule::DeltaRule,
+            2 => MixerStateRule::NonlinearTanhDelta,
+            3 => MixerStateRule::SurpriseGatedDelta,
+            4 => MixerStateRule::SurpriseDecayDelta,
+            _ => MixerStateRule::LinearDecay,
+        },
+        key_norm: match modes[1] {
+            1 => KeyNormRule::FwhtL2Norm,
+            2 => KeyNormRule::SiluL2Norm,
+            3 => KeyNormRule::QuadraticL2Norm,
+            _ => KeyNormRule::L2Norm,
+        },
+        local_mix: match modes[2] {
+            1 => LocalMixRule::CausalConv2,
+            2 => LocalMixRule::CausalConv4,
+            3 => LocalMixRule::FusedLocalAttn4,
+            4 => LocalMixRule::Conv4PlusLocalAttn4,
+            _ => LocalMixRule::None,
+        },
+        readout: match modes[3] {
+            1 => MixerReadoutRule::SigmoidGateRms,
+            2 => MixerReadoutRule::SharpenedSiluGate,
+            _ => MixerReadoutRule::SiluGateRms,
+        },
+        beta_max: params[0],
+        nonlin_c: params[1],
+        surprise_gain: params[2],
+        skip_gain: params[3],
+        local_gain: params[4],
+        decay_bias: params[5],
+    };
+    let Ok((src, _module)) = compile_mixer_equation_str(&eq, d_head.max(32) as usize) else {
         return -3;
     };
     let path = std::path::Path::new(path_str);

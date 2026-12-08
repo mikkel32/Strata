@@ -7,6 +7,7 @@
 //! Thompson Sampling.
 
 pub mod ast;
+pub mod block_space;
 pub mod canonical;
 pub mod emit_str;
 pub mod opt_space;
@@ -15,6 +16,10 @@ pub mod search;
 pub use ast::{
     BinaryMathOp, ExprRank, InputSpec, InventDomain, InventGraph, MathExpr, NodeId, ParamDomain,
     ParamId, ParamSpec, StateMathOp, UnaryMathOp,
+};
+pub use block_space::{
+    KeyNormRule, LocalMixRule, MixerEquation, MixerEquationGenerator, MixerReadoutRule,
+    MixerStateRule, compile_mixer_equation_str, emit_mixer_str_source,
 };
 pub use canonical::{
     CanonicalGraph, CanonicalHash, StabilityError, StabilityLimits, canonicalize,

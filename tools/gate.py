@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 142
+TOTAL_STEPS = 145
 
 
 def check_no_stubs() -> bool:
@@ -156,6 +156,8 @@ def check_python_baselines() -> bool:
         "tools/strata_cloud_arena.py",
         "bench/genesis_corpus.py",
         "bench/invent_optimizer_arena.py",
+        "bench/invent_block_arena.py",
+        "python/strata_torch/invented_mixer.py",
     ]
     for rel in scripts:
         p = ROOT / rel
@@ -1315,6 +1317,28 @@ def main() -> int:
         (
             f"[136/{TOTAL_STEPS}] M78 Live RTX 2070 SUPER 160-Eq Optimizer Arena (3-Seedx3-LR, 6.5x Hybrid LM & DINOv3 Vision SSL Transfer)",
             [torch_python, "bench/invent_optimizer_arena.py"],
+        ),
+        (
+            f"[137/{TOTAL_STEPS}] M79 Sequence-Mixer Discovery Space (110 Unique Blocks), 6-Arch 0-Spill CUBINs & Exact Chunk-Recomputed VJP Parity",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m79_invented_mixer",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[138/{TOTAL_STEPS}] M79 Verify Autonomously Exported `std/invented/mixer_v1.str` (`strata check`)",
+            [strata_bin, "check", "std/invented/mixer_v1.str"],
+        ),
+        (
+            f"[139/{TOTAL_STEPS}] M79 Live RTX 2070 SUPER 110-Block Mixer Arena (Gradcheck, 3-Seed & 8L Transfer vs DeltaNet/FA4)",
+            [torch_python, "bench/invent_block_arena.py"],
         ),
     ]
 

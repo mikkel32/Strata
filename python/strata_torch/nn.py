@@ -657,3 +657,11 @@ def accelerate(
         fp16_weight_mib=round(fp16_mib, 3),
         packed_weight_mib=round(packed_mib, 3),
     )
+
+
+from .invented_mixer import (  # noqa: E402
+    INVENTED_MIXER_V1_DEFAULT_MODES,
+    INVENTED_MIXER_V1_DEFAULT_PARAMS,
+    StrataInventedMixer,
+    invented_mixer_core,
+)

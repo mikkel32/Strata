@@ -42,4 +42,19 @@ $$u_{\text{caut}} = u_{\text{pre}}\cdot\begin{cases}1.462 & u_{\text{pre}}\cdot 
 | **Stage 3B: Cross-Modality DINOv3 Vision SSL (80 steps, 4-LR grid)** | `4.50839` (`0.8391 drop/s`) | `4.43282` (`0.9216 drop/s`) | **`4.37720`** (**`0.9876 drop/s`**) | **Beats BOTH in unseen Vision SSL modality (`0` NaNs)** |
 | **Stage 4: 6-Arch CUBIN (`sm_75..sm_100a`) & GPU Parity** | `0` spills | `0` spills | **`62 regs`, `0 B` spills, `5.96e-8` err** | **6/6 SM targets 0 spills + `std/invented/optimizer_v1.str`** |
 
-*(Milestones 79–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
+### Milestone 79 — `strata invent --mode block`: Autonomous Discovery of Split-Head Nonlinear `TanhDelta + LocalAttn4` (`StrataInventedMixer` v1)
+
+Evaluating **110 strictly unique canonicalized sequence-mixing blocks** (`14` structural duplicates pruned, `6` MAP-Elites bins, `110/110` healthy) with live CUDA `torch.autograd.gradcheck` across all 5 state rules + Split-Head specialization, `strata invent` discovered a single-kernel **Split-Head Nonlinear Tanh-Delta + SRAM Local-Window `W=4` Softmax** mixer (`std/invented/mixer_v1.str`, `CanonicalHash: 288b981b028c21177c7dde5cf0450504`):
+
+$$S_t = \alpha_t S_{t-1} + \beta_t\, k_t \left(\frac{\tanh\bigl(1.25\,(v_t - S_{t-1}^\top k_t)\bigr)}{1.25}\right)^\top,\qquad y_t^{(h)} = S_t^\top q_t + \mathbf{1}[h\text{ even}]\cdot 0.55\,\operatorname{LocalAttn}_4(q_t, k_{t-3:t}, v_{t-3:t})$$
+
+| Benchmark Stage (`RTX 2070 SUPER`, `bench/results/m79_invented_block.json`) | `GatedDeltaNet` (Fused SRAM PTX) | `FlashAttention-4` (`SDPA`) | **`StrataInventedMixer` v1 (Split-Head TanhDelta)** | Verified Outcome |
+|---|---:|---:|---:|---|
+| **Stage 0: Live CUDA `torch.autograd.gradcheck` (`T=19` multi-ckpt)** | — | — | **PASS (all 5 rules + skip + local + split-head)** | **Exact chunk-recomputed VJP (`0` atomics)** |
+| **Stage 2: 3-Seed 3L Real BPE LM (`D=128`)** | `4.84040` (`22.17 ms/st`) | `4.86623` | **`4.83191`** (**`22.03 ms/st`**) | **Beats BOTH baselines & faster than DeltaNet** |
+| **Stage 2: 3-Seed 3L MQAR Associative Recall** | `56.8%` (`0.9453`) | `31.7%` (`1.7593`) | **`57.5%`** | **Beats BOTH baselines** |
+| **Stage 3: 8-Layer Scale Transfer LM (`L=8, D=256, 6.42M`, 3 seeds)** | `3.91374` | `4.31796` | **`3.88600`** (`[4.003, 3.843, 3.812]`) | **Beats BOTH on 3/3 seeds (`-0.028` / `-0.432` nats)** |
+| **Stage 3: 8-Layer Scale Transfer MQAR Recall (`T=32`, 3 seeds)** | `43.1%` (`1.4132`) | `32.0%` (`1.4783`) | **`49.8%`** (**`1.0908`**) | **`+6.7%` vs DeltaNet & `+17.8%` vs FA4 ($O(1)$ state)** |
+| **Stage 4: 6-Arch CUBIN (`sm_75..sm_100a`) & Verified `.str`** | `0` spills | — | **`88 regs`, `0 B` spills** | **6/6 SM targets 0 spills + `std/invented/mixer_v1.str`** |
+
+*(Milestones 80–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*

@@ -84,10 +84,12 @@ if TORCH_OPS_REGISTERED:
         StrataChunkedCrossEntropy,
         StrataFlashAttention,
         StrataGatedRecurrence,
+        StrataInventedMixer,
         StrataJaggedTernaryMoE,
         StrataRMSNorm,
         StrataTernaryLinear,
         accelerate,
+        invented_mixer_core,
     )
     from .basis_moe import (
         StrataBasisMoE,
@@ -280,7 +282,9 @@ if TORCH_OPS_REGISTERED:
         "StrataGatedRecurrence",
         "StrataJaggedTernaryMoE",
         "StrataMultiCropPatchify",
+        "StrataInventedMixer",
         "StrataInventedOptimizer",
+        "invented_mixer_core",
         "StrataLion",
         "StrataMuon",
         "StrataRMSNorm",

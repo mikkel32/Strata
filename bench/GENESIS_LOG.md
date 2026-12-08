@@ -41,3 +41,28 @@ Every scientific discovery, null result, failure diagnosis, bug caught on live R
   - **Stage 3A (`6.52×`-Scale 6L Gated Hybrid LM, `6.10M` params, 3 seeds):** **`3.69642`** (`drop/s = 2.1455`, `opt_step = 0.882 ms`, **`23.27 MiB` state**) vs `StrataFusedAdamW 3.73927` (`drop/s = 2.0996`, `1.056 ms`, `46.55 MiB`) & `StrataLion 3.75819` (`drop/s = 2.1100`, `0.873 ms`, `23.27 MiB`) — wins **3/3 seeds** with **`2.00×` less state VRAM**!
   - **Stage 3B (Cross-Modality DINOv3 Vision SSL, 80 steps, identical 4-LR grid):** **`4.37720`** (`drop = +0.9698`, `drop/s = 0.9876`, `0` NaNs) vs `StrataFusedAdamW 4.50839` (`drop = +0.8386`, `drop/s = 0.8391`) & `StrataLion 4.43282` (`drop = +0.9142`, `drop/s = 0.9216`) — beats BOTH baselines in a completely unseen modality!
   - **Stage 4 (6-Arch CUBIN & Parity Audit):** `6/6` SM targets (`sm_75..sm_100a`) **`0` spills** (`max_regs = 62`), live GPU parity **`5.96e-8`**, `strata check std/invented/optimizer_v1.str` PASS.
+
+---
+
+## Milestone 79 — `strata invent --mode block` (Autonomous Sequence-Mixing Block Discovery)
+
+### Iteration 1 — Initial 110-Block Search & Discovery of Exponential Forget-Gate Collapse on MQAR
+- **Setup:** Synthesized 110 unique canonicalized sequence-mixing block equations (`crates/strata-invent::MixerEquationGenerator`, 128-bit structural hash) backed by a 1-warp (`D_head = 32`, `0` `bar.sync`) SRAM-resident PTX forward (`5.1 KiB` SRAM) and exact 8-step sub-chunk recomputed backward (`41 KiB` SRAM, `0` global atomics, `0` spills across `sm_75..sm_100a`), verified via live CUDA `torch.autograd.gradcheck` across all 5 state rules + skip + fused SRAM `W=4` local sliding-window softmax attention.
+- **Falsification Finding:** With initial `decay_bias <= 2.0` (`alpha = sigmoid(2.0) = 0.88`), associative recall across a 32-token distractor gap collapsed (`0.88^32 = 0.017`, retaining `< 2%` of stored key-value associations), capping 8L MQAR at `6.5%`! Moreover, `mq_lr = 4e-3` was too aggressive for 8-layer stacks (`n_layers = 8`), destabilizing deep associative training.
+
+### Iteration 2 — Multi-Timescale Per-Head Decay Spectrum + Single-Kernel Split-Head Specialization (`state_rule | 8`)
+- **Refinement:** Expanded `decay_bias in [1.5, 5.0]` with a multi-timescale per-head spectrum `[bias - 1.0, bias + 1.0]` (`StrataInventedMixer`) and scaled 8L `mq_lr = 0.90 * lr`. Also identified a second physical trade-off: applying `local_gain > 0` (`LocalAttn4`) uniformly to ALL heads improved 8L BPE LM (`-0.07` nats) but injected local distractor interference into long-horizon MQAR retrieval!
+- **Architectural Breakthrough:** Added **single-kernel Split-Head Specialization (`state_rule | 8`)** directly inside `emit_invented_mixer.rs` (zero extra kernel launches, zero extra registers/spills): even heads fuse `Conv4 + LocalAttn4 + Associative State`, while odd heads execute pure long-horizon associative memory (`local_gain = 0`).
+- **Falsification Finding (Stage 1 Proxy Bias):** In Iteration 2's Stage 1 (only 20 LM steps + 36 MQAR steps with heavy `0.5 * mqar_loss` weight), `no_local` candidates converged slightly faster during the first 36 steps of MQAR while random `Conv4` weights were still warming up, promoting `no_local` `Fam#2(tanh_delta | silu_l2 + no_local)` into Stage 3. At 8L (`L = 8, D = 256`), that `no_local` candidate beat `GatedDeltaNet` on 8L MQAR (`0.9885` / `51.3%` vs `1.0549` / `51.0%`) and crushed `FlashAttention4` (`3.9750` vs `4.3621`), **but lagged `GatedDeltaNet` on 8L LM (`3.9750` vs `3.9166`) solely due to lacking `Conv4 + SplitHeadLocalAttn4`**.
+
+### Iteration 3 — Balanced Dual-Task Family Selection & Split-Head `NonlinearTanhDelta` Discovery -> Clean Sweep!
+- **Refinement:** Added `seed_splithead_tanh_delta_hybrid` (`NonlinearTanhDelta + L2Norm + Conv4PlusLocalAttn4`) to `MixerEquationGenerator`, balanced Stage-1/Stage-2 dual-task weighting (`LM + 0.12*MQAR` / `LM + 0.15*MQAR`), and ensured MAP-Elites promotes both Split-Head error-correcting hybrids and pure global families to 3-seed confirmation.
+- **Live RTX 2070 SUPER Measured Outcome (Clean Sweep across Stage 0, 1, 2, 3 & 4):**
+  - **Winner (`CanonicalHash: 288b981b028c21177c7dde5cf0450504`, `std/invented/mixer_v1.str`):**
+    `tanh_delta | l2 + conv4+local_attn4 + silu_rms (bmax=1.25, c=1.25, surp=0.00, skip=0.00, loc=0.55, db=4.20)` — evolutionary search mutated `bmax` from `1.15 -> 1.25`, combining outlier-clamped nonlinear `tanh(1.25 * err) / 1.25` error-correcting fast weights with single-kernel Split-Head `LocalAttn4`!
+  - **Stage 0:** Live CUDA `torch.autograd.gradcheck` PASS across ALL 5 state rules + skip + local_attn4 + Split-Head (`T = 19` multi-ckpt).
+  - **Stage 1:** **110/110 healthy unique canonicalized blocks** (`14` structural duplicates skipped, `6` MAP-Elites bins) in `131.5 s`.
+  - **Stage 2 (3-Seed 3L Confirmation):** **`LM = 4.83191`, `MQAR = 57.5%`, `22.03 ms/st`** vs `GatedDeltaNet` (`4.84040`, `56.8%`, `22.17 ms/st`) & `FlashAttention4` (`4.86623`, `31.7%`).
+  - **Stage 3 (8-Layer Scale Transfer, `L = 8, D = 256, 6.42M` params, 3 seeds):**
+    - **`StrataInventedMixer` v1:** **`LM = 3.88600`** (`[4.0031, 3.8432, 3.8117]`), **`MQAR = 1.09084 (49.81%)`** — **beats `GatedDeltaNet` (`3.91374`, `43.1%`) on ALL 3/3 LM seeds AND `+6.7%` MQAR recall**, and **crushes `FlashAttention4` (`4.31796`, `32.0%`) by `-0.432` nats LM & `+17.8%` MQAR recall** with strict $O(T)$ time & $O(1)$ decode state (`32 KiB/layer`)!
+  - **Stage 4:** `6/6` SM targets (`sm_75..sm_100a`) **`0` spills** (`max_regs = 88`), `strata check std/invented/mixer_v1.str` PASS.
