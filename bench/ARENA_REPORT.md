@@ -326,3 +326,4 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 | Milestone | Breakthrough | Live RTX 2070 SUPER Result | Integrity & Parity |
 |---|---|---|---|
 | **M77 `strata invent`** | `crates/strata-invent` + Millisecond 0-Spill GPU JIT Evaluator | **`64` distinct mutated ASTs in `5.58–5.61 s` (`87.1 ms/AST`)**, val loss **`4.76287 -> 4.22434`**, `4–5` MAP-Elites bins | **`#![forbid(unsafe_code)]`**, **`vjp_rel = 4.68e-6 – 3.14e-5`**, **`gpu_cpu = 2.38e-7 – 9.54e-7`**, **`0 B` VRAM delta** |
+| **M78 Invented Optimizer** | `strata invent --mode optimizer` (160 unique eqs -> 1-state `SelfRMS-Nesterov-FloorCaution-CautiousWD`) | **`6.52×` Hybrid LM `3.6964` (`2.146 drop/s`, `0.882 ms`, `23.27 MiB`)** vs AdamW `3.7393` (`1.056 ms`, `46.55 MiB`) & Lion `3.7582`; **DINOv3 SSL `4.3772`** vs `4.5084`/`4.4328` | **`2.00×` less state VRAM**, **`5.96e-8` parity**, **6/6 SM 0-spill (`62 regs`)**, `std/invented/optimizer_v1.str` verified |

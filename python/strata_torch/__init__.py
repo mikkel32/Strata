@@ -178,6 +178,8 @@ if TORCH_OPS_REGISTERED:
         Strata8BitAdamW,
         Strata8BitMuon,
         StrataFusedAdamW,
+        StrataInventedOptimizer,
+        StrataLion,
         StrataMuon,
         StrataSubspaceAdamW,
     )
@@ -278,6 +280,8 @@ if TORCH_OPS_REGISTERED:
         "StrataGatedRecurrence",
         "StrataJaggedTernaryMoE",
         "StrataMultiCropPatchify",
+        "StrataInventedOptimizer",
+        "StrataLion",
         "StrataMuon",
         "StrataRMSNorm",
         "StrataTernaryLinear",

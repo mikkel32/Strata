@@ -9,6 +9,7 @@
 pub mod ast;
 pub mod canonical;
 pub mod emit_str;
+pub mod opt_space;
 pub mod search;
 
 pub use ast::{
@@ -22,6 +23,10 @@ pub use canonical::{
 pub use emit_str::{
     InventEmitError, MicroBenchDims, compile_invent_graph, emit_str_training_source,
     estimate_graph_footprint_bytes,
+};
+pub use opt_space::{
+    CautionRule, MomentumRule, OptEquation, OptEquationGenerator, OptStateMode, PrecondRule,
+    TrustRule, WeightDecayMode, compile_opt_equation_str, emit_optimizer_str_source,
 };
 pub use search::{
     CandidateEval, DeterministicRng, MapElitesBin, MapElitesConfig, MapElitesSearch, MutationKind,

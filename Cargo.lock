@@ -122,6 +122,8 @@ dependencies = [
 name = "strata-py"
 version = "1.1.0"
 dependencies = [
+ "strata-codegen-ptx",
+ "strata-invent",
  "strata-ir",
  "strata-opt",
  "strata-runtime",

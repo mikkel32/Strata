@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 139
+TOTAL_STEPS = 142
 
 
 def check_no_stubs() -> bool:
@@ -154,6 +154,8 @@ def check_python_baselines() -> bool:
         "tools/headless_cloud.py",
         "tools/bench_qwen4_cloud.py",
         "tools/strata_cloud_arena.py",
+        "bench/genesis_corpus.py",
+        "bench/invent_optimizer_arena.py",
     ]
     for rel in scripts:
         p = ROOT / rel
@@ -1291,6 +1293,28 @@ def main() -> int:
         (
             f"[133/{TOTAL_STEPS}] M77 CLI `strata invent --self-test` (64-AST End-to-End MAP-Elites Discovery & 0 B VRAM Leak Check)",
             ["cargo", "run", "--release", "-p", "strata-cli", "--", "invent", "--self-test"],
+        ),
+        (
+            f"[134/{TOTAL_STEPS}] M78 Optimizer Discovery Space (160 Unique Eqs), 6-Arch 0-Spill CUBINs & Live GPU Parity (<=1e-5)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m78_invented_optimizer",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[135/{TOTAL_STEPS}] M78 Verify Autonomously Exported `std/invented/optimizer_v1.str` (`strata check`)",
+            [strata_bin, "check", "std/invented/optimizer_v1.str"],
+        ),
+        (
+            f"[136/{TOTAL_STEPS}] M78 Live RTX 2070 SUPER 160-Eq Optimizer Arena (3-Seedx3-LR, 6.5x Hybrid LM & DINOv3 Vision SSL Transfer)",
+            [torch_python, "bench/invent_optimizer_arena.py"],
         ),
     ]
 

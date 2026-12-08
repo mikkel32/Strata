@@ -13,6 +13,8 @@ strata-syntax.workspace = true
 strata-types.workspace = true
 strata-ir.workspace = true
 strata-opt.workspace = true
+strata-invent.workspace = true
+strata-codegen-ptx.workspace = true
 strata-runtime.workspace = true
 
 [lints.rust]

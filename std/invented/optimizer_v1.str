@@ -1,0 +1,43 @@
+// Auto-synthesized by `strata invent --mode optimizer` (Milestone 78)
+// Formula: 1-state(m) | nesterov + self_rms_1s + cautious_floor + hard_clip + cautious_wd (b1=0.880, b2=0.000, blend=0.35, trust=3.29, c_hi=1.46, c_lo=0.10, gd=0.00)
+// CanonicalHash: 07a5e37036820b952e2c5bfb5bb051ac
+fn invented_opt_step(
+    w_hbm: Tensor<f32, [1, 64], HBM>,
+    g_hbm: Tensor<f32, [1, 64], HBM>,
+    m_hbm: Tensor<f32, [1, 64], HBM>,
+    v_hbm: Tensor<f32, [1, 64], HBM>,
+) -> (
+    Tensor<f32, [1, 64], HBM>,
+    Tensor<f32, [1, 64], HBM>,
+    Tensor<f32, [1, 64], HBM>,
+) {
+    let w = load_reg(load_sram(w_hbm));
+    let g = load_reg(load_sram(g_hbm));
+    let m = load_reg(load_sram(m_hbm));
+    let v = load_reg(load_sram(v_hbm));
+    let b1 = fill<f32, [1, 64], REG>(0.880000);
+    let one_m_b1 = fill<f32, [1, 64], REG>(0.120000);
+    let b2 = fill<f32, [1, 64], REG>(0.990000);
+    let one_m_b2 = fill<f32, [1, 64], REG>(0.010000);
+    let lr = fill<f32, [1, 64], REG>(0.001000);
+    let wd = fill<f32, [1, 64], REG>(0.010000);
+    let eps = fill<f32, [1, 64], REG>(0.00000001);
+    let c_one = fill<f32, [1, 64], REG>(1.000000);
+    let c_half = fill<f32, [1, 64], REG>(0.500000);
+    let m_new = add(mul(b1, m), mul(one_m_b1, g));
+    let u_raw = add(mul(b1, m_new), mul(one_m_b1, g));
+    let v_new = v;
+    let s_k = fill<f32, [1, 64], REG>(0.350000);
+    let u_pre = mul(u_raw, rsqrt(add(mul(u_raw, u_raw), add(mul(s_k, mul(g, g)), eps))));
+    let c_hi = fill<f32, [1, 64], REG>(1.462000);
+    let c_lo = fill<f32, [1, 64], REG>(0.101000);
+    let c_align = mul(c_half, add(c_one, tanh(mul(u_pre, g))));
+    let c_gate = add(c_lo, mul(sub(c_hi, c_lo), c_align));
+    let u_caut = mul(u_pre, c_gate);
+    let tr_c = fill<f32, [1, 64], REG>(3.290000);
+    let tr_inv = fill<f32, [1, 64], REG>(0.303951);
+    let u_fin = mul(tr_c, tanh(mul(u_caut, tr_inv)));
+    let wd_align = mul(c_half, add(c_one, tanh(mul(u_fin, w))));
+    let w_new = sub(w, mul(lr, add(u_fin, mul(mul(wd, wd_align), w))));
+    return (store_hbm(store_sram(w_new)), store_hbm(store_sram(m_new)), store_hbm(store_sram(v_new)));
+}

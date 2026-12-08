@@ -1841,6 +1841,40 @@ impl<'a> GpuKernelLib<'a> {
         )
     }
 
+    /// M78 Single-Pass Vectorized (`v4.f32`) Multi-Tensor Invented Optimizer Step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn multi_invented_opt_step_async(
+        &self,
+        param_desc: &DeviceBuffer,
+        chunk_map: &DeviceBuffer,
+        sched_f32: &DeviceBuffer,
+        clip_scale_ptr: u64,
+        n_chunks: u32,
+        zero_grad: bool,
+        modes_packed: u32,
+    ) -> Result<(), RuntimeError> {
+        let mut p0 = param_desc.as_device_ptr();
+        let mut p1 = chunk_map.as_device_ptr();
+        let mut p2 = sched_f32.as_device_ptr();
+        let mut p3 = clip_scale_ptr;
+        let (mut p4, mut p5, mut p6) = (n_chunks, u32::from(zero_grad), modes_packed);
+        let mut params: [*mut c_void; 7] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u32).cast(),
+            (&mut p5 as *mut u32).cast(),
+            (&mut p6 as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_multi_invented_opt_step",
+            (n_chunks.max(1), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
     /// M43 Block-Scaled 16-Bit (`i16` `m` + `u16` `sqrt(v)` + FP32 block scales) Single-Pass
     /// Multi-Tensor `AdamW + GradClip + EMA Teacher + Dual Student/Teacher FP16 Mirror`.
     #[allow(clippy::too_many_arguments)]

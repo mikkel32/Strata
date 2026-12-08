@@ -31,6 +31,7 @@ mod emit_gram_anchoring_128;
 mod emit_grammar_mask;
 mod emit_hot_cold_ffn;
 mod emit_hw_probe;
+mod emit_invented_opt;
 mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;
 mod emit_koleo;
@@ -100,6 +101,9 @@ pub use emit_gram_anchoring::emit_gram_anchoring_only_ptx;
 pub use emit_grammar_mask::emit_grammar_mask_only_ptx;
 pub use emit_hot_cold_ffn::emit_hot_cold_ffn_only_ptx;
 pub use emit_hw_probe::emit_hw_probe_only_ptx;
+pub use emit_invented_opt::{
+    InventedOptPtxSpec, emit_invented_opt_only_ptx, emit_specialized_invented_opt_ptx,
+};
 pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
 pub use emit_koleo::emit_koleo_only_ptx;
 pub use emit_llm_decode::emit_llm_decode_only_ptx;
@@ -164,6 +168,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_basis_moe::emit_basis_moe_kernels(target, &mut out);
     out.push('\n');
     emit_optim_compressed::emit_optim_compressed_kernels(target, &mut out);
+    out.push('\n');
+    emit_invented_opt::emit_invented_opt_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

@@ -27,4 +27,19 @@
 - `[Elite #2]` `clamp_safe(silu(cosine_gate(u_proj, m_proj)))` — `val_loss=4.54052`, `IPJ=+14.719`, `120.4 us/step`, `28 regs`, `0 B` spills.
 - `[Elite #3]` `tanh(sigmoid(exp_neg((m_proj - silu(u_proj)))))` — **`val_loss=4.22434`**, `IPJ=+6.945`, `101.6 us/step`, `36 regs`, `0 B` spills.
 
-*(Milestones 78–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
+### Milestone 78 — `strata invent --mode optimizer`: Autonomous Discovery of a 1-State SNR-Bounded Training Optimizer (`StrataInventedOptimizer` v1)
+
+After evaluating **160 strictly unique canonicalized optimizer equations** (128-bit structural hash deduplication, `26` duplicates pruned) and executing 3 transparent scientific falsification/refinement iterations logged in [`bench/GENESIS_LOG.md`](GENESIS_LOG.md), `strata invent` discovered a **1-state, zero-`v`-buffer** optimizer (`std/invented/optimizer_v1.str`, `CanonicalHash: 07a5e37036820b952e2c5bfb5bb051ac`) that eliminates AdamW's entire second-moment tensor (`20 B/param` HBM vs `28 B/param`, **`2.00×` less optimizer state VRAM**) while **beating BOTH `StrataFusedAdamW` and `StrataLion` on 3/3 seeds across `6.52×`-scale Hybrid LM AND cross-modality DINOv3 Vision SSL**:
+
+$$m_t = 0.88\,m_{t-1} + 0.12\,g_t,\qquad u_{\text{raw}} = \frac{0.88\,m_t + 0.12\,g_t}{1 - 0.88^t},\qquad u_{\text{pre}} = \frac{u_{\text{raw}}}{\sqrt{u_{\text{raw}}^2 + 0.35\,g_t^2 + \varepsilon^2}} \in (-1,+1)$$
+$$u_{\text{caut}} = u_{\text{pre}}\cdot\begin{cases}1.462 & u_{\text{pre}}\cdot g_t > 0 \\ 0.101 & \text{otherwise}\end{cases},\qquad w_t = w_{t-1} - \eta\left(\operatorname{clip}_{3.29}(u_{\text{caut}}) + \lambda\,\mathbf{1}[u_{\text{fin}}\cdot w_{t-1}>0]\,w_{t-1}\right)$$
+
+| Benchmark Stage (`RTX 2070 SUPER`, `bench/results/m78_invented_optimizer.json`) | `StrataFusedAdamW` (2-State PTX) | `StrataLion` (1-State PTX) | **`StrataInventedOptimizer` v1 (1-State PTX)** | Verified Outcome |
+|---|---:|---:|---:|---|
+| **Stage 2: 3-Seed × 3-LR Real BPE LM (`0.94M`, unseen docs)** | `4.93411` (`lr=0.006`) | `5.02904` (`lr=0.0024`) | **`4.78513`** (`lr=0.0036`) | **Beats BOTH on 3/3 seeds (`-0.149` / `-0.244` nats)** |
+| **Stage 3A: `6.52×`-Scale 6L Gated Hybrid LM (`6.10M`, 3 seeds)** | `3.73927` (`2.0996 drop/s`) | `3.75819` (`2.1100 drop/s`) | **`3.69642`** (**`2.1455 drop/s`**) | **Beats BOTH on val loss & `drop/s` (3/3 seeds)** |
+| **Stage 3A: Single-Pass `v4.f32` Kernel & State VRAM (`6.10M`)** | `1.056 ms` / `46.55 MiB` | `0.873 ms` / `23.27 MiB` | **`0.882 ms`** / **`23.27 MiB`** | **`2.00×` LESS state VRAM & `1.20×` faster kernel** |
+| **Stage 3B: Cross-Modality DINOv3 Vision SSL (80 steps, 4-LR grid)** | `4.50839` (`0.8391 drop/s`) | `4.43282` (`0.9216 drop/s`) | **`4.37720`** (**`0.9876 drop/s`**) | **Beats BOTH in unseen Vision SSL modality (`0` NaNs)** |
+| **Stage 4: 6-Arch CUBIN (`sm_75..sm_100a`) & GPU Parity** | `0` spills | `0` spills | **`62 regs`, `0 B` spills, `5.96e-8` err** | **6/6 SM targets 0 spills + `std/invented/optimizer_v1.str`** |
+
+*(Milestones 79–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*

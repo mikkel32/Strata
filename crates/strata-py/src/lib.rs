@@ -30,6 +30,7 @@ use strata_syntax::parse_with_imports;
 use strata_types::check_program;
 
 mod bittune_ffi;
+mod genesis_ffi;
 mod memory_ffi;
 mod qwen4_ffi;
 mod solo_zero_ffi;
