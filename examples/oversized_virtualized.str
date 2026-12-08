@@ -1,0 +1,50 @@
+// Milestone 74 — Pure `.str` Deep Residual MLP Model with `@vram_budget(...)`
+//
+// At `M = 64, D = 256`:
+// - 8 weight matrices (`w0..w7` of `[256, 256]` f32 = `256 KiB` each => `2,048 KiB` = `2.0 MiB` raw weights!)
+// - Plus activations (`8 * 64 KiB = 512 KiB`) => `~2.56 MiB` raw unvirtualized VRAM!
+// - `@vram_budget(768 KiB)` is strictly smaller than `2.56 MiB`, forcing `strata-opt::vram_virtualize`
+//   to automatically synthesize a legal 2-slot double-buffered `HostPinned <-> HBM` `AsyncCopy`
+//   schedule (`512 KiB` 2-slot weight slab + `64 KiB` pinned input + `128 KiB` O(1) activations =
+//   `704 KiB <= 768 KiB`!) with exact numerical equivalence (`<= 1e-4` vs CPU golden oracle)!
+
+@vram_budget(768 KiB)
+fn deep_virtualized_mlp<M, D>(
+    x_hbm: Tensor<f32, [M, D], HBM>,
+    w0_hbm: Tensor<f32, [D, D], HBM>,
+    w1_hbm: Tensor<f32, [D, D], HBM>,
+    w2_hbm: Tensor<f32, [D, D], HBM>,
+    w3_hbm: Tensor<f32, [D, D], HBM>,
+    w4_hbm: Tensor<f32, [D, D], HBM>,
+    w5_hbm: Tensor<f32, [D, D], HBM>,
+    w6_hbm: Tensor<f32, [D, D], HBM>,
+    w7_hbm: Tensor<f32, [D, D], HBM>,
+) -> Tensor<f32, [M, D], HBM> {
+    let h0 = load_reg(load_sram(x_hbm));
+
+    let w0 = load_reg(load_sram(w0_hbm));
+    let h1 = add(h0, silu(matmul(h0, w0)));
+
+    let w1 = load_reg(load_sram(w1_hbm));
+    let h2 = add(h1, silu(matmul(h1, w1)));
+
+    let w2 = load_reg(load_sram(w2_hbm));
+    let h3 = add(h2, silu(matmul(h2, w2)));
+
+    let w3 = load_reg(load_sram(w3_hbm));
+    let h4 = add(h3, silu(matmul(h3, w3)));
+
+    let w4 = load_reg(load_sram(w4_hbm));
+    let h5 = add(h4, silu(matmul(h4, w4)));
+
+    let w5 = load_reg(load_sram(w5_hbm));
+    let h6 = add(h5, silu(matmul(h5, w5)));
+
+    let w6 = load_reg(load_sram(w6_hbm));
+    let h7 = add(h6, silu(matmul(h6, w6)));
+
+    let w7 = load_reg(load_sram(w7_hbm));
+    let h8 = add(h7, silu(matmul(h7, w7)));
+
+    return store_hbm(store_sram(h8));
+}

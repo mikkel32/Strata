@@ -23,6 +23,7 @@ autograd kernels (preserving full `loss.backward()` gradient flow and exact para
 from __future__ import annotations
 
 import operator
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -36,12 +37,18 @@ from . import diffusion, ops, ops_vision
 
 @dataclass
 class StrataCompileReport:
-    """Summary telemetry of FX pattern fusions applied by `backend='strata'`."""
+    """Summary telemetry of FX pattern fusions & VRAM virtualization applied by `backend='strata'`."""
 
     subgraphs_compiled: int = 0
     nodes_before: int = 0
     nodes_after: int = 0
     fusions_applied: dict[str, int] = field(default_factory=dict)
+    vram_virtualized: bool = False
+    vram_budget_mb: float = 0.0
+    raw_param_mb: float = 0.0
+    virtualized_segments: int = 0
+    streamed_param_count: int = 0
+    aliased_bytes: int = 0
 
     def record(self, kind: str, count: int = 1) -> None:
         self.fusions_applied[kind] = self.fusions_applied.get(kind, 0) + count
@@ -57,6 +64,12 @@ class StrataCompileReport:
             "nodes_after": self.nodes_after,
             "total_fusions": self.total_fusions,
             "fusions_applied": dict(self.fusions_applied),
+            "vram_virtualized": self.vram_virtualized,
+            "vram_budget_mb": self.vram_budget_mb,
+            "raw_param_mb": self.raw_param_mb,
+            "virtualized_segments": self.virtualized_segments,
+            "streamed_param_count": self.streamed_param_count,
+            "aliased_bytes": self.aliased_bytes,
         }
 
 
@@ -854,11 +867,552 @@ def _pass_rewrite_sdpa_and_norms(gm: fx.GraphModule, report: StrataCompileReport
 
 
 # ---------------------------------------------------------------------------
+# Milestone 74 — Automatic FX Graph VRAM Virtualization (`options={"vram_budget_mb": ...}`)
+# ---------------------------------------------------------------------------
+_LAYER_IDX_RE = re.compile(r"_modules_(\d+)_")
+
+
+def _tensor_nbytes(t: Any) -> int:
+    if isinstance(t, torch.Tensor):
+        return int(t.numel()) * int(t.element_size())
+    return 0
+
+
+def _is_param_placeholder(node: fx.Node, ex_val: Any) -> bool:
+    name = str(node.target)
+    if "_parameters_" in name or "_buffers_" in name:
+        return True
+    return isinstance(ex_val, nn.Parameter)
+
+
+def _extract_layer_group_key(node: fx.Node, param_nodes: set[fx.Node]) -> int | None:
+    """Return numeric layer group index if `node` consumes a module-indexed parameter placeholder."""
+    best: int | None = None
+
+    def _visit(arg: Any) -> None:
+        nonlocal best
+        if isinstance(arg, fx.Node) and arg in param_nodes:
+            m = _LAYER_IDX_RE.search(str(arg.target))
+            if m is not None:
+                idx = int(m.group(1))
+                if best is None or idx > best:
+                    best = idx
+        elif isinstance(arg, (tuple, list)):
+            for item in arg:
+                _visit(item)
+
+    _visit(node.args)
+    _visit(tuple(node.kwargs.values()))
+    return best
+
+
+def _collect_node_inputs(node: fx.Node) -> list[fx.Node]:
+    found: list[fx.Node] = []
+
+    def _visit(arg: Any) -> None:
+        if isinstance(arg, fx.Node):
+            found.append(arg)
+        elif isinstance(arg, (tuple, list)):
+            for item in arg:
+                _visit(item)
+        elif isinstance(arg, dict):
+            for v in arg.values():
+                _visit(v)
+
+    _visit(node.args)
+    _visit(node.kwargs)
+    return found
+
+
+@dataclass
+class _FxSegmentSpec:
+    """Compiled FX subgraph for one layer segment inside a virtualized execution schedule."""
+
+    segment_id: int
+    sub_gm: fx.GraphModule
+    live_in_nodes: list[fx.Node]
+    param_indices: list[int]
+    live_out_nodes: list[fx.Node]
+    param_bytes: int
+
+
+def _partition_fx_into_segments(
+    gm: fx.GraphModule,
+    placeholders: list[fx.Node],
+    param_index_set: set[int],
+    example_inputs: list[Any],
+    slot_budget_bytes: int,
+) -> tuple[list[_FxSegmentSpec], list[fx.Node], Any]:
+    """Partition `gm.graph` topologically into memory-bounded contiguous layer segments."""
+    ph_to_idx = {ph: i for i, ph in enumerate(placeholders)}
+    param_nodes = {placeholders[i] for i in param_index_set}
+    compute_nodes = [n for n in gm.graph.nodes if n.op not in ("placeholder", "output")]
+    output_node = next(n for n in gm.graph.nodes if n.op == "output")
+    raw_output_arg = output_node.args[0]
+
+    # Collect all FX nodes needed by the final `output` node.
+    final_needed: list[fx.Node] = []
+
+    def _gather_out(obj: Any) -> None:
+        if isinstance(obj, fx.Node):
+            if obj not in final_needed:
+                final_needed.append(obj)
+        elif isinstance(obj, (tuple, list)):
+            for item in obj:
+                _gather_out(item)
+
+    _gather_out(raw_output_arg)
+
+    # Group contiguous compute nodes by layer group index (or byte budget when unindexed).
+    raw_groups: list[list[fx.Node]] = []
+    cur_group: list[fx.Node] = []
+    cur_layer_key: int | None = None
+    cur_param_seen: set[int] = set()
+    cur_param_bytes = 0
+
+    for node in compute_nodes:
+        lkey = _extract_layer_group_key(node, param_nodes)
+        node_new_params = [
+            ph_to_idx[inp]
+            for inp in _collect_node_inputs(node)
+            if inp in param_nodes and ph_to_idx[inp] not in cur_param_seen
+        ]
+        added_bytes = sum(_tensor_nbytes(example_inputs[pi]) for pi in node_new_params)
+
+        should_split = False
+        if cur_group:
+            if lkey is not None and cur_layer_key is not None and lkey != cur_layer_key:
+                should_split = True
+            elif (
+                lkey is None
+                and cur_param_bytes > 0
+                and cur_param_bytes + added_bytes > slot_budget_bytes
+            ):
+                should_split = True
+
+        if should_split:
+            raw_groups.append(cur_group)
+            cur_group = []
+            cur_param_seen = set()
+            cur_param_bytes = 0
+            cur_layer_key = lkey
+        elif cur_layer_key is None and lkey is not None:
+            cur_layer_key = lkey
+
+        cur_group.append(node)
+        for pi in node_new_params:
+            if pi not in cur_param_seen:
+                cur_param_seen.add(pi)
+                cur_param_bytes += _tensor_nbytes(example_inputs[pi])
+
+    if cur_group:
+        raw_groups.append(cur_group)
+
+    # Precompute which segment produces each compute node.
+    node_owner: dict[fx.Node, int] = {}
+    for seg_i, grp in enumerate(raw_groups):
+        for n in grp:
+            node_owner[n] = seg_i
+
+    # Precompute future consumers for every node so each segment exports exact live-outs.
+    future_uses_by_seg: list[set[fx.Node]] = [set() for _ in range(len(raw_groups) + 1)]
+    future_uses_by_seg[len(raw_groups)].update(final_needed)
+    for seg_i in range(len(raw_groups) - 1, -1, -1):
+        needed = set(future_uses_by_seg[seg_i + 1])
+        produced = set(raw_groups[seg_i])
+        for n in raw_groups[seg_i]:
+            for inp in _collect_node_inputs(n):
+                if inp not in produced and inp not in param_nodes:
+                    needed.add(inp)
+        needed.difference_update(produced)
+        future_uses_by_seg[seg_i] = needed
+
+    segments: list[_FxSegmentSpec] = []
+    for seg_i, grp in enumerate(raw_groups):
+        produced_set = set(grp)
+        live_in: list[fx.Node] = []
+        seg_params: list[int] = []
+        for n in grp:
+            for inp in _collect_node_inputs(n):
+                if inp in produced_set:
+                    continue
+                if inp in param_nodes:
+                    pi = ph_to_idx[inp]
+                    if pi not in seg_params:
+                        seg_params.append(pi)
+                else:
+                    if inp not in live_in:
+                        live_in.append(inp)
+
+        # Outputs of this segment = any node produced in `grp` that is still live after `seg_i`.
+        live_after = future_uses_by_seg[seg_i + 1]
+        live_out = [n for n in grp if n in live_after]
+
+        # Build standalone executable `fx.GraphModule` for segment `seg_i`.
+        sub_g = fx.Graph()
+        env: dict[fx.Node, fx.Node] = {}
+        for i, n in enumerate(live_in):
+            env[n] = sub_g.placeholder(f"in_{i}")
+        for i, pi in enumerate(seg_params):
+            env[placeholders[pi]] = sub_g.placeholder(f"p_{i}")
+        for n in grp:
+            env[n] = sub_g.node_copy(n, lambda old: env[old])
+        sub_g.output(tuple(env[n] for n in live_out))
+        sub_g.lint()
+        sub_gm = fx.GraphModule(gm, sub_g)
+        sub_gm.recompile()
+
+        p_bytes = sum(_tensor_nbytes(example_inputs[pi]) for pi in seg_params)
+        segments.append(
+            _FxSegmentSpec(
+                segment_id=seg_i,
+                sub_gm=sub_gm,
+                live_in_nodes=live_in,
+                param_indices=seg_params,
+                live_out_nodes=live_out,
+                param_bytes=p_bytes,
+            )
+        )
+
+    return segments, final_needed, raw_output_arg
+
+
+def _repack_output(template: Any, value_map: dict[fx.Node, Any]) -> Any:
+    if isinstance(template, fx.Node):
+        return value_map[template]
+    if isinstance(template, tuple):
+        return tuple(_repack_output(x, value_map) for x in template)
+    if isinstance(template, list):
+        return [_repack_output(x, value_map) for x in template]
+    return template
+
+
+class _VirtualizedSegmentAutogradFn(torch.autograd.Function):
+    """O(1)-activation-VRAM double-buffered segment forward & exact recomputed backward!
+
+    Forward runs `sub_gm` on GPU using prefetched `gpu_params` (already staged on the active
+    2-slot GPU slab), immediately releasing intra-segment activations.
+    Backward streams `orig_params` back onto GPU on demand, recomputes `sub_gm` under
+    `torch.enable_grad()`, runs `torch.autograd.grad`, and returns exact gradients matching
+    every original input activation and every original Host-RAM / GPU `nn.Parameter`!
+    """
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        sub_gm: fx.GraphModule,
+        num_live_in: int,
+        cuda_dev: torch.device,
+        prefetched_gpu_params: tuple[torch.Tensor, ...],
+        *live_in_and_orig_params: Any,
+    ):
+        live_in = live_in_and_orig_params[:num_live_in]
+        orig_params = live_in_and_orig_params[num_live_in:]
+
+        gpu_in = tuple(
+            t.to(cuda_dev, non_blocking=True)
+            if isinstance(t, torch.Tensor) and t.device != cuda_dev
+            else t
+            for t in live_in
+        )
+        with torch.no_grad():
+            outs = sub_gm(*gpu_in, *prefetched_gpu_params)
+        if not isinstance(outs, tuple):
+            outs = (outs,)
+
+        # Save ONLY tiny segment boundary inputs (CPU-offloaded if originally CPU!) + param refs.
+        # Note: `orig_params` live in Host RAM -> saving them costs 0 B GPU VRAM!
+        saved_in_cpu = tuple(
+            t.detach().to("cpu", non_blocking=True)
+            if isinstance(t, torch.Tensor) and t.is_cuda
+            else (t.detach() if isinstance(t, torch.Tensor) else t)
+            for t in gpu_in
+        )
+        ctx.sub_gm = sub_gm
+        ctx.num_live_in = num_live_in
+        ctx.cuda_dev = cuda_dev
+        ctx.saved_in_cpu = saved_in_cpu
+        ctx.in_devices = tuple(
+            t.device if isinstance(t, torch.Tensor) else None for t in live_in
+        )
+        ctx.in_req_grad = tuple(
+            bool(isinstance(t, torch.Tensor) and t.requires_grad) for t in live_in
+        )
+        ctx.orig_params = orig_params
+        ctx.param_devices = tuple(
+            p.device if isinstance(p, torch.Tensor) else None for p in orig_params
+        )
+        ctx.param_req_grad = tuple(
+            bool(isinstance(p, torch.Tensor) and p.requires_grad) for p in orig_params
+        )
+        return outs
+
+    @staticmethod
+    def backward(ctx, *grad_outs: Any):  # type: ignore[override]
+        cuda_dev: torch.device = ctx.cuda_dev
+        sub_gm: fx.GraphModule = ctx.sub_gm
+
+        # Rehydrate boundary inputs and THIS segment's weights onto GPU strictly for this step.
+        re_in: list[Any] = []
+        req_tensors: list[torch.Tensor] = []
+        req_slots: list[tuple[str, int]] = []
+        for idx, (t_cpu, req_g) in enumerate(zip(ctx.saved_in_cpu, ctx.in_req_grad)):
+            if isinstance(t_cpu, torch.Tensor):
+                t_gpu = t_cpu.to(cuda_dev, non_blocking=True).detach().requires_grad_(req_g)
+                re_in.append(t_gpu)
+                if req_g:
+                    req_tensors.append(t_gpu)
+                    req_slots.append(("in", idx))
+            else:
+                re_in.append(t_cpu)
+
+        re_params: list[Any] = []
+        for idx, (p_orig, req_g) in enumerate(zip(ctx.orig_params, ctx.param_req_grad)):
+            if isinstance(p_orig, torch.Tensor):
+                p_gpu = p_orig.detach().to(cuda_dev, non_blocking=True).requires_grad_(req_g)
+                re_params.append(p_gpu)
+                if req_g:
+                    req_tensors.append(p_gpu)
+                    req_slots.append(("param", idx))
+            else:
+                re_params.append(p_orig)
+
+        grad_in: list[torch.Tensor | None] = [None] * ctx.num_live_in
+        grad_params: list[torch.Tensor | None] = [None] * len(ctx.orig_params)
+
+        if req_tensors:
+            with torch.enable_grad():
+                outs = sub_gm(*re_in, *re_params)
+                if not isinstance(outs, tuple):
+                    outs = (outs,)
+                valid_outs: list[torch.Tensor] = []
+                valid_grads: list[torch.Tensor] = []
+                for o, go in zip(outs, grad_outs):
+                    if isinstance(o, torch.Tensor) and o.requires_grad and go is not None:
+                        valid_outs.append(o)
+                        valid_grads.append(
+                            go.to(cuda_dev, non_blocking=True)
+                            if go.device != cuda_dev
+                            else go
+                        )
+                if valid_outs:
+                    computed = torch.autograd.grad(
+                        valid_outs,
+                        req_tensors,
+                        grad_outputs=valid_grads,
+                        allow_unused=True,
+                    )
+                    for (kind, idx), g in zip(req_slots, computed):
+                        if g is None:
+                            continue
+                        if kind == "in":
+                            target_dev = ctx.in_devices[idx]
+                            grad_in[idx] = (
+                                g.to(target_dev, non_blocking=True)
+                                if target_dev is not None and g.device != target_dev
+                                else g
+                            )
+                        else:
+                            target_dev = ctx.param_devices[idx]
+                            grad_params[idx] = (
+                                g.to(target_dev, non_blocking=True)
+                                if target_dev is not None and g.device != target_dev
+                                else g
+                            )
+            # Release GPU slab tensors immediately before moving to segment `k - 1`!
+            del outs, valid_outs, valid_grads, computed
+        del re_in, re_params, req_tensors
+        return (None, None, None, None, *grad_in, *grad_params)
+
+
+def _audit_distinct_fx_params(
+    segments: list[_FxSegmentSpec], args: tuple[Any, ...]
+) -> int:
+    """Audit zero parameter aliasing across segments via Strata's Rust physical interval auditor."""
+    regions: list[tuple[int, int, int, int]] = []
+    seen_ids: set[int] = set()
+    for seg in segments:
+        for pi in seg.param_indices:
+            if pi in seen_ids:
+                continue
+            seen_ids.add(pi)
+            t = args[pi]
+            if isinstance(t, torch.Tensor) and t.numel() > 0:
+                space = 0 if t.is_cuda else 1  # 0=GpuVram, 1=PinnedHostRam/Host
+                regions.append(
+                    (
+                        seg.segment_id,
+                        space,
+                        int(t.data_ptr()),
+                        int(t.numel()) * int(t.element_size()),
+                    )
+                )
+    if not regions:
+        return 0
+    if ops.TORCH_OPS_REGISTERED:
+        try:
+            audit = ops.verify_distinct_layer_allocations(regions)
+            return int(audit["aliased_bytes"])
+        except Exception:
+            pass
+    # Pure-Python fallback interval overlap check (same exact invariant).
+    by_space: dict[int, list[tuple[int, int, int]]] = {}
+    for layer_idx, space, ptr, blen in regions:
+        by_space.setdefault(space, []).append((ptr, ptr + blen, layer_idx))
+    aliased = 0
+    for intervals in by_space.values():
+        intervals.sort()
+        for i in range(1, len(intervals)):
+            prev_s, prev_e, prev_l = intervals[i - 1]
+            cur_s, cur_e, cur_l = intervals[i]
+            if cur_s < prev_e and prev_l != cur_l:
+                aliased += min(prev_e, cur_e) - cur_s
+    return aliased
+
+
+class _VirtualizedFxRunner:
+    """Double-buffered 2-slot GPU slab executor for oversized `torch.compile(backend='strata')` graphs."""
+
+    def __init__(
+        self,
+        placeholders: list[fx.Node],
+        param_index_set: set[int],
+        segments: list[_FxSegmentSpec],
+        raw_output_arg: Any,
+        vram_budget_mb: float,
+        report: StrataCompileReport,
+    ) -> None:
+        self.placeholders = placeholders
+        self.param_index_set = param_index_set
+        self.segments = segments
+        self.raw_output_arg = raw_output_arg
+        self.vram_budget_mb = vram_budget_mb
+        self.report = report
+        self.cuda_dev = torch.device("cuda:0")
+        self.h2d_stream = torch.cuda.Stream(device=self.cuda_dev)
+        self._audited = False
+
+    def __call__(self, *args: Any) -> Any:
+        if not self._audited:
+            aliased = _audit_distinct_fx_params(self.segments, args)
+            self.report.aliased_bytes = aliased
+            if aliased != 0:
+                raise RuntimeError(
+                    f"Strata VRAM virtualizer anti-aliasing violation: {aliased} B aliased!"
+                )
+            self._audited = True
+
+        # Detect caller's activation output device (CPU if oversized model was invoked on CPU!).
+        act_device = self.cuda_dev
+        for i, a in enumerate(args):
+            if i not in self.param_index_set and isinstance(a, torch.Tensor):
+                act_device = a.device
+                break
+
+        val_map: dict[fx.Node, Any] = {
+            ph: arg for ph, arg in zip(self.placeholders, args)
+        }
+        compute_stream = torch.cuda.current_stream(self.cuda_dev)
+
+        # Double-buffered 2-slot async H2D prefetch queue (`slot[k % 2]`)!
+        slots: list[tuple[torch.Tensor, ...] | None] = [None, None]
+        ready_events: list[torch.cuda.Event | None] = [None, None]
+
+        def _prefetch_segment(seg_idx: int) -> None:
+            if seg_idx >= len(self.segments):
+                return
+            seg = self.segments[seg_idx]
+            slot = seg_idx % 2
+            ev = torch.cuda.Event()
+            with torch.cuda.stream(self.h2d_stream):
+                staged = tuple(
+                    args[pi].detach().to(self.cuda_dev, non_blocking=True)
+                    if isinstance(args[pi], torch.Tensor) and args[pi].device != self.cuda_dev
+                    else args[pi]
+                    for pi in seg.param_indices
+                )
+                ev.record(self.h2d_stream)
+            slots[slot] = staged
+            ready_events[slot] = ev
+
+        # Kick off prefetch of Segment 0!
+        if self.segments:
+            _prefetch_segment(0)
+
+        for seg_idx, seg in enumerate(self.segments):
+            slot = seg_idx % 2
+            ev = ready_events[slot]
+            if ev is not None:
+                compute_stream.wait_event(ev)
+            gpu_params = slots[slot] or ()
+
+            # Immediately launch async H2D prefetch of Segment `k + 1` onto the opposite slab slot!
+            if seg_idx + 1 < len(self.segments):
+                _prefetch_segment(seg_idx + 1)
+
+            live_in_vals = [val_map[n] for n in seg.live_in_nodes]
+            orig_param_vals = [args[pi] for pi in seg.param_indices]
+
+            if torch.is_grad_enabled() and any(
+                isinstance(t, torch.Tensor) and t.requires_grad
+                for t in (*live_in_vals, *orig_param_vals)
+            ):
+                outs = _VirtualizedSegmentAutogradFn.apply(
+                    seg.sub_gm,
+                    len(live_in_vals),
+                    self.cuda_dev,
+                    gpu_params,
+                    *live_in_vals,
+                    *orig_param_vals,
+                )
+            else:
+                gpu_in = tuple(
+                    t.to(self.cuda_dev, non_blocking=True)
+                    if isinstance(t, torch.Tensor) and t.device != self.cuda_dev
+                    else t
+                    for t in live_in_vals
+                )
+                with torch.no_grad():
+                    outs = seg.sub_gm(*gpu_in, *gpu_params)
+                if not isinstance(outs, tuple):
+                    outs = (outs,)
+
+            for out_node, out_val in zip(seg.live_out_nodes, outs):
+                val_map[out_node] = out_val
+
+            # Free this slot's GPU parameter staging buffer immediately after segment finishes!
+            slots[slot] = None
+            ready_events[slot] = None
+
+        # Repack final outputs matching the original FX `output` tuple and caller's device!
+        final_out = _repack_output(self.raw_output_arg, val_map)
+
+        def _match_device(obj: Any) -> Any:
+            if isinstance(obj, torch.Tensor) and obj.device != act_device:
+                return obj.to(act_device)
+            if isinstance(obj, tuple):
+                return tuple(_match_device(x) for x in obj)
+            if isinstance(obj, list):
+                return [_match_device(x) for x in obj]
+            return obj
+
+        return _match_device(final_out)
+
+
+# ---------------------------------------------------------------------------
 # Public `backend="strata"` Entrypoint & Registration
 # ---------------------------------------------------------------------------
-def strata_fx_backend(gm: fx.GraphModule, example_inputs: list[Any]) -> fx.GraphModule:
-    """TorchDynamo compiler backend (`torch.compile(model, backend='strata')`)."""
-    del example_inputs
+def strata_fx_backend(
+    gm: fx.GraphModule,
+    example_inputs: list[Any],
+    options: dict[str, Any] | None = None,
+) -> Any:
+    """TorchDynamo compiler backend (`torch.compile(model, backend='strata', options=...)`).
+
+    Pass `options={"vram_budget_mb": 6500}` to automatically engage Strata's compiler-level
+    double-buffered 2-slot GPU slab + O(1) checkpointed activation virtualization so unmodified
+    oversized PyTorch models (1B–7B+ parameters) execute and train live inside strict VRAM caps!
+    """
     nodes_before = len(list(gm.graph.nodes))
     _LAST_REPORT.subgraphs_compiled += 1
     _LAST_REPORT.nodes_before += nodes_before
@@ -875,6 +1429,48 @@ def strata_fx_backend(gm: fx.GraphModule, example_inputs: list[Any]) -> fx.Graph
     gm.graph.lint()
     gm.recompile()
     _LAST_REPORT.nodes_after += len(list(gm.graph.nodes))
+
+    # Milestone 74: Check for automatic VRAM virtualization (`options={"vram_budget_mb": ...}`).
+    vram_budget_mb = None
+    if isinstance(options, dict) and "vram_budget_mb" in options and options["vram_budget_mb"] is not None:
+        vram_budget_mb = float(options["vram_budget_mb"])
+
+    if vram_budget_mb is not None and torch.cuda.is_available():
+        placeholders = [n for n in gm.graph.nodes if n.op == "placeholder"]
+        param_indices = {
+            i
+            for i, ph in enumerate(placeholders)
+            if i < len(example_inputs) and _is_param_placeholder(ph, example_inputs[i])
+        }
+        raw_param_bytes = sum(_tensor_nbytes(example_inputs[i]) for i in param_indices)
+        any_cpu_param = any(
+            isinstance(example_inputs[i], torch.Tensor) and example_inputs[i].device.type == "cpu"
+            for i in param_indices
+        )
+        budget_bytes = int(vram_budget_mb * 1024.0 * 1024.0)
+        # Engage virtualization whenever weights+grads+acts exceed budget OR oversized CPU params are passed!
+        force_virt = bool(isinstance(options, dict) and options.get("force_virtualize", False))
+        if param_indices and (force_virt or any_cpu_param or raw_param_bytes * 3 > budget_bytes):
+            largest_param = max((_tensor_nbytes(example_inputs[i]) for i in param_indices), default=0)
+            slot_budget = max(largest_param * 2, budget_bytes // 6)
+            segments, _final_needed, raw_out_arg = _partition_fx_into_segments(
+                gm, placeholders, param_indices, example_inputs, slot_budget
+            )
+            if segments:
+                _LAST_REPORT.vram_virtualized = True
+                _LAST_REPORT.vram_budget_mb = vram_budget_mb
+                _LAST_REPORT.raw_param_mb = raw_param_bytes / (1024.0 * 1024.0)
+                _LAST_REPORT.virtualized_segments = len(segments)
+                _LAST_REPORT.streamed_param_count = len(param_indices)
+                return _VirtualizedFxRunner(
+                    placeholders=placeholders,
+                    param_index_set=param_indices,
+                    segments=segments,
+                    raw_output_arg=raw_out_arg,
+                    vram_budget_mb=vram_budget_mb,
+                    report=_LAST_REPORT,
+                )
+
     return gm
 
 
@@ -891,6 +1487,10 @@ def register_strata_backend() -> bool:
 
 
 def compile_model(model: nn.Module, **kwargs: Any) -> Any:
-    """Convenience one-line wrapper: `torch.compile(model, backend='strata', **kwargs)`."""
+    """Convenience one-line wrapper: `torch.compile(model, backend='strata', **kwargs)`.
+
+    Supports `options={"vram_budget_mb": 6500}` to automatically virtualize unmodified oversized
+    PyTorch models across Host RAM and GPU HBM using Strata's 2-slot double-buffered slab!
+    """
     register_strata_backend()
     return torch.compile(model, backend="strata", **kwargs)

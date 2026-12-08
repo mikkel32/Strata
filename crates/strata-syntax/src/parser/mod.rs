@@ -188,6 +188,7 @@ impl Parser {
             "step" => FnAttrKind::Step,
             "megakernel" => FnAttrKind::Megakernel,
             "target" => FnAttrKind::Target,
+            "vram_budget" => FnAttrKind::VramBudget,
             "grad" | "remat" => {
                 self.diagnostics.push(
                     Diagnostic::error(
@@ -210,7 +211,7 @@ impl Parser {
                     Diagnostic::error("E0101", format!("unknown attribute `@{attr_name}`"), span)
                         .with_label(span, "unrecognized item attribute")
                         .with_help(
-                            "valid function attributes are `@step`, `@megakernel`, and `@target(...)`",
+                            "valid function attributes are `@step`, `@megakernel`, `@vram_budget(...)`, and `@target(...)`",
                         ),
                 );
                 return None;
@@ -251,6 +252,66 @@ impl Parser {
                 }
             }
             let close = self.expect(&TokenKind::RParen, "close `@target(...)` with `)`")?;
+            span = span.merge(close.span);
+        } else if kind == FnAttrKind::VramBudget {
+            self.expect(
+                &TokenKind::LParen,
+                "specify a byte/MiB/GiB budget inside `@vram_budget(...)`, e.g. `@vram_budget(6500 MiB)`",
+            )?;
+            let val_tok = self.bump();
+            let TokenKind::Int(raw_num) = val_tok.kind else {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0101",
+                        "expected positive integer size in `@vram_budget(...)`",
+                        val_tok.span,
+                    )
+                    .with_label(val_tok.span, "expected integer literal")
+                    .with_help("write `@vram_budget(6500 MiB)` or `@vram_budget(262144)`"),
+                );
+                return None;
+            };
+            let mult: u64 = if let TokenKind::Ident(unit) = &self.current().kind {
+                let m = match unit.as_str() {
+                    "B" | "bytes" => Some(1_u64),
+                    "KiB" | "KB" => Some(1024_u64),
+                    "MiB" | "MB" => Some(1024_u64 * 1024),
+                    "GiB" | "GB" => Some(1024_u64 * 1024 * 1024),
+                    _ => None,
+                };
+                if let Some(m) = m {
+                    self.bump();
+                    m
+                } else {
+                    let u_span = self.current().span;
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0101",
+                            format!("unknown `@vram_budget` unit `{unit}`"),
+                            u_span,
+                        )
+                        .with_label(u_span, "expected `B`, `KiB`, `MiB`, or `GiB`")
+                        .with_help("write `@vram_budget(6500 MiB)` or `@vram_budget(6 GiB)`"),
+                    );
+                    return None;
+                }
+            } else {
+                1_u64
+            };
+            vram_cap_bytes = raw_num.checked_mul(mult);
+            if vram_cap_bytes.is_none() || vram_cap_bytes == Some(0) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0101",
+                        "`@vram_budget(...)` must be a positive non-overflowing byte budget",
+                        val_tok.span,
+                    )
+                    .with_label(val_tok.span, "invalid budget size")
+                    .with_help("use a positive integer budget such as `@vram_budget(6500 MiB)`"),
+                );
+                return None;
+            }
+            let close = self.expect(&TokenKind::RParen, "close `@vram_budget(...)` with `)`")?;
             span = span.merge(close.span);
         } else if self.current().kind == TokenKind::LParen {
             self.bump();

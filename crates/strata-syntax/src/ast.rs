@@ -11,6 +11,7 @@ pub enum FnAttrKind {
     Step,
     Megakernel,
     Target,
+    VramBudget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

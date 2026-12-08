@@ -1,0 +1,73 @@
+{
+  "milestone": "M74",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "part1_exact_parity": {
+    "n_layers": 6,
+    "checked_params": 54,
+    "virt_vs_resident_fwd_err": 0.0,
+    "virt_vs_resident_x_grad_err": 0.0,
+    "virt_vs_resident_param_grad_err": 6.984919309616089e-10,
+    "virt_vs_eager_fp32_fwd_err": 0.0007967948913574219,
+    "virt_vs_eager_fp32_x_grad_err": 2.298736944794655e-06,
+    "virt_vs_eager_fp32_param_grad_err": 4.764995537698269e-06,
+    "peak_vram_mb": 83.23,
+    "compile_report": {
+      "subgraphs_compiled": 1,
+      "nodes_before": 182,
+      "nodes_after": 134,
+      "total_fusions": 24,
+      "fusions_applied": {
+        "flash_attention_tc_bthd": 6,
+        "vit_swiglu_ffn": 6,
+        "vit_layernorm": 12
+      },
+      "vram_virtualized": true,
+      "vram_budget_mb": 64.0,
+      "raw_param_mb": 15.0234375,
+      "virtualized_segments": 6,
+      "streamed_param_count": 54,
+      "aliased_bytes": 0
+    }
+  },
+  "part2_oversized_1_58b": {
+    "n_layers": 20,
+    "d_model": 2560,
+    "ffn_dim": 6912,
+    "total_params": 1586176000,
+    "raw_weights_gib": 5.909,
+    "vram_budget_mb": 2500.0,
+    "peak_vram_mb": 745.98,
+    "peak_vram_gib": 0.729,
+    "eager_pytorch_oom": true,
+    "eager_pytorch_oom_msg": "CUDA out of memory. Tried to allocate 68.00 MiB. GPU 0 has a total capacity of 8.00 GiB of which 0 bytes is free. Of the allocated memory 22.47 GiB is allocated by PyTorch, and 16.91 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)",
+    "grads_populated": 180,
+    "total_param_tensors": 180,
+    "losses": [
+      6.30383,
+      5.295959
+    ],
+    "step_ms": [
+      7581.24,
+      3016.29
+    ],
+    "aliased_bytes": 0,
+    "compile_report": {
+      "subgraphs_compiled": 1,
+      "nodes_before": 602,
+      "nodes_after": 442,
+      "total_fusions": 80,
+      "fusions_applied": {
+        "flash_attention_tc_bthd": 20,
+        "vit_swiglu_ffn": 20,
+        "vit_layernorm": 40
+      },
+      "vram_virtualized": true,
+      "vram_budget_mb": 2500.0,
+      "raw_param_mb": 6050.78125,
+      "virtualized_segments": 20,
+      "streamed_param_count": 180,
+      "aliased_bytes": 0
+    }
+  },
+  "status": "PASS"
+}

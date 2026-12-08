@@ -12,6 +12,7 @@ pub mod superopt;
 pub mod tc_fusion;
 pub mod tiling;
 pub mod vram_planner;
+pub mod vram_virtualize;
 
 use strata_ir::{IrBuildError, Module, verify};
 
@@ -42,6 +43,11 @@ pub use superopt::{
 };
 pub use vram_planner::{
     CheckpointPolicy, ModelMemorySpec, TeacherStorageMode, VramExecutionPlan, plan_vram_execution,
+};
+pub use vram_virtualize::{
+    ActivationVirtualStrategy, AsyncCopyDirection, CpuOptimOffloadNode, ResidencyTier,
+    TensorResidencyDecision, VirtualAsyncCopyEdge, VirtualizedVramSchedule, VramVirtualizeError,
+    VramVirtualizeOptions, virtualize_vram,
 };
 
 pub use fuse_gpu::{

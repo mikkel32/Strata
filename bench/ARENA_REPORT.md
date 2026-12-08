@@ -291,3 +291,11 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 | **Proof A1: Real `Qwen2.5-1.5B-Instruct`** | Real `model.safetensors`, 28L `W4` + DoRA (`8.39M`) | Cap: `< 2.1 GiB` VRAM | **`1.041 GiB` peak VRAM** (`3.90s` / 8 steps) | Real-text loss **`8.8188 -> 4.9117`**, `0` NaNs, **`0 B` aliased** | **`2.0×` under cap** |
 | **Proof A2: Distinct `7.01B` `LayerPipe`+`BitTune`** | `32L × D=4096 × I=11008` (`7.013B` W4 + `88.2M` DoRA) | Cap: `< 6.5 GiB` VRAM | **`1.999 GiB` peak VRAM** (`6.43s` / 4 steps) | Monotonic loss **`9.7095 -> 5.1093`**, `0` NaNs, **`0 B` aliased** | **`3.25×` under cap** |
 | **Proof B: `1.57B` Native `BasisMoE`+DeltaNet** | `20L × 16E` (`1.570B` params), `SoloZeRO` + Reversible | Cap: `< 6.5 GiB` VRAM | **`1.311 GiB` peak VRAM**, `94.1%` CPU overlap | Held-out val PPL **`4174.99 -> 3153.86`**, `0` NaNs, **`0 B` aliased** | **`4.96×` under cap** |
+
+### Milestone 74 — Compiler-Level Automatic VRAM Virtualization (`@vram_budget` & Oversized `torch.compile(backend="strata")`)
+
+| Benchmark (`RTX 2070 SUPER`, `8 GiB`) | Configuration | Baseline / Budget | Strata Virtualized | Numerical Parity & Anti-Aliasing | Gain |
+|---|---|---|---|---|---|
+| **M74-A: Pure `.str` `@vram_budget(768 KiB)`** | `examples/oversized_virtualized.str` (`8L`, `M=64, D=256`) | Raw `3,648.0 KiB` / Cap `768.0 KiB` | **`704.0 KiB` live GPU peak** (`2 × 256 KiB` slab, `8` async DMAs) | `max_err_f32 = 3.58e-7`, `max_err_f64 = 1.93e-6`, **`0 B` aliased** | **`5.18×` less VRAM** |
+| **M74-B Part 1: 6L Unmodified Transformer** | `torch.compile(m, backend="strata", options={"vram_budget_mb": 64})` | Eager FP32 CUDA & Resident Strata | `6` segments, `24` Strata FX fusions, `83.2 MiB` peak | **`0.00e+00`** fwd / **`6.98e-10`** p_grad vs Resident; `4.76e-6` vs Eager; **`0 B` aliased** | **Zero drift** |
+| **M74-B Part 2: `1.586B` Unmodified PyTorch** | `20L D=2560 FFN=6912` FP32, `options={"vram_budget_mb": 2500}` | **PyTorch Eager OOM (`22.47 GiB`)** | **`0.729 GiB` peak VRAM** (`20` segments, `80` fusions, `3.02s`/step) | `180/180` finite grads, loss **`6.3038 -> 5.2960`**, `0` NaNs, **`0 B` aliased** | **`30.8×` vs PyTorch OOM** |

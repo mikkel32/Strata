@@ -55,6 +55,7 @@ pub mod tiered_kv;
 pub mod trainer;
 mod trainer_cpu;
 pub mod vram_arena;
+pub mod vram_virtual_exec;
 
 pub use cuda_graph::{CudaEvent, CudaGraphExec, CudaStream};
 pub use executor_fused::{CompiledFusedModule, GpuExecMode};

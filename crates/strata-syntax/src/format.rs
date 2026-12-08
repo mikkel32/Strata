@@ -172,8 +172,30 @@ impl Formatter {
 
     fn format_attr(&mut self, attr: &FnAttr) {
         match attr.kind {
-            FnAttrKind::Step => self.out.push_str("@step"),
-            FnAttrKind::Megakernel => self.out.push_str("@megakernel"),
+            FnAttrKind::Step => {
+                self.out.push_str("@step");
+                if let Some(cap) = attr.vram_cap_bytes {
+                    self.out.push_str(&format!("(vram_cap: {cap})"));
+                }
+            }
+            FnAttrKind::Megakernel => {
+                self.out.push_str("@megakernel");
+                if let Some(cap) = attr.vram_cap_bytes {
+                    self.out.push_str(&format!("(vram_cap: {cap})"));
+                }
+            }
+            FnAttrKind::VramBudget => {
+                let cap = attr.vram_cap_bytes.unwrap_or(0);
+                if cap >= 1024 * 1024 && cap.is_multiple_of(1024 * 1024) {
+                    self.out
+                        .push_str(&format!("@vram_budget({} MiB)", cap / (1024 * 1024)));
+                } else if cap >= 1024 && cap.is_multiple_of(1024) {
+                    self.out
+                        .push_str(&format!("@vram_budget({} KiB)", cap / 1024));
+                } else {
+                    self.out.push_str(&format!("@vram_budget({cap} B)"));
+                }
+            }
             FnAttrKind::Target => {
                 self.out.push_str("@target(");
                 for (i, t) in attr.targets.iter().enumerate() {
@@ -184,9 +206,6 @@ impl Formatter {
                 }
                 self.out.push(')');
             }
-        }
-        if let Some(cap) = attr.vram_cap_bytes {
-            self.out.push_str(&format!("(vram_cap: {cap})"));
         }
     }
 

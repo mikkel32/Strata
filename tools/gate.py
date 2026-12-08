@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 131
+TOTAL_STEPS = 133
 
 
 def check_no_stubs() -> bool:
@@ -1220,6 +1220,24 @@ def main() -> int:
         (
             f"[125/{TOTAL_STEPS}] M73 Live RTX 2070 SUPER Training Singularity: BitTune Gradcheck (4.7x vs PEFT), Real Qwen2.5-1.5B (<2.1GB), 7.0B LayerPipe (<6.5GB) & 1.57B BasisMoE+DeltaNet",
             [torch_python, "bench/train_singularity_1b.py"],
+        ),
+        (
+            f"[126/{TOTAL_STEPS}] M74-A Compiler-Level Automatic VRAM Virtualization (@vram_budget, strata-opt::vram_virtualize & Live 2-Slot GPU Parity)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m74_vram_virtualize",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[127/{TOTAL_STEPS}] M74-B Live RTX 2070 SUPER Oversized torch.compile(backend='strata', options={{vram_budget_mb}}) 6L Parity (0.00e0) & 1.586B-in-0.73GB",
+            [torch_python, "bench/suites/race_m74_vram_virtualize.py"],
         ),
     ]
 
