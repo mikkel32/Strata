@@ -31,12 +31,12 @@ cargo test --workspace --exclude strata-cli
 cargo test -p strata-cli --lib --test suite --test m5_stdlib_sched --test m6_fmt_bench --test m7_tiny_lm
 ```
 
-### On an NVIDIA CUDA Host (Full 121-Step Silicon Gate)
+### On an NVIDIA CUDA Host (Full 123-Step Silicon Gate)
 ```bash
 python tools/gate.py
 ```
 
-`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full 15-crate workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_90a`, `sm_100a`), Apple Metal 4 MSL & Binary Vulkan SPIR-V 1.6 verifiers, `strata evolve`, `strata doctor`, `torch.compile(backend="strata")`, `strata_torch` PyTorch `torch.autograd.gradcheck`, 300-seed TC differential fuzzing, Universal Singularity Crucible & anti-aliasing memory audits, `strata-serve` E2E serving tests, Python AST checks, VS Code extension integrity, and release packaging.
+`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full 15-crate workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_90a`, `sm_100a`), Apple Metal 4 MSL & Binary Vulkan SPIR-V 1.6 verifiers, `strata evolve`, `strata doctor`, `torch.compile(backend="strata")`, `strata_torch` PyTorch `torch.autograd.gradcheck`, 300-seed TC differential fuzzing, Universal Singularity Crucible & anti-aliasing memory audits, `strata-serve` E2E serving tests, real HF/GGUF `v101_reality_contact` & Milestone 67 Roofline LLM v2 CUDA Graph proofs, Python AST checks, VS Code extension integrity, and release packaging.
 
 ### Building Release Artifacts
 ```bash

@@ -146,6 +146,8 @@ jobs:
           --test m52_loader_pack_serve
           --test m56_universal_model_zoo
           --test m61_metal4_codegen
+          --test v101_reality_contact
+          --test m67_roofline_llm_and_pack
 
       - name: Run CPU-compatible M62-M64 SPIR-V, PipeLink & Language 2.0 tests
         shell: bash
