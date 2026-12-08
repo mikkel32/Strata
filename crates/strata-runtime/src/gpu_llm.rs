@@ -1,19 +1,23 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Reality Contact (`v1.0.1`) — Thread-Safe Zero-Spill GPU Dense LLM Executor (`GpuDenseLlmHandle`).
+//! Milestone 67 (`v1.1.0`) — Roofline v2 Thread-Safe Zero-Spill GPU Dense LLM Executor (`GpuDenseLlmHandle`).
 //!
 //! Runs real open-weight dense GQA/MHA SwiGLU transformers (`Qwen2`, `Qwen2.5`, `Qwen3`, `Llama`,
-//! `Mistral`) directly on NVIDIA CUDA GPUs with zero `cuMemAlloc` during decode, zero weight
-//! duplication for tied embeddings, native `BF16` / `F16` / `F32` / `W4A16` / `W5A16` VRAM
-//! weights, and built-in exact GPU KV prefix reuse.
-//!
-//! Owns a dedicated OS worker thread holding the `CudaSession` so callers (including
-//! `#![forbid(unsafe_code)]` multi-threaded HTTP servers like `strata-serve`) get a strictly
-//! `Send + Sync` safe handle with zero CUDA context-affinity hazards and zero VRAM leaks on drop.
+//! `Mistral`) directly on NVIDIA CUDA GPUs at `>= 70%–85%` HBM roofline via:
+//! - **Whole-Step Hardware CUDA Graph Capture** (`graph_prefill`, `graph_decode_logits`,
+//!   `graph_decode_greedy`) driven by a 12-byte async `d_step_meta = [tok_id, pos, seq_len]`
+//!   buffer (`1` hardware `cuGraphLaunch` per token instead of `396` WDDM launches!).
+//! - **Roofline 128-bit Dual-Row GEMV (`ld.global.cs.v4.u32`)** with zero-`cvt` IEEE-754
+//!   `lop3.b32` nibble unpacking for `BF16`, `F16`, `W4A16`, and `W5A16`.
+//! - **Cross-Op Fusion:** Fused `Gate+Up SwiGLU` (zero `d_gate`/`d_up` HBM buffers) + Fused
+//!   `Resid+RMSNorm` + 2-Stage 64-CTA parallel argmax (`< 15 us` on 151K+ vocab).
+//! - **Native In-Register Block-128 FWHT-W4/W5 Execution:** Keeps FWHT-rotated weights natively
+//!   4-bit/5-bit in VRAM (`H(w)·H(x) == w·x` exact via `< 1 us` warp-shuffle `fwht128`).
+//! - **Batched Multi-Token Speculative Verify (`M = 1..16`)** reusing HBM weights ONCE across all
+//!   `M` tokens (powering M68 Bit-Plane Self-Speculation & M70 Cross-Model Speculation).
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::ptr;
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::thread;
@@ -21,8 +25,13 @@ use std::time::Instant;
 
 use strata_codegen_ptx::emit_llm_decode_only_ptx;
 
+use crate::cuda_graph::{CudaGraphExec, CudaStream};
+use crate::ffi::CuStream;
 use crate::model_loader::{ModelArchConfig, StpkEncoding, StpkFile, normalize_tensor_name};
-use crate::{CuDevicePtr, CuFunction, CudaSession, DeviceBuffer, LoadedModule, RuntimeError};
+use crate::{
+    CuDevicePtr, CuFunction, CudaSession, DeviceBuffer, LoadedModule, PinnedHostBuffer,
+    RuntimeError,
+};
 
 /// Generation parameters for [`GpuDenseLlmHandle::generate_stream`].
 #[derive(Debug, Clone)]
@@ -66,6 +75,7 @@ enum GpuWeight {
         s: DeviceBuffer,
         rows: u32,
         cols: u32,
+        fwht: bool,
     },
     W5 {
         q: DeviceBuffer,
@@ -73,15 +83,90 @@ enum GpuWeight {
         s: DeviceBuffer,
         rows: u32,
         cols: u32,
+        fwht: bool,
+    },
+    W8G32 {
+        q: DeviceBuffer,
+        s: DeviceBuffer,
+        rows: u32,
+        cols: u32,
+    },
+    W5G32Asym {
+        q128: DeviceBuffer,
+        q64: DeviceBuffer,
+        rows: u32,
+        cols: u32,
+    },
+    W4G32Asym {
+        q128: DeviceBuffer,
+        sm: DeviceBuffer,
+        rows: u32,
+        cols: u32,
     },
 }
 
-struct GpuEmbed {
-    buf: DeviceBuffer,
-    /// `0 = F32`, `1 = F16`, `2 = BF16`.
-    fmt: u32,
-    rows: u32,
-    cols: u32,
+impl GpuWeight {
+    const fn is_fwht(&self) -> bool {
+        match self {
+            Self::W4 { fwht, .. } | Self::W5 { fwht, .. } => *fwht,
+            Self::Bf16 { .. }
+            | Self::F16 { .. }
+            | Self::F32 { .. }
+            | Self::W8G32 { .. }
+            | Self::W5G32Asym { .. }
+            | Self::W4G32Asym { .. } => false,
+        }
+    }
+
+    const fn rows(&self) -> u32 {
+        match self {
+            Self::Bf16 { rows, .. }
+            | Self::F16 { rows, .. }
+            | Self::F32 { rows, .. }
+            | Self::W4 { rows, .. }
+            | Self::W5 { rows, .. }
+            | Self::W8G32 { rows, .. }
+            | Self::W5G32Asym { rows, .. }
+            | Self::W4G32Asym { rows, .. } => *rows,
+        }
+    }
+
+    const fn cols(&self) -> u32 {
+        match self {
+            Self::Bf16 { cols, .. }
+            | Self::F16 { cols, .. }
+            | Self::F32 { cols, .. }
+            | Self::W4 { cols, .. }
+            | Self::W5 { cols, .. }
+            | Self::W8G32 { cols, .. }
+            | Self::W5G32Asym { cols, .. }
+            | Self::W4G32Asym { cols, .. } => *cols,
+        }
+    }
+}
+
+enum GpuEmbed {
+    Dense {
+        buf: DeviceBuffer,
+        /// `0 = F32`, `1 = F16`, `2 = BF16`.
+        fmt: u32,
+        rows: u32,
+        cols: u32,
+    },
+    W8G32 {
+        q: DeviceBuffer,
+        s: DeviceBuffer,
+        rows: u32,
+        cols: u32,
+    },
+}
+
+impl GpuEmbed {
+    const fn rows(&self) -> u32 {
+        match self {
+            Self::Dense { rows, .. } | Self::W8G32 { rows, .. } => *rows,
+        }
+    }
 }
 
 enum GpuLmHead {
@@ -89,24 +174,57 @@ enum GpuLmHead {
     Own(GpuWeight),
 }
 
-struct GpuLayer {
-    input_norm: DeviceBuffer,
-    post_attn_norm: DeviceBuffer,
+struct GpuQkvSeparate {
     w_q: GpuWeight,
     w_k: GpuWeight,
     w_v: GpuWeight,
-    w_o: GpuWeight,
     b_q: Option<DeviceBuffer>,
     b_k: Option<DeviceBuffer>,
     b_v: Option<DeviceBuffer>,
+}
+
+enum GpuQkv {
+    Separate(Box<GpuQkvSeparate>),
+    Fused {
+        w_qkv: GpuWeight,
+        b_qkv: Option<DeviceBuffer>,
+        q_rows: u32,
+        kv_rows: u32,
+    },
+}
+
+struct GpuLayer {
+    input_norm: DeviceBuffer,
+    post_attn_norm: DeviceBuffer,
+    qkv: GpuQkv,
+    w_o: GpuWeight,
     b_o: Option<DeviceBuffer>,
     w_gate: GpuWeight,
     w_up: GpuWeight,
     w_down: GpuWeight,
 }
 
+/// Lazily allocated scratchpad for batched multi-token speculative verification (`M <= 16`).
+struct VerifyBatchScratch {
+    max_m: usize,
+    d_h: DeviceBuffer,
+    d_norm: DeviceBuffer,
+    d_fwht_d: DeviceBuffer,
+    d_fwht_i: DeviceBuffer,
+    d_q: DeviceBuffer,
+    d_k: DeviceBuffer,
+    d_v: DeviceBuffer,
+    d_attn: DeviceBuffer,
+    d_o: DeviceBuffer,
+    d_gate: DeviceBuffer,
+    d_up: DeviceBuffer,
+    d_mlp: DeviceBuffer,
+    d_logits: DeviceBuffer,
+}
+
 struct GpuWorkerState {
     session: CudaSession,
+    stream: CudaStream,
     _module: LoadedModule,
     funcs: HashMap<&'static str, CuFunction>,
     cfg: ModelArchConfig,
@@ -120,22 +238,37 @@ struct GpuWorkerState {
     lm_head: GpuLmHead,
     inv_freqs: DeviceBuffer,
     layers: Vec<GpuLayer>,
-    // Pre-allocated KV caches (`[max_seq_len, n_kv * head_dim]` FP32 per layer)
     kv_k: Vec<DeviceBuffer>,
     kv_v: Vec<DeviceBuffer>,
-    // Pre-allocated activation scratch buffers (zero `cuMemAlloc` per token!)
+    // Pre-allocated single-step activation buffers (zero `cuMemAlloc` per token!)
     d_h: DeviceBuffer,
     d_norm: DeviceBuffer,
-    d_q: DeviceBuffer,
-    d_k: DeviceBuffer,
-    d_v: DeviceBuffer,
+    d_fwht_d: DeviceBuffer,
+    d_fwht_i: DeviceBuffer,
+    /// Contiguous `[Q (n_q*hd) | K (n_kv*hd) | V (n_kv*hd)]` buffer for single-launch fused QKV!
+    d_qkv: DeviceBuffer,
     d_attn: DeviceBuffer,
     d_o: DeviceBuffer,
     d_gate: DeviceBuffer,
     d_up: DeviceBuffer,
     d_mlp: DeviceBuffer,
     d_logits: DeviceBuffer,
+    d_argmax_vals: DeviceBuffer,
+    d_argmax_ids: DeviceBuffer,
     d_argmax: DeviceBuffer,
+    d_step_meta: DeviceBuffer,
+    /// GPU 16-slot token ring written directly by `argmax_stage2` so bursts of back-to-back CUDA
+    /// Graphs execute purely on the Compute Engine with zero WDDM Compute↔Copy engine switches!
+    d_tok_ring: DeviceBuffer,
+    h_meta: PinnedHostBuffer,
+    h_argmax: PinnedHostBuffer,
+    h_tok_ring: PinnedHostBuffer,
+    // Whole-step hardware CUDA Graphs (1 cuGraphLaunch for ALL layers + LM head + argmax!)
+    graph_prefill: Option<CudaGraphExec>,
+    graph_decode_logits: Option<CudaGraphExec>,
+    graph_decode_greedy: Option<CudaGraphExec>,
+    // Lazy batched verify scratchpad (`M <= 16`)
+    verify_scratch: Option<VerifyBatchScratch>,
     // Exact GPU KV prefix tracker for instant warm TTFT!
     cached_kv_tokens: Vec<u32>,
 }
@@ -175,17 +308,6 @@ fn upload_weight(
         )));
     }
 
-    // If FWHT pre-rotation was applied, decode to exact BF16 once (applies inverse FWHT cleanly).
-    if ent.fwht_rotated {
-        let bits = stpk.decode_bf16_bits(&key)?;
-        let buf = session.alloc_and_upload_u16(&bits)?;
-        return Ok(GpuWeight::Bf16 {
-            buf,
-            rows: rows as u32,
-            cols: cols as u32,
-        });
-    }
-
     match ent.encoding {
         StpkEncoding::RawBf16 | StpkEncoding::StrataZipBf16 => {
             let bits = stpk.decode_bf16_bits(&key)?;
@@ -215,6 +337,7 @@ fn upload_weight(
             })
         }
         StpkEncoding::W4Group128 | StpkEncoding::DFlash2W4 => {
+            // Keep FWHT-rotated W4 weights natively 4-bit in VRAM (`fwht = ent.fwht_rotated`)!
             let w4 = stpk.decode_w4_matrix(&key)?;
             let q = session.alloc_and_upload_u32(&w4.q_words)?;
             let s = session.alloc_and_upload_u16(&w4.scales_f16)?;
@@ -223,9 +346,11 @@ fn upload_weight(
                 s,
                 rows: rows as u32,
                 cols: cols as u32,
+                fwht: ent.fwht_rotated && cols.is_multiple_of(128),
             })
         }
         StpkEncoding::W5Group128 => {
+            // Keep FWHT-rotated W5 weights natively 5-bit in VRAM (`fwht = ent.fwht_rotated`)!
             let w5 = stpk.decode_w5_matrix(&key)?;
             let q = session.alloc_and_upload_u32(&w5.q_words)?;
             let hi = session.alloc_and_upload_u16(&w5.hi_u16)?;
@@ -234,6 +359,40 @@ fn upload_weight(
                 q,
                 hi,
                 s,
+                rows: rows as u32,
+                cols: cols as u32,
+                fwht: ent.fwht_rotated && cols.is_multiple_of(128),
+            })
+        }
+        StpkEncoding::W8Group32 => {
+            let w8 = stpk.decode_w8_g32_matrix(&key)?;
+            let q = session.alloc_and_upload_u32(&w8.q_words)?;
+            let s = session.alloc_and_upload_u16(&w8.scales_f16)?;
+            Ok(GpuWeight::W8G32 {
+                q,
+                s,
+                rows: rows as u32,
+                cols: cols as u32,
+            })
+        }
+        StpkEncoding::W5Group32Asym => {
+            let w5a = stpk.decode_w5_g32_asym_matrix(&key)?;
+            let q128 = session.alloc_and_upload_u32(&w5a.q128_words)?;
+            let q64 = session.alloc_and_upload_u32(&w5a.q64_sm_words)?;
+            Ok(GpuWeight::W5G32Asym {
+                q128,
+                q64,
+                rows: rows as u32,
+                cols: cols as u32,
+            })
+        }
+        StpkEncoding::W4Group32Asym => {
+            let w4a = stpk.decode_w4_g32_asym_matrix(&key)?;
+            let q128 = session.alloc_and_upload_u32(&w4a.q128_words)?;
+            let sm = session.alloc_and_upload_u32(&w4a.sm_words)?;
+            Ok(GpuWeight::W4G32Asym {
+                q128,
+                sm,
                 rows: rows as u32,
                 cols: cols as u32,
             })
@@ -248,6 +407,189 @@ fn upload_weight(
             })
         }
     }
+}
+
+fn upload_qkv(
+    session: &CudaSession,
+    stpk: &StpkFile,
+    layer: usize,
+    q_rows: usize,
+    kv_rows: usize,
+    cols: usize,
+) -> Result<GpuQkv, RuntimeError> {
+    let q_canon = format!("model.layers.{layer}.self_attn.q_proj.weight");
+    let k_canon = format!("model.layers.{layer}.self_attn.k_proj.weight");
+    let v_canon = format!("model.layers.{layer}.self_attn.v_proj.weight");
+    let bq_canon = format!("model.layers.{layer}.self_attn.q_proj.bias");
+    let bk_canon = format!("model.layers.{layer}.self_attn.k_proj.bias");
+    let bv_canon = format!("model.layers.{layer}.self_attn.v_proj.bias");
+
+    let qk = find_stpk_key(stpk, &q_canon);
+    let kk = find_stpk_key(stpk, &k_canon);
+    let vk = find_stpk_key(stpk, &v_canon);
+
+    let can_fuse_kind = if let (Some(q_key), Some(k_key), Some(v_key)) = (&qk, &kk, &vk)
+        && let (Some(qe), Some(ke), Some(ve)) = (
+            stpk.entries.get(q_key),
+            stpk.entries.get(k_key),
+            stpk.entries.get(v_key),
+        )
+        && !qe.fwht_rotated
+        && !ke.fwht_rotated
+        && !ve.fwht_rotated
+    {
+        match (qe.encoding, ke.encoding, ve.encoding) {
+            (
+                StpkEncoding::W5Group32Asym,
+                StpkEncoding::W5Group32Asym,
+                StpkEncoding::W5Group32Asym,
+            ) => Some((q_key.clone(), k_key.clone(), v_key.clone(), 4u8)),
+            (StpkEncoding::W8Group32, StpkEncoding::W8Group32, StpkEncoding::W8Group32) => {
+                Some((q_key.clone(), k_key.clone(), v_key.clone(), 3u8))
+            }
+            (
+                StpkEncoding::RawBf16 | StpkEncoding::StrataZipBf16,
+                StpkEncoding::RawBf16 | StpkEncoding::StrataZipBf16,
+                StpkEncoding::RawBf16 | StpkEncoding::StrataZipBf16,
+            ) => Some((q_key.clone(), k_key.clone(), v_key.clone(), 2u8)),
+            (StpkEncoding::RawF16, StpkEncoding::RawF16, StpkEncoding::RawF16) => {
+                Some((q_key.clone(), k_key.clone(), v_key.clone(), 1u8))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    if let Some((q_key, k_key, v_key, kind)) = can_fuse_kind {
+        let total_rows = q_rows + 2 * kv_rows;
+        let w_qkv = match kind {
+            4 => {
+                let mq = stpk.decode_w5_g32_asym_matrix(&q_key)?;
+                let mk = stpk.decode_w5_g32_asym_matrix(&k_key)?;
+                let mv = stpk.decode_w5_g32_asym_matrix(&v_key)?;
+                let mut q128 = Vec::with_capacity(
+                    mq.q128_words.len() + mk.q128_words.len() + mv.q128_words.len(),
+                );
+                q128.extend_from_slice(&mq.q128_words);
+                q128.extend_from_slice(&mk.q128_words);
+                q128.extend_from_slice(&mv.q128_words);
+                let mut q64 = Vec::with_capacity(
+                    mq.q64_sm_words.len() + mk.q64_sm_words.len() + mv.q64_sm_words.len(),
+                );
+                q64.extend_from_slice(&mq.q64_sm_words);
+                q64.extend_from_slice(&mk.q64_sm_words);
+                q64.extend_from_slice(&mv.q64_sm_words);
+                GpuWeight::W5G32Asym {
+                    q128: session.alloc_and_upload_u32(&q128)?,
+                    q64: session.alloc_and_upload_u32(&q64)?,
+                    rows: total_rows as u32,
+                    cols: cols as u32,
+                }
+            }
+            3 => {
+                let mq = stpk.decode_w8_g32_matrix(&q_key)?;
+                let mk = stpk.decode_w8_g32_matrix(&k_key)?;
+                let mv = stpk.decode_w8_g32_matrix(&v_key)?;
+                let mut q_words =
+                    Vec::with_capacity(mq.q_words.len() + mk.q_words.len() + mv.q_words.len());
+                q_words.extend_from_slice(&mq.q_words);
+                q_words.extend_from_slice(&mk.q_words);
+                q_words.extend_from_slice(&mv.q_words);
+                let mut scales = Vec::with_capacity(
+                    mq.scales_f16.len() + mk.scales_f16.len() + mv.scales_f16.len(),
+                );
+                scales.extend_from_slice(&mq.scales_f16);
+                scales.extend_from_slice(&mk.scales_f16);
+                scales.extend_from_slice(&mv.scales_f16);
+                GpuWeight::W8G32 {
+                    q: session.alloc_and_upload_u32(&q_words)?,
+                    s: session.alloc_and_upload_u16(&scales)?,
+                    rows: total_rows as u32,
+                    cols: cols as u32,
+                }
+            }
+            2 => {
+                let bq = stpk.decode_bf16_bits(&q_key)?;
+                let bk = stpk.decode_bf16_bits(&k_key)?;
+                let bv = stpk.decode_bf16_bits(&v_key)?;
+                let mut all = Vec::with_capacity(bq.len() + bk.len() + bv.len());
+                all.extend_from_slice(&bq);
+                all.extend_from_slice(&bk);
+                all.extend_from_slice(&bv);
+                GpuWeight::Bf16 {
+                    buf: session.alloc_and_upload_u16(&all)?,
+                    rows: total_rows as u32,
+                    cols: cols as u32,
+                }
+            }
+            _ => {
+                let bq = stpk.decode_f16_bits(&q_key)?;
+                let bk = stpk.decode_f16_bits(&k_key)?;
+                let bv = stpk.decode_f16_bits(&v_key)?;
+                let mut all = Vec::with_capacity(bq.len() + bk.len() + bv.len());
+                all.extend_from_slice(&bq);
+                all.extend_from_slice(&bk);
+                all.extend_from_slice(&bv);
+                GpuWeight::F16 {
+                    buf: session.alloc_and_upload_u16(&all)?,
+                    rows: total_rows as u32,
+                    cols: cols as u32,
+                }
+            }
+        };
+        let bq_v = find_stpk_key(stpk, &bq_canon)
+            .map(|k| stpk.decode_tensor_f32(&k))
+            .transpose()?;
+        let bk_v = find_stpk_key(stpk, &bk_canon)
+            .map(|k| stpk.decode_tensor_f32(&k))
+            .transpose()?;
+        let bv_v = find_stpk_key(stpk, &bv_canon)
+            .map(|k| stpk.decode_tensor_f32(&k))
+            .transpose()?;
+        let b_qkv = if bq_v.is_some() || bk_v.is_some() || bv_v.is_some() {
+            let mut all_b = vec![0.0_f32; total_rows];
+            if let Some(v) = bq_v
+                && v.len() == q_rows
+            {
+                all_b[..q_rows].copy_from_slice(&v);
+            }
+            if let Some(v) = bk_v
+                && v.len() == kv_rows
+            {
+                all_b[q_rows..q_rows + kv_rows].copy_from_slice(&v);
+            }
+            if let Some(v) = bv_v
+                && v.len() == kv_rows
+            {
+                all_b[q_rows + kv_rows..].copy_from_slice(&v);
+            }
+            Some(session.alloc_and_upload_f32(&all_b)?)
+        } else {
+            None
+        };
+        return Ok(GpuQkv::Fused {
+            w_qkv,
+            b_qkv,
+            q_rows: q_rows as u32,
+            kv_rows: kv_rows as u32,
+        });
+    }
+
+    let w_q = upload_weight(session, stpk, &q_canon, q_rows, cols)?;
+    let w_k = upload_weight(session, stpk, &k_canon, kv_rows, cols)?;
+    let w_v = upload_weight(session, stpk, &v_canon, kv_rows, cols)?;
+    let b_q = upload_optional_vec(session, stpk, &bq_canon, q_rows)?;
+    let b_k = upload_optional_vec(session, stpk, &bk_canon, kv_rows)?;
+    let b_v = upload_optional_vec(session, stpk, &bv_canon, kv_rows)?;
+    Ok(GpuQkv::Separate(Box::new(GpuQkvSeparate {
+        w_q,
+        w_k,
+        w_v,
+        b_q,
+        b_k,
+        b_v,
+    })))
 }
 
 fn upload_optional_vec(
@@ -286,7 +628,7 @@ fn upload_embed(
         StpkEncoding::RawBf16 | StpkEncoding::StrataZipBf16 => {
             let bits = stpk.decode_bf16_bits(&key)?;
             let buf = session.alloc_and_upload_u16(&bits)?;
-            Ok(GpuEmbed {
+            Ok(GpuEmbed::Dense {
                 buf,
                 fmt: 2,
                 rows: rows as u32,
@@ -296,7 +638,7 @@ fn upload_embed(
         StpkEncoding::RawF16 => {
             let bits = stpk.decode_f16_bits(&key)?;
             let buf = session.alloc_and_upload_u16(&bits)?;
-            Ok(GpuEmbed {
+            Ok(GpuEmbed::Dense {
                 buf,
                 fmt: 1,
                 rows: rows as u32,
@@ -306,17 +648,33 @@ fn upload_embed(
         StpkEncoding::RawF32 => {
             let vals = stpk.decode_tensor_f32(&key)?;
             let buf = session.alloc_and_upload_f32(&vals)?;
-            Ok(GpuEmbed {
+            Ok(GpuEmbed::Dense {
                 buf,
                 fmt: 0,
                 rows: rows as u32,
                 cols: cols as u32,
             })
         }
-        _ => {
+        StpkEncoding::W8Group32 => {
+            let w8 = stpk.decode_w8_g32_matrix(&key)?;
+            let q = session.alloc_and_upload_u32(&w8.q_words)?;
+            let s = session.alloc_and_upload_u16(&w8.scales_f16)?;
+            Ok(GpuEmbed::W8G32 {
+                q,
+                s,
+                rows: rows as u32,
+                cols: cols as u32,
+            })
+        }
+        StpkEncoding::W4Group128
+        | StpkEncoding::W5Group128
+        | StpkEncoding::W5Group32Asym
+        | StpkEncoding::W4Group32Asym
+        | StpkEncoding::BasisMoE
+        | StpkEncoding::DFlash2W4 => {
             let bits = stpk.decode_bf16_bits(&key)?;
             let buf = session.alloc_and_upload_u16(&bits)?;
-            Ok(GpuEmbed {
+            Ok(GpuEmbed::Dense {
                 buf,
                 fmt: 2,
                 rows: rows as u32,
@@ -329,6 +687,7 @@ fn upload_embed(
 impl GpuWorkerState {
     fn init(stpk: &StpkFile, max_seq_len: usize) -> Result<Self, RuntimeError> {
         let session = CudaSession::new(0)?;
+        let stream = CudaStream::new(&session)?;
         let target = session.device.best_ptx_target().ok_or_else(|| {
             RuntimeError::InvalidArgument("GPU compute capability below sm_75".to_owned())
         })?;
@@ -339,17 +698,48 @@ impl GpuWorkerState {
 
         let names = [
             "strata_rt_llm_embed_row",
+            "strata_rt_llm_embed_row_indirect",
+            "strata_rt_llm_embed_row_w8_g32",
+            "strata_rt_llm_embed_row_w8_g32_indirect",
             "strata_rt_llm_rmsnorm_f32",
+            "strata_rt_llm_resid_rmsnorm_f32",
+            "strata_rt_llm_fwht128_f32",
             "strata_rt_llm_matvec_bf16",
+            "strata_rt_llm_matvec_bf16_v2",
+            "strata_rt_llm_gate_up_swiglu_bf16",
             "strata_rt_llm_matvec_f16",
+            "strata_rt_llm_matvec_f16_v2",
+            "strata_rt_llm_gate_up_swiglu_f16",
             "strata_rt_llm_matvec_f32",
             "strata_rt_llm_matvec_w4",
+            "strata_rt_llm_matvec_w4_v2",
+            "strata_rt_llm_gate_up_swiglu_w4",
             "strata_rt_llm_matvec_w5",
+            "strata_rt_llm_matvec_w5_v2",
+            "strata_rt_llm_gate_up_swiglu_w5",
+            "strata_rt_llm_matvec_w8_g32",
+            "strata_rt_llm_gate_up_swiglu_w8_g32",
+            "strata_rt_llm_gemm_smallm_w8_g32",
+            "strata_rt_llm_matvec_w5_g32_asym",
+            "strata_rt_llm_gate_up_swiglu_w5_g32_asym",
+            "strata_rt_llm_gemm_smallm_w5_g32_asym",
+            "strata_rt_llm_matvec_w4_g32_asym",
+            "strata_rt_llm_gate_up_swiglu_w4_g32_asym",
+            "strata_rt_llm_gemm_smallm_w4_g32_asym",
             "strata_rt_llm_rope_kv_append_f32",
+            "strata_rt_llm_rope_kv_append_indirect",
             "strata_rt_llm_gqa_decode_f32",
+            "strata_rt_llm_gqa_decode_indirect",
+            "strata_rt_llm_rope_kv_gqa_fused_indirect",
             "strata_rt_llm_swiglu_f32",
             "strata_rt_llm_resid_add_f32",
             "strata_rt_llm_argmax_f32",
+            "strata_rt_llm_argmax_stage1",
+            "strata_rt_llm_argmax_stage2",
+            "strata_rt_llm_gemm_smallm_bf16",
+            "strata_rt_llm_gemm_smallm_w4",
+            "strata_rt_llm_gemm_smallm_w5",
+            "strata_rt_llm_gqa_verify_causal_f32",
         ];
         let mut funcs = HashMap::with_capacity(names.len());
         for &name in &names {
@@ -408,51 +798,13 @@ impl GpuWorkerState {
             .ok_or_else(|| {
                 RuntimeError::InvalidArgument(format!("missing layer {l} post_attention_layernorm"))
             })?;
-            let w_q = upload_weight(
-                &session,
-                stpk,
-                &format!("model.layers.{l}.self_attn.q_proj.weight"),
-                n_q * head_dim,
-                d,
-            )?;
-            let w_k = upload_weight(
-                &session,
-                stpk,
-                &format!("model.layers.{l}.self_attn.k_proj.weight"),
-                n_kv * head_dim,
-                d,
-            )?;
-            let w_v = upload_weight(
-                &session,
-                stpk,
-                &format!("model.layers.{l}.self_attn.v_proj.weight"),
-                n_kv * head_dim,
-                d,
-            )?;
+            let qkv = upload_qkv(&session, stpk, l, n_q * head_dim, n_kv * head_dim, d)?;
             let w_o = upload_weight(
                 &session,
                 stpk,
                 &format!("model.layers.{l}.self_attn.o_proj.weight"),
                 d,
                 n_q * head_dim,
-            )?;
-            let b_q = upload_optional_vec(
-                &session,
-                stpk,
-                &format!("model.layers.{l}.self_attn.q_proj.bias"),
-                n_q * head_dim,
-            )?;
-            let b_k = upload_optional_vec(
-                &session,
-                stpk,
-                &format!("model.layers.{l}.self_attn.k_proj.bias"),
-                n_kv * head_dim,
-            )?;
-            let b_v = upload_optional_vec(
-                &session,
-                stpk,
-                &format!("model.layers.{l}.self_attn.v_proj.bias"),
-                n_kv * head_dim,
             )?;
             let b_o = upload_optional_vec(
                 &session,
@@ -485,13 +837,8 @@ impl GpuWorkerState {
             layers.push(GpuLayer {
                 input_norm,
                 post_attn_norm,
-                w_q,
-                w_k,
-                w_v,
+                qkv,
                 w_o,
-                b_q,
-                b_k,
-                b_v,
                 b_o,
                 w_gate,
                 w_up,
@@ -503,19 +850,27 @@ impl GpuWorkerState {
 
         let d_h = session.alloc_bytes(d * 4)?;
         let d_norm = session.alloc_bytes(d * 4)?;
-        let d_q = session.alloc_bytes(n_q * head_dim * 4)?;
-        let d_k = session.alloc_bytes(n_kv * head_dim * 4)?;
-        let d_v = session.alloc_bytes(n_kv * head_dim * 4)?;
+        let d_fwht_d = session.alloc_bytes(d * 4)?;
+        let d_fwht_i = session.alloc_bytes(inter * 4)?;
+        let d_qkv = session.alloc_bytes((n_q + 2 * n_kv) * head_dim * 4)?;
         let d_attn = session.alloc_bytes(n_q * head_dim * 4)?;
         let d_o = session.alloc_bytes(d * 4)?;
         let d_gate = session.alloc_bytes(inter * 4)?;
         let d_up = session.alloc_bytes(inter * 4)?;
         let d_mlp = session.alloc_bytes(inter * 4)?;
         let d_logits = session.alloc_bytes(v * 4)?;
+        let d_argmax_vals = session.alloc_bytes(64 * 4)?;
+        let d_argmax_ids = session.alloc_bytes(64 * 4)?;
         let d_argmax = session.alloc_bytes(4)?;
+        let d_step_meta = session.alloc_and_upload_u32(&[0u32, 0u32, 1u32, 0u32])?;
+        let d_tok_ring = session.alloc_bytes(32 * 4)?;
+        let h_meta = session.alloc_pinned_host(16, true)?;
+        let h_argmax = session.alloc_pinned_host(16, false)?;
+        let h_tok_ring = session.alloc_pinned_host(128, false)?;
 
-        Ok(Self {
+        let mut st = Self {
             session,
+            stream,
             _module: module,
             funcs,
             cfg,
@@ -533,22 +888,47 @@ impl GpuWorkerState {
             kv_v,
             d_h,
             d_norm,
-            d_q,
-            d_k,
-            d_v,
+            d_fwht_d,
+            d_fwht_i,
+            d_qkv,
             d_attn,
             d_o,
             d_gate,
             d_up,
             d_mlp,
             d_logits,
+            d_argmax_vals,
+            d_argmax_ids,
             d_argmax,
+            d_step_meta,
+            d_tok_ring,
+            h_meta,
+            h_argmax,
+            h_tok_ring,
+            graph_prefill: None,
+            graph_decode_logits: None,
+            graph_decode_greedy: None,
+            verify_scratch: None,
             cached_kv_tokens: Vec::new(),
-        })
+        };
+
+        // Pre-capture whole-step hardware CUDA Graphs (prefill, decode+logits, decode+greedy).
+        st.stream.synchronize()?;
+        let gp =
+            CudaGraphExec::capture(&st.stream, |raw| st.record_step_indirect(raw, false, false))?;
+        let gl =
+            CudaGraphExec::capture(&st.stream, |raw| st.record_step_indirect(raw, true, false))?;
+        let gg =
+            CudaGraphExec::capture(&st.stream, |raw| st.record_step_indirect(raw, true, true))?;
+        st.graph_prefill = Some(gp);
+        st.graph_decode_logits = Some(gl);
+        st.graph_decode_greedy = Some(gg);
+        Ok(st)
     }
 
-    fn launch(
+    fn launch_on(
         &self,
+        raw_stream: CuStream,
         name: &'static str,
         grid: (u32, u32, u32),
         block: (u32, u32, u32),
@@ -557,15 +937,40 @@ impl GpuWorkerState {
         let &func = self.funcs.get(name).ok_or_else(|| {
             RuntimeError::InvalidArgument(format!("missing GPU LLM kernel `{name}`"))
         })?;
-        // SAFETY: `func` belongs to `self.module` on `self.session` and `params` match kernel ABI.
+        // SAFETY: `func` belongs to `self._module` on `self.session` and `params` match kernel ABI.
         unsafe {
             self.session
-                .launch_function_on_stream(func, grid, block, 0, ptr::null_mut(), params)
+                .launch_function_on_stream(func, grid, block, 0, raw_stream, params)
         }
     }
 
-    fn launch_matvec(
+    fn launch_fwht128_on(
         &self,
+        raw_stream: CuStream,
+        in_ptr: CuDevicePtr,
+        out_ptr: CuDevicePtr,
+        n: u32,
+    ) -> Result<(), RuntimeError> {
+        let mut inp = in_ptr;
+        let mut outp = out_ptr;
+        let mut nu = n;
+        let mut args: [*mut c_void; 3] = [
+            (&mut inp as *mut CuDevicePtr).cast(),
+            (&mut outp as *mut CuDevicePtr).cast(),
+            (&mut nu as *mut u32).cast(),
+        ];
+        self.launch_on(
+            raw_stream,
+            "strata_rt_llm_fwht128_f32",
+            (n / 128, 1, 1),
+            (32, 1, 1),
+            &mut args,
+        )
+    }
+
+    fn launch_matvec_raw_on(
+        &self,
+        raw_stream: CuStream,
         x_ptr: CuDevicePtr,
         w: &GpuWeight,
         bias: Option<&DeviceBuffer>,
@@ -587,12 +992,23 @@ impl GpuWorkerState {
                     (&mut r as *mut u32).cast(),
                     (&mut c as *mut u32).cast(),
                 ];
-                self.launch(
-                    "strata_rt_llm_matvec_bf16",
-                    (r.div_ceil(4), 1, 1),
-                    (128, 1, 1),
-                    &mut args,
-                )
+                if c.is_multiple_of(8) {
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_matvec_bf16_v2",
+                        (r.div_ceil(16), 1, 1),
+                        (256, 1, 1),
+                        &mut args,
+                    )
+                } else {
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_matvec_bf16",
+                        (r.div_ceil(4), 1, 1),
+                        (128, 1, 1),
+                        &mut args,
+                    )
+                }
             }
             GpuWeight::F16 { buf, rows, cols } => {
                 let mut wp = buf.as_device_ptr();
@@ -606,12 +1022,23 @@ impl GpuWorkerState {
                     (&mut r as *mut u32).cast(),
                     (&mut c as *mut u32).cast(),
                 ];
-                self.launch(
-                    "strata_rt_llm_matvec_f16",
-                    (r.div_ceil(4), 1, 1),
-                    (128, 1, 1),
-                    &mut args,
-                )
+                if c.is_multiple_of(8) {
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_matvec_f16_v2",
+                        (r.div_ceil(16), 1, 1),
+                        (256, 1, 1),
+                        &mut args,
+                    )
+                } else {
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_matvec_f16",
+                        (r.div_ceil(4), 1, 1),
+                        (128, 1, 1),
+                        &mut args,
+                    )
+                }
             }
             GpuWeight::F32 { buf, rows, cols } => {
                 let mut wp = buf.as_device_ptr();
@@ -625,14 +1052,17 @@ impl GpuWorkerState {
                     (&mut r as *mut u32).cast(),
                     (&mut c as *mut u32).cast(),
                 ];
-                self.launch(
+                self.launch_on(
+                    raw_stream,
                     "strata_rt_llm_matvec_f32",
                     (r.div_ceil(4), 1, 1),
                     (128, 1, 1),
                     &mut args,
                 )
             }
-            GpuWeight::W4 { q, s, rows, cols } => {
+            GpuWeight::W4 {
+                q, s, rows, cols, ..
+            } => {
                 let mut qp = q.as_device_ptr();
                 let mut sp = s.as_device_ptr();
                 let mut r = *rows;
@@ -646,12 +1076,23 @@ impl GpuWorkerState {
                     (&mut r as *mut u32).cast(),
                     (&mut c as *mut u32).cast(),
                 ];
-                self.launch(
-                    "strata_rt_llm_matvec_w4",
-                    (r.div_ceil(4), 1, 1),
-                    (128, 1, 1),
-                    &mut args,
-                )
+                if c.is_multiple_of(128) {
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_matvec_w4_v2",
+                        (r.div_ceil(16), 1, 1),
+                        (256, 1, 1),
+                        &mut args,
+                    )
+                } else {
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_matvec_w4",
+                        (r.div_ceil(4), 1, 1),
+                        (128, 1, 1),
+                        &mut args,
+                    )
+                }
             }
             GpuWeight::W5 {
                 q,
@@ -659,6 +1100,7 @@ impl GpuWorkerState {
                 s,
                 rows,
                 cols,
+                ..
             } => {
                 let mut qp = q.as_device_ptr();
                 let mut hp = hi.as_device_ptr();
@@ -675,9 +1117,96 @@ impl GpuWorkerState {
                     (&mut r as *mut u32).cast(),
                     (&mut c as *mut u32).cast(),
                 ];
-                self.launch(
-                    "strata_rt_llm_matvec_w5",
-                    (r.div_ceil(4), 1, 1),
+                if c.is_multiple_of(128) {
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_matvec_w5_v2",
+                        (r.div_ceil(16), 1, 1),
+                        (256, 1, 1),
+                        &mut args,
+                    )
+                } else {
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_matvec_w5",
+                        (r.div_ceil(4), 1, 1),
+                        (128, 1, 1),
+                        &mut args,
+                    )
+                }
+            }
+            GpuWeight::W8G32 { q, s, rows, cols } => {
+                let mut qp = q.as_device_ptr();
+                let mut sp = s.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 7] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut qp as *mut CuDevicePtr).cast(),
+                    (&mut sp as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_matvec_w8_g32",
+                    (r.div_ceil(16), 1, 1),
+                    (256, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::W5G32Asym {
+                q128,
+                q64,
+                rows,
+                cols,
+            } => {
+                let mut q128p = q128.as_device_ptr();
+                let mut q64p = q64.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 7] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut q128p as *mut CuDevicePtr).cast(),
+                    (&mut q64p as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_matvec_w5_g32_asym",
+                    (r.div_ceil(16), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::W4G32Asym {
+                q128,
+                sm,
+                rows,
+                cols,
+            } => {
+                let mut q128p = q128.as_device_ptr();
+                let mut smp = sm.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 7] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut q128p as *mut CuDevicePtr).cast(),
+                    (&mut smp as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_matvec_w4_g32_asym",
+                    (r.div_ceil(16), 1, 1),
                     (128, 1, 1),
                     &mut args,
                 )
@@ -685,240 +1214,1486 @@ impl GpuWorkerState {
         }
     }
 
-    fn forward_token_gpu(
+    fn launch_gate_up_swiglu_on(
         &self,
-        tok: u32,
-        pos: usize,
+        raw_stream: CuStream,
+        x_ptr: CuDevicePtr,
+        x_fwht_ptr: CuDevicePtr,
+        w_gate: &GpuWeight,
+        w_up: &GpuWeight,
+        mlp_ptr: CuDevicePtr,
+    ) -> Result<(), RuntimeError> {
+        let mut y = mlp_ptr;
+        match (w_gate, w_up) {
+            (
+                GpuWeight::Bf16 {
+                    buf: ba,
+                    rows: ra,
+                    cols: ca,
+                },
+                GpuWeight::Bf16 { buf: bb, .. },
+            ) if ca.is_multiple_of(8) => {
+                let mut x = x_ptr;
+                let mut wa = ba.as_device_ptr();
+                let mut wb = bb.as_device_ptr();
+                let mut r = *ra;
+                let mut c = *ca;
+                let mut args: [*mut c_void; 6] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut wa as *mut CuDevicePtr).cast(),
+                    (&mut wb as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gate_up_swiglu_bf16",
+                    (r.div_ceil(8), 1, 1),
+                    (256, 1, 1),
+                    &mut args,
+                )
+            }
+            (
+                GpuWeight::F16 {
+                    buf: ba,
+                    rows: ra,
+                    cols: ca,
+                },
+                GpuWeight::F16 { buf: bb, .. },
+            ) if ca.is_multiple_of(8) => {
+                let mut x = x_ptr;
+                let mut wa = ba.as_device_ptr();
+                let mut wb = bb.as_device_ptr();
+                let mut r = *ra;
+                let mut c = *ca;
+                let mut args: [*mut c_void; 6] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut wa as *mut CuDevicePtr).cast(),
+                    (&mut wb as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gate_up_swiglu_f16",
+                    (r.div_ceil(8), 1, 1),
+                    (256, 1, 1),
+                    &mut args,
+                )
+            }
+            (
+                GpuWeight::W4 {
+                    q: qa,
+                    s: sa,
+                    rows: ra,
+                    cols: ca,
+                    fwht: fa,
+                },
+                GpuWeight::W4 {
+                    q: qb,
+                    s: sb,
+                    fwht: fb,
+                    ..
+                },
+            ) if ca.is_multiple_of(128) && fa == fb => {
+                let mut x = if *fa { x_fwht_ptr } else { x_ptr };
+                let mut qap = qa.as_device_ptr();
+                let mut sap = sa.as_device_ptr();
+                let mut qbp = qb.as_device_ptr();
+                let mut sbp = sb.as_device_ptr();
+                let mut r = *ra;
+                let mut c = *ca;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut qap as *mut CuDevicePtr).cast(),
+                    (&mut sap as *mut CuDevicePtr).cast(),
+                    (&mut qbp as *mut CuDevicePtr).cast(),
+                    (&mut sbp as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gate_up_swiglu_w4",
+                    (r.div_ceil(8), 1, 1),
+                    (256, 1, 1),
+                    &mut args,
+                )
+            }
+            (
+                GpuWeight::W5 {
+                    q: qa,
+                    hi: hia,
+                    s: sa,
+                    rows: ra,
+                    cols: ca,
+                    fwht: fa,
+                },
+                GpuWeight::W5 {
+                    q: qb,
+                    hi: hib,
+                    s: sb,
+                    fwht: fb,
+                    ..
+                },
+            ) if ca.is_multiple_of(128) && fa == fb => {
+                let mut x = if *fa { x_fwht_ptr } else { x_ptr };
+                let mut qap = qa.as_device_ptr();
+                let mut hiap = hia.as_device_ptr();
+                let mut sap = sa.as_device_ptr();
+                let mut qbp = qb.as_device_ptr();
+                let mut hibp = hib.as_device_ptr();
+                let mut sbp = sb.as_device_ptr();
+                let mut r = *ra;
+                let mut c = *ca;
+                let mut args: [*mut c_void; 10] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut qap as *mut CuDevicePtr).cast(),
+                    (&mut hiap as *mut CuDevicePtr).cast(),
+                    (&mut sap as *mut CuDevicePtr).cast(),
+                    (&mut qbp as *mut CuDevicePtr).cast(),
+                    (&mut hibp as *mut CuDevicePtr).cast(),
+                    (&mut sbp as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gate_up_swiglu_w5",
+                    (r.div_ceil(8), 1, 1),
+                    (256, 1, 1),
+                    &mut args,
+                )
+            }
+            (
+                GpuWeight::W8G32 {
+                    q: qa,
+                    s: sa,
+                    rows: ra,
+                    cols: ca,
+                },
+                GpuWeight::W8G32 { q: qb, s: sb, .. },
+            ) if ca.is_multiple_of(32) => {
+                let mut x = x_ptr;
+                let mut qap = qa.as_device_ptr();
+                let mut sap = sa.as_device_ptr();
+                let mut qbp = qb.as_device_ptr();
+                let mut sbp = sb.as_device_ptr();
+                let mut r = *ra;
+                let mut c = *ca;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut qap as *mut CuDevicePtr).cast(),
+                    (&mut sap as *mut CuDevicePtr).cast(),
+                    (&mut qbp as *mut CuDevicePtr).cast(),
+                    (&mut sbp as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gate_up_swiglu_w8_g32",
+                    (r.div_ceil(8), 1, 1),
+                    (256, 1, 1),
+                    &mut args,
+                )
+            }
+            (
+                GpuWeight::W5G32Asym {
+                    q128: q128a,
+                    q64: q64a,
+                    rows: ra,
+                    cols: ca,
+                },
+                GpuWeight::W5G32Asym {
+                    q128: q128b,
+                    q64: q64b,
+                    ..
+                },
+            ) if ca.is_multiple_of(32) => {
+                let mut x = x_ptr;
+                let mut p128a = q128a.as_device_ptr();
+                let mut p64a = q64a.as_device_ptr();
+                let mut p128b = q128b.as_device_ptr();
+                let mut p64b = q64b.as_device_ptr();
+                let mut r = *ra;
+                let mut c = *ca;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut p128a as *mut CuDevicePtr).cast(),
+                    (&mut p64a as *mut CuDevicePtr).cast(),
+                    (&mut p128b as *mut CuDevicePtr).cast(),
+                    (&mut p64b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gate_up_swiglu_w5_g32_asym",
+                    (r.div_ceil(8), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            (
+                GpuWeight::W4G32Asym {
+                    q128: q128a,
+                    sm: sma,
+                    rows: ra,
+                    cols: ca,
+                },
+                GpuWeight::W4G32Asym {
+                    q128: q128b,
+                    sm: smb,
+                    ..
+                },
+            ) if ca.is_multiple_of(32) => {
+                let mut x = x_ptr;
+                let mut p128a = q128a.as_device_ptr();
+                let mut psma = sma.as_device_ptr();
+                let mut p128b = q128b.as_device_ptr();
+                let mut psmb = smb.as_device_ptr();
+                let mut r = *ra;
+                let mut c = *ca;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut p128a as *mut CuDevicePtr).cast(),
+                    (&mut psma as *mut CuDevicePtr).cast(),
+                    (&mut p128b as *mut CuDevicePtr).cast(),
+                    (&mut psmb as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gate_up_swiglu_w4_g32_asym",
+                    (r.div_ceil(8), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            _ => {
+                let gx = if w_gate.is_fwht() { x_fwht_ptr } else { x_ptr };
+                let ux = if w_up.is_fwht() { x_fwht_ptr } else { x_ptr };
+                let mut gate_ptr = self.d_gate.as_device_ptr();
+                let mut up_ptr = self.d_up.as_device_ptr();
+                self.launch_matvec_raw_on(raw_stream, gx, w_gate, None, gate_ptr)?;
+                self.launch_matvec_raw_on(raw_stream, ux, w_up, None, up_ptr)?;
+                let mut inter_u = self.inter;
+                let mut swi_args: [*mut c_void; 4] = [
+                    (&mut gate_ptr as *mut CuDevicePtr).cast(),
+                    (&mut up_ptr as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut inter_u as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_swiglu_f32",
+                    (inter_u.div_ceil(256), 1, 1),
+                    (256, 1, 1),
+                    &mut swi_args,
+                )
+            }
+        }
+    }
+
+    fn launch_resid_rmsnorm_on(
+        &self,
+        raw_stream: CuStream,
+        h_ptr: CuDevicePtr,
+        delta_ptr: CuDevicePtr,
+        w_ptr: CuDevicePtr,
+        y_ptr: CuDevicePtr,
+    ) -> Result<(), RuntimeError> {
+        let mut hp = h_ptr;
+        let mut dp = delta_ptr;
+        let mut wp = w_ptr;
+        let mut yp = y_ptr;
+        let mut du = self.cfg.hidden_size as u32;
+        let mut eps_v = self.cfg.rms_norm_eps.max(1e-12);
+        let mut add_one = 0.0_f32;
+        let mut args: [*mut c_void; 7] = [
+            (&mut hp as *mut CuDevicePtr).cast(),
+            (&mut dp as *mut CuDevicePtr).cast(),
+            (&mut wp as *mut CuDevicePtr).cast(),
+            (&mut yp as *mut CuDevicePtr).cast(),
+            (&mut du as *mut u32).cast(),
+            (&mut eps_v as *mut f32).cast(),
+            (&mut add_one as *mut f32).cast(),
+        ];
+        self.launch_on(
+            raw_stream,
+            "strata_rt_llm_resid_rmsnorm_f32",
+            (1, 1, 1),
+            (256, 1, 1),
+            &mut args,
+        )
+    }
+
+    fn launch_argmax_2stage_on(
+        &self,
+        raw_stream: CuStream,
+        logits_ptr: CuDevicePtr,
+        out_id_ptr: CuDevicePtr,
+        advance_meta: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut lp = logits_ptr;
+        let mut pv = self.d_argmax_vals.as_device_ptr();
+        let mut pi = self.d_argmax_ids.as_device_ptr();
+        let mut v = self.cfg.vocab_size as u32;
+        let mut s1_args: [*mut c_void; 4] = [
+            (&mut lp as *mut CuDevicePtr).cast(),
+            (&mut pv as *mut CuDevicePtr).cast(),
+            (&mut pi as *mut CuDevicePtr).cast(),
+            (&mut v as *mut u32).cast(),
+        ];
+        self.launch_on(
+            raw_stream,
+            "strata_rt_llm_argmax_stage1",
+            (64, 1, 1),
+            (256, 1, 1),
+            &mut s1_args,
+        )?;
+        let mut op = out_id_ptr;
+        let mut mp: CuDevicePtr = if advance_meta {
+            self.d_step_meta.as_device_ptr()
+        } else {
+            0
+        };
+        let mut rp: CuDevicePtr = self.d_tok_ring.as_device_ptr();
+        let mut n64 = 64u32;
+        let mut max_seq_u = self.max_seq_len as u32;
+        let mut s2_args: [*mut c_void; 7] = [
+            (&mut pv as *mut CuDevicePtr).cast(),
+            (&mut pi as *mut CuDevicePtr).cast(),
+            (&mut op as *mut CuDevicePtr).cast(),
+            (&mut mp as *mut CuDevicePtr).cast(),
+            (&mut rp as *mut CuDevicePtr).cast(),
+            (&mut n64 as *mut u32).cast(),
+            (&mut max_seq_u as *mut u32).cast(),
+        ];
+        self.launch_on(
+            raw_stream,
+            "strata_rt_llm_argmax_stage2",
+            (1, 1, 1),
+            (64, 1, 1),
+            &mut s2_args,
+        )
+    }
+
+    /// Record ONE complete transformer token step using indirect GPU `d_step_meta` for CUDA Graph capture!
+    fn record_step_indirect(
+        &self,
+        raw_stream: CuStream,
         compute_logits: bool,
+        include_argmax: bool,
     ) -> Result<(), RuntimeError> {
         let d = self.cfg.hidden_size as u32;
-        let eps = self.cfg.rms_norm_eps.max(1e-12);
-        let mut add_one = 0.0_f32;
-        let mut tok_clamped = tok % self.embed.rows;
-        let mut emb_ptr = self.embed.buf.as_device_ptr();
-        let mut h_ptr = self.d_h.as_device_ptr();
-        let mut d_u = d;
-        let mut fmt = self.embed.fmt;
-        let mut emb_scale = 1.0_f32;
-        let mut emb_args: [*mut c_void; 6] = [
-            (&mut emb_ptr as *mut CuDevicePtr).cast(),
-            (&mut h_ptr as *mut CuDevicePtr).cast(),
-            (&mut tok_clamped as *mut u32).cast(),
-            (&mut d_u as *mut u32).cast(),
-            (&mut fmt as *mut u32).cast(),
-            (&mut emb_scale as *mut f32).cast(),
-        ];
-        self.launch(
-            "strata_rt_llm_embed_row",
-            (d.div_ceil(256), 1, 1),
-            (256, 1, 1),
-            &mut emb_args,
-        )?;
-
-        let mut eps_v = eps;
-        let mut norm_ptr = self.d_norm.as_device_ptr();
-        let mut q_ptr = self.d_q.as_device_ptr();
-        let mut k_ptr = self.d_k.as_device_ptr();
-        let mut v_ptr = self.d_v.as_device_ptr();
+        let h_ptr = self.d_h.as_device_ptr();
+        let norm_ptr = self.d_norm.as_device_ptr();
+        let fwht_d_ptr = self.d_fwht_d.as_device_ptr();
+        let fwht_i_ptr = self.d_fwht_i.as_device_ptr();
+        let q_bytes = u64::from(self.n_q * self.head_dim) * 4;
+        let kv_bytes = u64::from(self.n_kv * self.head_dim) * 4;
+        let mut q_ptr = self.d_qkv.as_device_ptr();
+        let mut k_ptr = q_ptr + q_bytes;
+        let mut v_ptr = k_ptr + kv_bytes;
         let mut attn_ptr = self.d_attn.as_device_ptr();
-        let mut o_ptr = self.d_o.as_device_ptr();
-        let mut gate_ptr = self.d_gate.as_device_ptr();
-        let mut up_ptr = self.d_up.as_device_ptr();
-        let mut mlp_ptr = self.d_mlp.as_device_ptr();
+        let o_ptr = self.d_o.as_device_ptr();
+        let mlp_ptr = self.d_mlp.as_device_ptr();
         let mut inv_f_ptr = self.inv_freqs.as_device_ptr();
-        let mut pos_u = (pos % self.max_seq_len) as u32;
-        let mut seq_len_u = (pos + 1).min(self.max_seq_len) as u32;
+        let mut meta_ptr = self.d_step_meta.as_device_ptr();
+
+        // 0. Indirect embedding lookup
+        match &self.embed {
+            GpuEmbed::Dense { buf, fmt, rows, .. } => {
+                let mut emb_ptr = buf.as_device_ptr();
+                let mut h_p = h_ptr;
+                let mut d_u = d;
+                let mut vocab_u = *rows;
+                let mut fmt_u = *fmt;
+                let mut emb_scale = 1.0_f32;
+                let mut emb_args: [*mut c_void; 7] = [
+                    (&mut emb_ptr as *mut CuDevicePtr).cast(),
+                    (&mut h_p as *mut CuDevicePtr).cast(),
+                    (&mut meta_ptr as *mut CuDevicePtr).cast(),
+                    (&mut d_u as *mut u32).cast(),
+                    (&mut vocab_u as *mut u32).cast(),
+                    (&mut fmt_u as *mut u32).cast(),
+                    (&mut emb_scale as *mut f32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_embed_row_indirect",
+                    (d.div_ceil(256), 1, 1),
+                    (256, 1, 1),
+                    &mut emb_args,
+                )?;
+            }
+            GpuEmbed::W8G32 { q, s, rows, .. } => {
+                let mut qp = q.as_device_ptr();
+                let mut sp = s.as_device_ptr();
+                let mut h_p = h_ptr;
+                let mut d_u = d;
+                let mut vocab_u = *rows;
+                let mut emb_args: [*mut c_void; 6] = [
+                    (&mut qp as *mut CuDevicePtr).cast(),
+                    (&mut sp as *mut CuDevicePtr).cast(),
+                    (&mut h_p as *mut CuDevicePtr).cast(),
+                    (&mut meta_ptr as *mut CuDevicePtr).cast(),
+                    (&mut d_u as *mut u32).cast(),
+                    (&mut vocab_u as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_embed_row_w8_g32_indirect",
+                    (d.div_ceil(256), 1, 1),
+                    (256, 1, 1),
+                    &mut emb_args,
+                )?;
+            }
+        }
+
+        let mut max_seq_u = self.max_seq_len as u32;
         let mut n_q = self.n_q;
         let mut n_kv = self.n_kv;
         let mut hd = self.head_dim;
         let mut attn_scale = 1.0_f32 / (self.head_dim as f32).sqrt();
-        let mut start_t = 0u32;
-        let mut inter_u = self.inter;
+        let nl = self.layers.len();
 
-        for (l, layer) in self.layers.iter().enumerate() {
-            // 1. Pre-attention RMSNorm
-            let mut in_w = layer.input_norm.as_device_ptr();
-            let mut rms_args: [*mut c_void; 6] = [
-                (&mut h_ptr as *mut CuDevicePtr).cast(),
-                (&mut in_w as *mut CuDevicePtr).cast(),
-                (&mut norm_ptr as *mut CuDevicePtr).cast(),
-                (&mut d_u as *mut u32).cast(),
-                (&mut eps_v as *mut f32).cast(),
-                (&mut add_one as *mut f32).cast(),
-            ];
-            self.launch(
-                "strata_rt_llm_rmsnorm_f32",
-                (1, 1, 1),
-                (256, 1, 1),
-                &mut rms_args,
-            )?;
-
-            // 2. Q, K, V projections (+ optional Qwen2 biases)
-            self.launch_matvec(norm_ptr, &layer.w_q, layer.b_q.as_ref(), q_ptr)?;
-            self.launch_matvec(norm_ptr, &layer.w_k, layer.b_k.as_ref(), k_ptr)?;
-            self.launch_matvec(norm_ptr, &layer.w_v, layer.b_v.as_ref(), v_ptr)?;
-
-            // 3. Half-split RoPE + KV cache append
-            let mut kv_k_ptr = self.kv_k[l].as_device_ptr();
-            let mut kv_v_ptr = self.kv_v[l].as_device_ptr();
-            let mut rope_args: [*mut c_void; 10] = [
-                (&mut q_ptr as *mut CuDevicePtr).cast(),
-                (&mut k_ptr as *mut CuDevicePtr).cast(),
-                (&mut v_ptr as *mut CuDevicePtr).cast(),
-                (&mut inv_f_ptr as *mut CuDevicePtr).cast(),
-                (&mut kv_k_ptr as *mut CuDevicePtr).cast(),
-                (&mut kv_v_ptr as *mut CuDevicePtr).cast(),
-                (&mut pos_u as *mut u32).cast(),
-                (&mut n_q as *mut u32).cast(),
-                (&mut n_kv as *mut u32).cast(),
-                (&mut hd as *mut u32).cast(),
-            ];
-            self.launch(
-                "strata_rt_llm_rope_kv_append_f32",
-                (n_q + n_kv, 1, 1),
-                (128, 1, 1),
-                &mut rope_args,
-            )?;
-
-            // 4. Causal GQA online-softmax decode
-            let mut gqa_args: [*mut c_void; 10] = [
-                (&mut q_ptr as *mut CuDevicePtr).cast(),
-                (&mut kv_k_ptr as *mut CuDevicePtr).cast(),
-                (&mut kv_v_ptr as *mut CuDevicePtr).cast(),
-                (&mut attn_ptr as *mut CuDevicePtr).cast(),
-                (&mut seq_len_u as *mut u32).cast(),
-                (&mut n_q as *mut u32).cast(),
-                (&mut n_kv as *mut u32).cast(),
-                (&mut hd as *mut u32).cast(),
-                (&mut attn_scale as *mut f32).cast(),
-                (&mut start_t as *mut u32).cast(),
-            ];
-            self.launch(
-                "strata_rt_llm_gqa_decode_f32",
-                (n_q, 1, 1),
-                (128, 1, 1),
-                &mut gqa_args,
-            )?;
-
-            // 5. Output projection + residual add
-            self.launch_matvec(attn_ptr, &layer.w_o, layer.b_o.as_ref(), o_ptr)?;
-            let mut radd_args: [*mut c_void; 3] = [
-                (&mut h_ptr as *mut CuDevicePtr).cast(),
-                (&mut o_ptr as *mut CuDevicePtr).cast(),
-                (&mut d_u as *mut u32).cast(),
-            ];
-            self.launch(
-                "strata_rt_llm_resid_add_f32",
-                (d.div_ceil(256), 1, 1),
-                (256, 1, 1),
-                &mut radd_args,
-            )?;
-
-            // 6. Post-attention RMSNorm + SwiGLU MLP + residual add
-            let mut post_w = layer.post_attn_norm.as_device_ptr();
-            let mut rms2_args: [*mut c_void; 6] = [
-                (&mut h_ptr as *mut CuDevicePtr).cast(),
-                (&mut post_w as *mut CuDevicePtr).cast(),
-                (&mut norm_ptr as *mut CuDevicePtr).cast(),
-                (&mut d_u as *mut u32).cast(),
-                (&mut eps_v as *mut f32).cast(),
-                (&mut add_one as *mut f32).cast(),
-            ];
-            self.launch(
-                "strata_rt_llm_rmsnorm_f32",
-                (1, 1, 1),
-                (256, 1, 1),
-                &mut rms2_args,
-            )?;
-
-            self.launch_matvec(norm_ptr, &layer.w_gate, None, gate_ptr)?;
-            self.launch_matvec(norm_ptr, &layer.w_up, None, up_ptr)?;
-            let mut swi_args: [*mut c_void; 4] = [
-                (&mut gate_ptr as *mut CuDevicePtr).cast(),
-                (&mut up_ptr as *mut CuDevicePtr).cast(),
-                (&mut mlp_ptr as *mut CuDevicePtr).cast(),
-                (&mut inter_u as *mut u32).cast(),
-            ];
-            self.launch(
-                "strata_rt_llm_swiglu_f32",
-                (inter_u.div_ceil(256), 1, 1),
-                (256, 1, 1),
-                &mut swi_args,
-            )?;
-            self.launch_matvec(mlp_ptr, &layer.w_down, None, o_ptr)?;
-            self.launch(
-                "strata_rt_llm_resid_add_f32",
-                (d.div_ceil(256), 1, 1),
-                (256, 1, 1),
-                &mut radd_args,
+        // Layer 0 input RMSNorm (delta = 0)
+        if let Some(first) = self.layers.first() {
+            self.launch_resid_rmsnorm_on(
+                raw_stream,
+                h_ptr,
+                0,
+                first.input_norm.as_device_ptr(),
+                norm_ptr,
             )?;
         }
 
-        if compute_logits {
-            // Final RMSNorm + LM head
-            let mut nf_w = self.norm_f.as_device_ptr();
-            let mut rmsf_args: [*mut c_void; 6] = [
-                (&mut h_ptr as *mut CuDevicePtr).cast(),
-                (&mut nf_w as *mut CuDevicePtr).cast(),
-                (&mut norm_ptr as *mut CuDevicePtr).cast(),
-                (&mut d_u as *mut u32).cast(),
-                (&mut eps_v as *mut f32).cast(),
-                (&mut add_one as *mut f32).cast(),
-            ];
-            self.launch(
-                "strata_rt_llm_rmsnorm_f32",
-                (1, 1, 1),
-                (256, 1, 1),
-                &mut rmsf_args,
+        for (l, layer) in self.layers.iter().enumerate() {
+            match &layer.qkv {
+                GpuQkv::Fused { w_qkv, b_qkv, .. } => {
+                    // Single fused Q+K+V matvec writing directly into contiguous `d_qkv`!
+                    self.launch_matvec_raw_on(raw_stream, norm_ptr, w_qkv, b_qkv.as_ref(), q_ptr)?;
+                }
+                GpuQkv::Separate(sep) => {
+                    let GpuQkvSeparate {
+                        w_q,
+                        w_k,
+                        w_v,
+                        b_q,
+                        b_k,
+                        b_v,
+                    } = sep.as_ref();
+                    if w_q.is_fwht() || w_k.is_fwht() || w_v.is_fwht() {
+                        self.launch_fwht128_on(raw_stream, norm_ptr, fwht_d_ptr, d)?;
+                    }
+                    let xq = if w_q.is_fwht() { fwht_d_ptr } else { norm_ptr };
+                    let xk = if w_k.is_fwht() { fwht_d_ptr } else { norm_ptr };
+                    let xv = if w_v.is_fwht() { fwht_d_ptr } else { norm_ptr };
+                    self.launch_matvec_raw_on(raw_stream, xq, w_q, b_q.as_ref(), q_ptr)?;
+                    self.launch_matvec_raw_on(raw_stream, xk, w_k, b_k.as_ref(), k_ptr)?;
+                    self.launch_matvec_raw_on(raw_stream, xv, w_v, b_v.as_ref(), v_ptr)?;
+                }
+            }
+
+            // Fused 1-warp Zero-Barrier RoPE + KV Append + Causal GQA Decode (for hd <= 128)!
+            let mut kv_k_ptr = self.kv_k[l].as_device_ptr();
+            let mut kv_v_ptr = self.kv_v[l].as_device_ptr();
+            if hd <= 128 && hd.is_multiple_of(2) {
+                let mut fgqa_args: [*mut c_void; 13] = [
+                    (&mut q_ptr as *mut CuDevicePtr).cast(),
+                    (&mut k_ptr as *mut CuDevicePtr).cast(),
+                    (&mut v_ptr as *mut CuDevicePtr).cast(),
+                    (&mut inv_f_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_k_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_v_ptr as *mut CuDevicePtr).cast(),
+                    (&mut attn_ptr as *mut CuDevicePtr).cast(),
+                    (&mut meta_ptr as *mut CuDevicePtr).cast(),
+                    (&mut max_seq_u as *mut u32).cast(),
+                    (&mut n_q as *mut u32).cast(),
+                    (&mut n_kv as *mut u32).cast(),
+                    (&mut hd as *mut u32).cast(),
+                    (&mut attn_scale as *mut f32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_rope_kv_gqa_fused_indirect",
+                    (n_q, 1, 1),
+                    (128, 1, 1),
+                    &mut fgqa_args,
+                )?;
+            } else {
+                let mut rope_args: [*mut c_void; 11] = [
+                    (&mut q_ptr as *mut CuDevicePtr).cast(),
+                    (&mut k_ptr as *mut CuDevicePtr).cast(),
+                    (&mut v_ptr as *mut CuDevicePtr).cast(),
+                    (&mut inv_f_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_k_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_v_ptr as *mut CuDevicePtr).cast(),
+                    (&mut meta_ptr as *mut CuDevicePtr).cast(),
+                    (&mut max_seq_u as *mut u32).cast(),
+                    (&mut n_q as *mut u32).cast(),
+                    (&mut n_kv as *mut u32).cast(),
+                    (&mut hd as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_rope_kv_append_indirect",
+                    (n_q + n_kv, 1, 1),
+                    (128, 1, 1),
+                    &mut rope_args,
+                )?;
+                let mut gqa_args: [*mut c_void; 9] = [
+                    (&mut q_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_k_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_v_ptr as *mut CuDevicePtr).cast(),
+                    (&mut attn_ptr as *mut CuDevicePtr).cast(),
+                    (&mut meta_ptr as *mut CuDevicePtr).cast(),
+                    (&mut n_q as *mut u32).cast(),
+                    (&mut n_kv as *mut u32).cast(),
+                    (&mut hd as *mut u32).cast(),
+                    (&mut attn_scale as *mut f32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gqa_decode_indirect",
+                    (n_q, 1, 1),
+                    (128, 1, 1),
+                    &mut gqa_args,
+                )?;
+            }
+
+            // Output projection -> fused ResidAdd + post_attn RMSNorm!
+            let xo = if layer.w_o.is_fwht() {
+                self.launch_fwht128_on(raw_stream, attn_ptr, fwht_d_ptr, n_q * hd)?;
+                fwht_d_ptr
+            } else {
+                attn_ptr
+            };
+            self.launch_matvec_raw_on(raw_stream, xo, &layer.w_o, layer.b_o.as_ref(), o_ptr)?;
+            self.launch_resid_rmsnorm_on(
+                raw_stream,
+                h_ptr,
+                o_ptr,
+                layer.post_attn_norm.as_device_ptr(),
+                norm_ptr,
             )?;
 
+            // Fused Gate+Up SwiGLU (single pass over `norm_ptr` -> `mlp_ptr`)!
+            if layer.w_gate.is_fwht() || layer.w_up.is_fwht() {
+                self.launch_fwht128_on(raw_stream, norm_ptr, fwht_d_ptr, d)?;
+            }
+            self.launch_gate_up_swiglu_on(
+                raw_stream,
+                norm_ptr,
+                fwht_d_ptr,
+                &layer.w_gate,
+                &layer.w_up,
+                mlp_ptr,
+            )?;
+
+            // Down projection -> fused ResidAdd + NEXT layer input_norm (or final norm_f)!
+            let xd = if layer.w_down.is_fwht() {
+                self.launch_fwht128_on(raw_stream, mlp_ptr, fwht_i_ptr, self.inter)?;
+                fwht_i_ptr
+            } else {
+                mlp_ptr
+            };
+            self.launch_matvec_raw_on(raw_stream, xd, &layer.w_down, None, o_ptr)?;
+
+            if l + 1 < nl {
+                self.launch_resid_rmsnorm_on(
+                    raw_stream,
+                    h_ptr,
+                    o_ptr,
+                    self.layers[l + 1].input_norm.as_device_ptr(),
+                    norm_ptr,
+                )?;
+            } else if compute_logits {
+                self.launch_resid_rmsnorm_on(
+                    raw_stream,
+                    h_ptr,
+                    o_ptr,
+                    self.norm_f.as_device_ptr(),
+                    norm_ptr,
+                )?;
+            }
+        }
+
+        if compute_logits {
             let logits_ptr = self.d_logits.as_device_ptr();
             match &self.lm_head {
-                GpuLmHead::Own(w) => self.launch_matvec(norm_ptr, w, None, logits_ptr)?,
-                GpuLmHead::TiedToEmbed => {
-                    let mut x = norm_ptr;
-                    let mut wp = self.embed.buf.as_device_ptr();
-                    let mut b: CuDevicePtr = 0;
-                    let mut y = logits_ptr;
-                    let mut r = self.embed.rows;
-                    let mut c = self.embed.cols;
-                    let mut args: [*mut c_void; 6] = [
-                        (&mut x as *mut CuDevicePtr).cast(),
-                        (&mut wp as *mut CuDevicePtr).cast(),
-                        (&mut b as *mut CuDevicePtr).cast(),
-                        (&mut y as *mut CuDevicePtr).cast(),
-                        (&mut r as *mut u32).cast(),
-                        (&mut c as *mut u32).cast(),
-                    ];
-                    let kname = match self.embed.fmt {
-                        0 => "strata_rt_llm_matvec_f32",
-                        1 => "strata_rt_llm_matvec_f16",
-                        _ => "strata_rt_llm_matvec_bf16",
+                GpuLmHead::Own(w) => {
+                    let xl = if w.is_fwht() {
+                        self.launch_fwht128_on(raw_stream, norm_ptr, fwht_d_ptr, d)?;
+                        fwht_d_ptr
+                    } else {
+                        norm_ptr
                     };
-                    self.launch(kname, (r.div_ceil(4), 1, 1), (128, 1, 1), &mut args)?;
+                    self.launch_matvec_raw_on(raw_stream, xl, w, None, logits_ptr)?;
                 }
+                GpuLmHead::TiedToEmbed => match &self.embed {
+                    GpuEmbed::Dense {
+                        buf,
+                        fmt,
+                        rows,
+                        cols,
+                    } => {
+                        let mut x = norm_ptr;
+                        let mut wp = buf.as_device_ptr();
+                        let mut b: CuDevicePtr = 0;
+                        let mut y = logits_ptr;
+                        let mut r = *rows;
+                        let mut c = *cols;
+                        let mut args: [*mut c_void; 6] = [
+                            (&mut x as *mut CuDevicePtr).cast(),
+                            (&mut wp as *mut CuDevicePtr).cast(),
+                            (&mut b as *mut CuDevicePtr).cast(),
+                            (&mut y as *mut CuDevicePtr).cast(),
+                            (&mut r as *mut u32).cast(),
+                            (&mut c as *mut u32).cast(),
+                        ];
+                        let (kname, grid_x, block_x) = match *fmt {
+                            0 => ("strata_rt_llm_matvec_f32", r.div_ceil(4), 128),
+                            1 if c.is_multiple_of(8) => {
+                                ("strata_rt_llm_matvec_f16_v2", r.div_ceil(16), 256)
+                            }
+                            1 => ("strata_rt_llm_matvec_f16", r.div_ceil(4), 128),
+                            _ if c.is_multiple_of(8) => {
+                                ("strata_rt_llm_matvec_bf16_v2", r.div_ceil(16), 256)
+                            }
+                            _ => ("strata_rt_llm_matvec_bf16", r.div_ceil(4), 128),
+                        };
+                        self.launch_on(
+                            raw_stream,
+                            kname,
+                            (grid_x, 1, 1),
+                            (block_x, 1, 1),
+                            &mut args,
+                        )?;
+                    }
+                    GpuEmbed::W8G32 { q, s, rows, cols } => {
+                        let mut x = norm_ptr;
+                        let mut qp = q.as_device_ptr();
+                        let mut sp = s.as_device_ptr();
+                        let mut b: CuDevicePtr = 0;
+                        let mut y = logits_ptr;
+                        let mut r = *rows;
+                        let mut c = *cols;
+                        let mut args: [*mut c_void; 7] = [
+                            (&mut x as *mut CuDevicePtr).cast(),
+                            (&mut qp as *mut CuDevicePtr).cast(),
+                            (&mut sp as *mut CuDevicePtr).cast(),
+                            (&mut b as *mut CuDevicePtr).cast(),
+                            (&mut y as *mut CuDevicePtr).cast(),
+                            (&mut r as *mut u32).cast(),
+                            (&mut c as *mut u32).cast(),
+                        ];
+                        self.launch_on(
+                            raw_stream,
+                            "strata_rt_llm_matvec_w8_g32",
+                            (r.div_ceil(16), 1, 1),
+                            (256, 1, 1),
+                            &mut args,
+                        )?;
+                    }
+                },
+            }
+            if include_argmax {
+                self.launch_argmax_2stage_on(
+                    raw_stream,
+                    logits_ptr,
+                    self.d_argmax.as_device_ptr(),
+                    true,
+                )?;
             }
         }
         Ok(())
     }
 
-    fn argmax_gpu(&self) -> Result<u32, RuntimeError> {
-        let mut lp = self.d_logits.as_device_ptr();
-        let mut op = self.d_argmax.as_device_ptr();
-        let mut v = self.cfg.vocab_size as u32;
-        let mut args: [*mut c_void; 3] = [
-            (&mut lp as *mut CuDevicePtr).cast(),
-            (&mut op as *mut CuDevicePtr).cast(),
-            (&mut v as *mut u32).cast(),
-        ];
-        self.launch(
-            "strata_rt_llm_argmax_f32",
-            (1, 1, 1),
-            (256, 1, 1),
-            &mut args,
-        )?;
-        let out = self.d_argmax.copy_to_host_u32(1)?;
-        Ok(out.first().copied().unwrap_or(0))
+    fn upload_step_meta_async(&mut self, tok: u32, pos: usize) -> Result<(), RuntimeError> {
+        let pos_u = (pos % self.max_seq_len) as u32;
+        let seq_len_u = (pos + 1).min(self.max_seq_len) as u32;
+        let mut buf = [0u8; 16];
+        buf[0..4].copy_from_slice(&tok.to_le_bytes());
+        buf[4..8].copy_from_slice(&pos_u.to_le_bytes());
+        buf[8..12].copy_from_slice(&seq_len_u.to_le_bytes());
+        buf[12..16].copy_from_slice(&0u32.to_le_bytes());
+        self.h_meta.write_bytes(&buf)?;
+        // SAFETY: `d_step_meta` is 16 bytes valid on GPU; caller syncs `self.stream` before overwriting `h_meta`.
+        unsafe {
+            self.h_meta.copy_to_device_async(
+                self.d_step_meta.as_device_ptr(),
+                16,
+                self.stream.raw(),
+            )
+        }
+    }
+
+    /// Execute ONE token via the captured hardware CUDA Graph (`1` launch for ALL layers!).
+    fn step_graph_prefill(&mut self, tok: u32, pos: usize) -> Result<(), RuntimeError> {
+        self.upload_step_meta_async(tok, pos)?;
+        let g = self.graph_prefill.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidArgument("prefill CUDA graph not initialized".to_owned())
+        })?;
+        g.launch(&self.stream)?;
+        // Sync after each indirect H2D meta write before next `h_meta` overwrite (prefill only).
+        self.stream.synchronize()
+    }
+
+    fn step_graph_logits(&mut self, tok: u32, pos: usize) -> Result<(), RuntimeError> {
+        self.upload_step_meta_async(tok, pos)?;
+        let g = self.graph_decode_logits.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidArgument("logits CUDA graph not initialized".to_owned())
+        })?;
+        g.launch(&self.stream)?;
+        self.stream.synchronize()
+    }
+
+    fn step_graph_greedy(&mut self, tok: u32, pos: usize) -> Result<u32, RuntimeError> {
+        self.upload_step_meta_async(tok, pos)?;
+        let g = self.graph_decode_greedy.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidArgument("greedy CUDA graph not initialized".to_owned())
+        })?;
+        g.launch(&self.stream)?;
+        // SAFETY: `d_argmax` is 4 bytes valid on GPU; we synchronize `self.stream` before reading `h_argmax`.
+        unsafe {
+            self.h_argmax.copy_from_device_async(
+                self.d_argmax.as_device_ptr(),
+                4,
+                self.stream.raw(),
+            )?;
+        }
+        self.stream.synchronize()?;
+        let b = self.h_argmax.as_bytes();
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn ensure_verify_scratch(&mut self) -> Result<(), RuntimeError> {
+        if self.verify_scratch.is_some() {
+            return Ok(());
+        }
+        let m = 16usize;
+        let d = self.cfg.hidden_size;
+        let inter = self.inter as usize;
+        let qd = (self.n_q * self.head_dim) as usize;
+        let kvd = (self.n_kv * self.head_dim) as usize;
+        let v = self.cfg.vocab_size;
+        let s = &self.session;
+        self.verify_scratch = Some(VerifyBatchScratch {
+            max_m: m,
+            d_h: s.alloc_bytes(m * d * 4)?,
+            d_norm: s.alloc_bytes(m * d * 4)?,
+            d_fwht_d: s.alloc_bytes(m * d * 4)?,
+            d_fwht_i: s.alloc_bytes(m * inter * 4)?,
+            d_q: s.alloc_bytes(m * qd * 4)?,
+            d_k: s.alloc_bytes(m * kvd * 4)?,
+            d_v: s.alloc_bytes(m * kvd * 4)?,
+            d_attn: s.alloc_bytes(m * qd * 4)?,
+            d_o: s.alloc_bytes(m * d * 4)?,
+            d_gate: s.alloc_bytes(m * inter * 4)?,
+            d_up: s.alloc_bytes(m * inter * 4)?,
+            d_mlp: s.alloc_bytes(m * inter * 4)?,
+            d_logits: s.alloc_bytes(m * v * 4)?,
+        });
+        Ok(())
+    }
+
+    fn launch_smallm_weight_on(
+        &self,
+        raw_stream: CuStream,
+        x_ptr: CuDevicePtr,
+        w: &GpuWeight,
+        bias: Option<&DeviceBuffer>,
+        y_ptr: CuDevicePtr,
+        m: u32,
+    ) -> Result<(), RuntimeError> {
+        let mut x = x_ptr;
+        let mut b: CuDevicePtr = bias.map_or(0, DeviceBuffer::as_device_ptr);
+        let mut y = y_ptr;
+        let mut mu = m;
+        match w {
+            GpuWeight::Bf16 { buf, rows, cols } if cols.is_multiple_of(8) => {
+                let mut wp = buf.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 7] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut wp as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_bf16",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::W4 {
+                q, s, rows, cols, ..
+            } if cols.is_multiple_of(128) => {
+                let mut qp = q.as_device_ptr();
+                let mut sp = s.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut qp as *mut CuDevicePtr).cast(),
+                    (&mut sp as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_w4",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::W5 {
+                q,
+                hi,
+                s,
+                rows,
+                cols,
+                ..
+            } if cols.is_multiple_of(128) => {
+                let mut qp = q.as_device_ptr();
+                let mut hp = hi.as_device_ptr();
+                let mut sp = s.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 9] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut qp as *mut CuDevicePtr).cast(),
+                    (&mut hp as *mut CuDevicePtr).cast(),
+                    (&mut sp as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_w5",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::W8G32 { q, s, rows, cols } if cols.is_multiple_of(32) => {
+                let mut qp = q.as_device_ptr();
+                let mut sp = s.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut qp as *mut CuDevicePtr).cast(),
+                    (&mut sp as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_w8_g32",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::W5G32Asym {
+                q128,
+                q64,
+                rows,
+                cols,
+            } if cols.is_multiple_of(32) => {
+                let mut p128 = q128.as_device_ptr();
+                let mut p64 = q64.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut p128 as *mut CuDevicePtr).cast(),
+                    (&mut p64 as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_w5_g32_asym",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::W4G32Asym {
+                q128,
+                sm,
+                rows,
+                cols,
+            } if cols.is_multiple_of(32) => {
+                let mut p128 = q128.as_device_ptr();
+                let mut psm = sm.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut p128 as *mut CuDevicePtr).cast(),
+                    (&mut psm as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_w4_g32_asym",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            _ => {
+                // Clean exact per-token fallback for F16/F32/unaligned weights.
+                let cols_b = u64::from(w.cols()) * 4;
+                let rows_b = u64::from(w.rows()) * 4;
+                for mi in 0..u64::from(m) {
+                    self.launch_matvec_raw_on(
+                        raw_stream,
+                        x_ptr + mi * cols_b,
+                        w,
+                        bias,
+                        y_ptr + mi * rows_b,
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Batched causal multi-token forward (`1 <= tokens.len() <= 16`) reusing all HBM weights ONCE
+    /// across all `M` tokens! Writes KV at `start_pos .. start_pos + M - 1` and returns per-token
+    /// greedy argmaxes (and optionally full `[M][vocab]` logits).
+    fn run_verify_batch(
+        &mut self,
+        tokens: &[u32],
+        start_pos: usize,
+        compute_logits_all: bool,
+        return_logits: bool,
+    ) -> Result<(Vec<u32>, Vec<Vec<f32>>), RuntimeError> {
+        let m = tokens.len();
+        if m == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        if m > 16 || start_pos + m > self.max_seq_len {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "verify_batch invalid m={m} at start_pos={start_pos} (max_m=16, max_seq={})",
+                self.max_seq_len
+            )));
+        }
+        self.ensure_verify_scratch()?;
+        let sc = self
+            .verify_scratch
+            .as_ref()
+            .ok_or_else(|| RuntimeError::InvalidArgument("verify scratch missing".to_owned()))?;
+        let _ = sc.max_m;
+        let raw_stream = self.stream.raw();
+        let d = self.cfg.hidden_size as u32;
+        let inter = self.inter;
+        let qd = self.n_q * self.head_dim;
+        let kvd = self.n_kv * self.head_dim;
+        let mu = m as u32;
+
+        let h_base = sc.d_h.as_device_ptr();
+        let norm_base = sc.d_norm.as_device_ptr();
+        let fwht_d_base = sc.d_fwht_d.as_device_ptr();
+        let fwht_i_base = sc.d_fwht_i.as_device_ptr();
+        let q_base = sc.d_q.as_device_ptr();
+        let k_base = sc.d_k.as_device_ptr();
+        let v_base = sc.d_v.as_device_ptr();
+        let attn_base = sc.d_attn.as_device_ptr();
+        let o_base = sc.d_o.as_device_ptr();
+        let gate_base = sc.d_gate.as_device_ptr();
+        let up_base = sc.d_up.as_device_ptr();
+        let mlp_base = sc.d_mlp.as_device_ptr();
+        let logits_base = sc.d_logits.as_device_ptr();
+
+        // 0. Embed all M tokens into `d_h[0..M]`
+        let vocab_rows = self.embed.rows();
+        match &self.embed {
+            GpuEmbed::Dense { buf, fmt, .. } => {
+                let mut emb_ptr = buf.as_device_ptr();
+                let mut d_u = d;
+                let mut fmt_u = *fmt;
+                let mut emb_scale = 1.0_f32;
+                for (mi, &tok) in tokens.iter().enumerate() {
+                    let mut tok_c = tok % vocab_rows;
+                    let mut dst = h_base + (mi as u64) * u64::from(d) * 4;
+                    let mut args: [*mut c_void; 6] = [
+                        (&mut emb_ptr as *mut CuDevicePtr).cast(),
+                        (&mut dst as *mut CuDevicePtr).cast(),
+                        (&mut tok_c as *mut u32).cast(),
+                        (&mut d_u as *mut u32).cast(),
+                        (&mut fmt_u as *mut u32).cast(),
+                        (&mut emb_scale as *mut f32).cast(),
+                    ];
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_embed_row",
+                        (d.div_ceil(256), 1, 1),
+                        (256, 1, 1),
+                        &mut args,
+                    )?;
+                }
+            }
+            GpuEmbed::W8G32 { q, s, .. } => {
+                let mut qp = q.as_device_ptr();
+                let mut sp = s.as_device_ptr();
+                let mut d_u = d;
+                for (mi, &tok) in tokens.iter().enumerate() {
+                    let mut tok_c = tok % vocab_rows;
+                    let mut dst = h_base + (mi as u64) * u64::from(d) * 4;
+                    let mut args: [*mut c_void; 5] = [
+                        (&mut qp as *mut CuDevicePtr).cast(),
+                        (&mut sp as *mut CuDevicePtr).cast(),
+                        (&mut dst as *mut CuDevicePtr).cast(),
+                        (&mut tok_c as *mut u32).cast(),
+                        (&mut d_u as *mut u32).cast(),
+                    ];
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_embed_row_w8_g32",
+                        (d.div_ceil(256), 1, 1),
+                        (256, 1, 1),
+                        &mut args,
+                    )?;
+                }
+            }
+        }
+
+        let mut inv_f_ptr = self.inv_freqs.as_device_ptr();
+        let mut n_q = self.n_q;
+        let mut n_kv = self.n_kv;
+        let mut hd = self.head_dim;
+        let mut attn_scale = 1.0_f32 / (self.head_dim as f32).sqrt();
+        let mut start_pos_u = start_pos as u32;
+        let nl = self.layers.len();
+
+        for (l, layer) in self.layers.iter().enumerate() {
+            // 1. Pre-attn RMSNorm for all M tokens
+            for mi in 0..m {
+                self.launch_resid_rmsnorm_on(
+                    raw_stream,
+                    h_base + (mi as u64) * u64::from(d) * 4,
+                    0,
+                    layer.input_norm.as_device_ptr(),
+                    norm_base + (mi as u64) * u64::from(d) * 4,
+                )?;
+            }
+            match &layer.qkv {
+                GpuQkv::Fused {
+                    w_qkv,
+                    b_qkv,
+                    q_rows,
+                    kv_rows,
+                } => {
+                    let b_base = b_qkv.as_ref().map_or(0, DeviceBuffer::as_device_ptr);
+                    let bq_p = b_base;
+                    let bk_p = if b_base == 0 {
+                        0
+                    } else {
+                        b_base + u64::from(*q_rows) * 4
+                    };
+                    let bv_p = if b_base == 0 {
+                        0
+                    } else {
+                        b_base + u64::from(*q_rows + *kv_rows) * 4
+                    };
+                    self.launch_smallm_row_slice_on(
+                        raw_stream, norm_base, w_qkv, 0, *q_rows, bq_p, q_base, mu,
+                    )?;
+                    self.launch_smallm_row_slice_on(
+                        raw_stream, norm_base, w_qkv, *q_rows, *kv_rows, bk_p, k_base, mu,
+                    )?;
+                    self.launch_smallm_row_slice_on(
+                        raw_stream,
+                        norm_base,
+                        w_qkv,
+                        *q_rows + *kv_rows,
+                        *kv_rows,
+                        bv_p,
+                        v_base,
+                        mu,
+                    )?;
+                }
+                GpuQkv::Separate(sep) => {
+                    let GpuQkvSeparate {
+                        w_q,
+                        w_k,
+                        w_v,
+                        b_q,
+                        b_k,
+                        b_v,
+                    } = sep.as_ref();
+                    if w_q.is_fwht() || w_k.is_fwht() || w_v.is_fwht() {
+                        self.launch_fwht128_on(raw_stream, norm_base, fwht_d_base, mu * d)?;
+                    }
+                    let xq = if w_q.is_fwht() {
+                        fwht_d_base
+                    } else {
+                        norm_base
+                    };
+                    let xk = if w_k.is_fwht() {
+                        fwht_d_base
+                    } else {
+                        norm_base
+                    };
+                    let xv = if w_v.is_fwht() {
+                        fwht_d_base
+                    } else {
+                        norm_base
+                    };
+                    self.launch_smallm_weight_on(raw_stream, xq, w_q, b_q.as_ref(), q_base, mu)?;
+                    self.launch_smallm_weight_on(raw_stream, xk, w_k, b_k.as_ref(), k_base, mu)?;
+                    self.launch_smallm_weight_on(raw_stream, xv, w_v, b_v.as_ref(), v_base, mu)?;
+                }
+            }
+
+            // 3. RoPE + KV append for each token `start_pos + mi`
+            let mut kv_k_ptr = self.kv_k[l].as_device_ptr();
+            let mut kv_v_ptr = self.kv_v[l].as_device_ptr();
+            for mi in 0..m {
+                let mut qp = q_base + (mi as u64) * u64::from(qd) * 4;
+                let mut kp = k_base + (mi as u64) * u64::from(kvd) * 4;
+                let mut vp = v_base + (mi as u64) * u64::from(kvd) * 4;
+                let mut pos_u = ((start_pos + mi) % self.max_seq_len) as u32;
+                let mut r_args: [*mut c_void; 10] = [
+                    (&mut qp as *mut CuDevicePtr).cast(),
+                    (&mut kp as *mut CuDevicePtr).cast(),
+                    (&mut vp as *mut CuDevicePtr).cast(),
+                    (&mut inv_f_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_k_ptr as *mut CuDevicePtr).cast(),
+                    (&mut kv_v_ptr as *mut CuDevicePtr).cast(),
+                    (&mut pos_u as *mut u32).cast(),
+                    (&mut n_q as *mut u32).cast(),
+                    (&mut n_kv as *mut u32).cast(),
+                    (&mut hd as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_rope_kv_append_f32",
+                    (n_q + n_kv, 1, 1),
+                    (128, 1, 1),
+                    &mut r_args,
+                )?;
+            }
+
+            // 4. Causal Multi-Token GQA Attention (`grid = (n_q, M, 1)`)
+            let mut qb = q_base;
+            let mut ab = attn_base;
+            let mut g_args: [*mut c_void; 9] = [
+                (&mut qb as *mut CuDevicePtr).cast(),
+                (&mut kv_k_ptr as *mut CuDevicePtr).cast(),
+                (&mut kv_v_ptr as *mut CuDevicePtr).cast(),
+                (&mut ab as *mut CuDevicePtr).cast(),
+                (&mut start_pos_u as *mut u32).cast(),
+                (&mut n_q as *mut u32).cast(),
+                (&mut n_kv as *mut u32).cast(),
+                (&mut hd as *mut u32).cast(),
+                (&mut attn_scale as *mut f32).cast(),
+            ];
+            self.launch_on(
+                raw_stream,
+                "strata_rt_llm_gqa_verify_causal_f32",
+                (n_q, mu, 1),
+                (128, 1, 1),
+                &mut g_args,
+            )?;
+
+            // 5. Batched O projection + fused ResidAdd + post_attn RMSNorm
+            let xo = if layer.w_o.is_fwht() {
+                self.launch_fwht128_on(raw_stream, attn_base, fwht_d_base, mu * qd)?;
+                fwht_d_base
+            } else {
+                attn_base
+            };
+            self.launch_smallm_weight_on(
+                raw_stream,
+                xo,
+                &layer.w_o,
+                layer.b_o.as_ref(),
+                o_base,
+                mu,
+            )?;
+            for mi in 0..m {
+                self.launch_resid_rmsnorm_on(
+                    raw_stream,
+                    h_base + (mi as u64) * u64::from(d) * 4,
+                    o_base + (mi as u64) * u64::from(d) * 4,
+                    layer.post_attn_norm.as_device_ptr(),
+                    norm_base + (mi as u64) * u64::from(d) * 4,
+                )?;
+            }
+
+            // 6. Batched Gate + Up + SwiGLU + Down + ResidAdd
+            if layer.w_gate.is_fwht() || layer.w_up.is_fwht() {
+                self.launch_fwht128_on(raw_stream, norm_base, fwht_d_base, mu * d)?;
+            }
+            let xg = if layer.w_gate.is_fwht() {
+                fwht_d_base
+            } else {
+                norm_base
+            };
+            let xu = if layer.w_up.is_fwht() {
+                fwht_d_base
+            } else {
+                norm_base
+            };
+            self.launch_smallm_weight_on(raw_stream, xg, &layer.w_gate, None, gate_base, mu)?;
+            self.launch_smallm_weight_on(raw_stream, xu, &layer.w_up, None, up_base, mu)?;
+            let mut gb = gate_base;
+            let mut ub = up_base;
+            let mut mb = mlp_base;
+            let mut tot_i = mu * inter;
+            let mut swi_args: [*mut c_void; 4] = [
+                (&mut gb as *mut CuDevicePtr).cast(),
+                (&mut ub as *mut CuDevicePtr).cast(),
+                (&mut mb as *mut CuDevicePtr).cast(),
+                (&mut tot_i as *mut u32).cast(),
+            ];
+            self.launch_on(
+                raw_stream,
+                "strata_rt_llm_swiglu_f32",
+                (tot_i.div_ceil(256), 1, 1),
+                (256, 1, 1),
+                &mut swi_args,
+            )?;
+
+            let xd = if layer.w_down.is_fwht() {
+                self.launch_fwht128_on(raw_stream, mlp_base, fwht_i_base, mu * inter)?;
+                fwht_i_base
+            } else {
+                mlp_base
+            };
+            self.launch_smallm_weight_on(raw_stream, xd, &layer.w_down, None, o_base, mu)?;
+            if l + 1 < nl || compute_logits_all {
+                let mut hb = h_base;
+                let mut ob = o_base;
+                let mut tot_d = mu * d;
+                let mut ra_args: [*mut c_void; 3] = [
+                    (&mut hb as *mut CuDevicePtr).cast(),
+                    (&mut ob as *mut CuDevicePtr).cast(),
+                    (&mut tot_d as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_resid_add_f32",
+                    (tot_d.div_ceil(256), 1, 1),
+                    (256, 1, 1),
+                    &mut ra_args,
+                )?;
+            }
+        }
+
+        if !compute_logits_all {
+            self.stream.synchronize()?;
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        // Final RMSNorm + Batched LM Head across all M tokens (reuses LM head weights ONCE!)
+        for mi in 0..m {
+            self.launch_resid_rmsnorm_on(
+                raw_stream,
+                h_base + (mi as u64) * u64::from(d) * 4,
+                0,
+                self.norm_f.as_device_ptr(),
+                norm_base + (mi as u64) * u64::from(d) * 4,
+            )?;
+        }
+        match &self.lm_head {
+            GpuLmHead::Own(w) => {
+                let xl = if w.is_fwht() {
+                    self.launch_fwht128_on(raw_stream, norm_base, fwht_d_base, mu * d)?;
+                    fwht_d_base
+                } else {
+                    norm_base
+                };
+                self.launch_smallm_weight_on(raw_stream, xl, w, None, logits_base, mu)?;
+            }
+            GpuLmHead::TiedToEmbed => match &self.embed {
+                GpuEmbed::W8G32 { q, s, rows, cols } => {
+                    let mut x = norm_base;
+                    let mut qp = q.as_device_ptr();
+                    let mut sp = s.as_device_ptr();
+                    let mut b: CuDevicePtr = 0;
+                    let mut y = logits_base;
+                    let mut m_u = mu;
+                    let mut r = *rows;
+                    let mut c = *cols;
+                    let mut args: [*mut c_void; 8] = [
+                        (&mut x as *mut CuDevicePtr).cast(),
+                        (&mut qp as *mut CuDevicePtr).cast(),
+                        (&mut sp as *mut CuDevicePtr).cast(),
+                        (&mut b as *mut CuDevicePtr).cast(),
+                        (&mut y as *mut CuDevicePtr).cast(),
+                        (&mut m_u as *mut u32).cast(),
+                        (&mut r as *mut u32).cast(),
+                        (&mut c as *mut u32).cast(),
+                    ];
+                    self.launch_on(
+                        raw_stream,
+                        "strata_rt_llm_gemm_smallm_w8_g32",
+                        (r.div_ceil(4), 1, 1),
+                        (128, 1, 1),
+                        &mut args,
+                    )?;
+                }
+                GpuEmbed::Dense {
+                    buf,
+                    fmt,
+                    rows,
+                    cols,
+                } => {
+                    if *fmt == 2 && cols.is_multiple_of(8) {
+                        let mut x = norm_base;
+                        let mut wp = buf.as_device_ptr();
+                        let mut b: CuDevicePtr = 0;
+                        let mut y = logits_base;
+                        let mut m_u = mu;
+                        let mut r = *rows;
+                        let mut c = *cols;
+                        let mut args: [*mut c_void; 7] = [
+                            (&mut x as *mut CuDevicePtr).cast(),
+                            (&mut wp as *mut CuDevicePtr).cast(),
+                            (&mut b as *mut CuDevicePtr).cast(),
+                            (&mut y as *mut CuDevicePtr).cast(),
+                            (&mut m_u as *mut u32).cast(),
+                            (&mut r as *mut u32).cast(),
+                            (&mut c as *mut u32).cast(),
+                        ];
+                        self.launch_on(
+                            raw_stream,
+                            "strata_rt_llm_gemm_smallm_bf16",
+                            (r.div_ceil(4), 1, 1),
+                            (128, 1, 1),
+                            &mut args,
+                        )?;
+                    } else {
+                        let kname = match *fmt {
+                            0 => "strata_rt_llm_matvec_f32",
+                            1 if cols.is_multiple_of(8) => "strata_rt_llm_matvec_f16_v2",
+                            1 => "strata_rt_llm_matvec_f16",
+                            _ => "strata_rt_llm_matvec_bf16",
+                        };
+                        let (gx, bx) = if kname.ends_with("_v2") {
+                            (rows.div_ceil(16), 256)
+                        } else {
+                            (rows.div_ceil(4), 128)
+                        };
+                        for mi in 0..m {
+                            let mut x = norm_base + (mi as u64) * u64::from(d) * 4;
+                            let mut wp = buf.as_device_ptr();
+                            let mut b: CuDevicePtr = 0;
+                            let mut y = logits_base + (mi as u64) * u64::from(*rows) * 4;
+                            let mut r = *rows;
+                            let mut c = *cols;
+                            let mut args: [*mut c_void; 6] = [
+                                (&mut x as *mut CuDevicePtr).cast(),
+                                (&mut wp as *mut CuDevicePtr).cast(),
+                                (&mut b as *mut CuDevicePtr).cast(),
+                                (&mut y as *mut CuDevicePtr).cast(),
+                                (&mut r as *mut u32).cast(),
+                                (&mut c as *mut u32).cast(),
+                            ];
+                            self.launch_on(raw_stream, kname, (gx, 1, 1), (bx, 1, 1), &mut args)?;
+                        }
+                    }
+                }
+            },
+        }
+
+        // Compute GPU 2-stage argmax for each of the M tokens
+        let v = self.cfg.vocab_size;
+        let mut argmaxes = Vec::with_capacity(m);
+        for mi in 0..m {
+            let lp = logits_base + (mi as u64) * (v as u64) * 4;
+            self.launch_argmax_2stage_on(raw_stream, lp, self.d_argmax.as_device_ptr(), false)?;
+            unsafe {
+                self.h_argmax.copy_from_device_async(
+                    self.d_argmax.as_device_ptr(),
+                    4,
+                    raw_stream,
+                )?;
+            }
+            self.stream.synchronize()?;
+            let b = self.h_argmax.as_bytes();
+            argmaxes.push(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        }
+
+        let mut logits_out = Vec::new();
+        if return_logits {
+            let sc_ref = self.verify_scratch.as_ref().ok_or_else(|| {
+                RuntimeError::InvalidArgument("verify scratch missing".to_owned())
+            })?;
+            let flat = sc_ref.d_logits.copy_to_host_f32(m * v)?;
+            logits_out.reserve(m);
+            for mi in 0..m {
+                logits_out.push(flat[mi * v..(mi + 1) * v].to_vec());
+            }
+        }
+        Ok((argmaxes, logits_out))
+    }
+
+    /// Prefill `tokens[start_pos ..]` using batched 16-token chunks (`M=16` weight reuse!) up to the
+    /// penultimate token, then run the final token with full logits or greedy argmax.
+    fn prefill_tokens_fast(
+        &mut self,
+        tokens: &[u32],
+        start_pos: usize,
+    ) -> Result<(), RuntimeError> {
+        let mut idx = 0usize;
+        while idx < tokens.len() {
+            let chunk_len = (tokens.len() - idx).min(16);
+            if chunk_len >= 2 {
+                let _ = self.run_verify_batch(
+                    &tokens[idx..idx + chunk_len],
+                    start_pos + idx,
+                    false,
+                    false,
+                )?;
+            } else {
+                self.step_graph_prefill(tokens[idx], start_pos + idx)?;
+            }
+            idx += chunk_len;
+        }
+        Ok(())
     }
 
     fn run_eval_greedy(
@@ -930,20 +2705,190 @@ impl GpuWorkerState {
         if prompt_ids.is_empty() {
             return Ok((vec![0.0_f32; self.cfg.vocab_size], Vec::new()));
         }
-        for (pos, &tok) in prompt_ids.iter().enumerate() {
-            let is_last = pos + 1 == prompt_ids.len();
-            self.forward_token_gpu(tok, pos, is_last)?;
+        let n = prompt_ids.len().min(self.max_seq_len);
+        if n > 1 {
+            self.prefill_tokens_fast(&prompt_ids[..n - 1], 0)?;
         }
+        self.step_graph_logits(prompt_ids[n - 1], n - 1)?;
         let step0_logits = self.d_logits.copy_to_host_f32(self.cfg.vocab_size)?;
+
+        // First greedy token from step0_logits (via fast 2-stage GPU argmax)
+        self.launch_argmax_2stage_on(
+            self.stream.raw(),
+            self.d_logits.as_device_ptr(),
+            self.d_argmax.as_device_ptr(),
+            false,
+        )?;
+        unsafe {
+            self.h_argmax.copy_from_device_async(
+                self.d_argmax.as_device_ptr(),
+                4,
+                self.stream.raw(),
+            )?;
+        }
+        self.stream.synchronize()?;
+        let b = self.h_argmax.as_bytes();
+        let mut next = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+
         let mut greedy = Vec::with_capacity(gen_n);
         for s in 0..gen_n {
-            let next = self.argmax_gpu()?;
             greedy.push(next);
-            if s + 1 < gen_n && prompt_ids.len() + s < self.max_seq_len {
-                self.forward_token_gpu(next, prompt_ids.len() + s, true)?;
+            if s + 1 < gen_n && n + s < self.max_seq_len {
+                next = self.step_graph_greedy(next, n + s)?;
             }
         }
         Ok((step0_logits, greedy))
+    }
+
+    /// Launch `w[row_start .. row_start + row_count]` for small-M batched verify with zero extra VRAM.
+    #[allow(clippy::too_many_arguments)]
+    fn launch_smallm_row_slice_on(
+        &self,
+        raw_stream: CuStream,
+        x_ptr: CuDevicePtr,
+        w: &GpuWeight,
+        row_start: u32,
+        row_count: u32,
+        bias_ptr: CuDevicePtr,
+        y_ptr: CuDevicePtr,
+        m: u32,
+    ) -> Result<(), RuntimeError> {
+        let mut x = x_ptr;
+        let mut b = bias_ptr;
+        let mut y = y_ptr;
+        let mut mu = m;
+        let mut r = row_count;
+        match w {
+            GpuWeight::W8G32 { q, s, cols, .. } if cols.is_multiple_of(32) => {
+                let mut c = *cols;
+                let mut qp = q.as_device_ptr() + u64::from(row_start) * u64::from(c);
+                let mut sp = s.as_device_ptr() + u64::from(row_start) * u64::from(c / 32) * 2;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut qp as *mut CuDevicePtr).cast(),
+                    (&mut sp as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_w8_g32",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::W5G32Asym {
+                q128, q64, cols, ..
+            } => {
+                let mut c = *cols;
+                let mut q128p = q128.as_device_ptr() + u64::from(row_start) * u64::from(c / 2);
+                let mut q64p = q64.as_device_ptr() + u64::from(row_start) * u64::from(c / 4);
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut q128p as *mut CuDevicePtr).cast(),
+                    (&mut q64p as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_w5_g32_asym",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::W4G32Asym {
+                q128,
+                sm,
+                rows,
+                cols,
+            } if cols.is_multiple_of(32) => {
+                let mut p128 = q128.as_device_ptr();
+                let mut psm = sm.as_device_ptr();
+                let mut r = *rows;
+                let mut c = *cols;
+                let mut args: [*mut c_void; 8] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut p128 as *mut CuDevicePtr).cast(),
+                    (&mut psm as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_w4_g32_asym",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::Bf16 { buf, cols, .. } if cols.is_multiple_of(8) => {
+                let mut c = *cols;
+                let mut wp = buf.as_device_ptr() + u64::from(row_start) * u64::from(c) * 2;
+                let mut args: [*mut c_void; 7] = [
+                    (&mut x as *mut CuDevicePtr).cast(),
+                    (&mut wp as *mut CuDevicePtr).cast(),
+                    (&mut b as *mut CuDevicePtr).cast(),
+                    (&mut y as *mut CuDevicePtr).cast(),
+                    (&mut mu as *mut u32).cast(),
+                    (&mut r as *mut u32).cast(),
+                    (&mut c as *mut u32).cast(),
+                ];
+                self.launch_on(
+                    raw_stream,
+                    "strata_rt_llm_gemm_smallm_bf16",
+                    (r.div_ceil(4), 1, 1),
+                    (128, 1, 1),
+                    &mut args,
+                )
+            }
+            GpuWeight::F16 { buf, cols, .. } => {
+                let c = *cols;
+                let wp = buf.as_device_ptr() + u64::from(row_start) * u64::from(c) * 2;
+                let kname = if c.is_multiple_of(8) {
+                    "strata_rt_llm_matvec_f16_v2"
+                } else {
+                    "strata_rt_llm_matvec_f16"
+                };
+                let (gx, bx) = if c.is_multiple_of(8) {
+                    (r.div_ceil(16), 256)
+                } else {
+                    (r.div_ceil(4), 128)
+                };
+                for mi in 0..u64::from(m) {
+                    let mut xm = x_ptr + mi * u64::from(c) * 4;
+                    let mut wpm = wp;
+                    let mut bm = bias_ptr;
+                    let mut ym = y_ptr + mi * u64::from(row_count) * 4;
+                    let mut rm = row_count;
+                    let mut cm = c;
+                    let mut args: [*mut c_void; 6] = [
+                        (&mut xm as *mut CuDevicePtr).cast(),
+                        (&mut wpm as *mut CuDevicePtr).cast(),
+                        (&mut bm as *mut CuDevicePtr).cast(),
+                        (&mut ym as *mut CuDevicePtr).cast(),
+                        (&mut rm as *mut u32).cast(),
+                        (&mut cm as *mut u32).cast(),
+                    ];
+                    self.launch_on(raw_stream, kname, (gx, 1, 1), (bx, 1, 1), &mut args)?;
+                }
+                Ok(())
+            }
+            _ => Err(RuntimeError::InvalidArgument(
+                "unsupported weight variant in fused QKV slice".to_owned(),
+            )),
+        }
     }
 
     fn run_generate_stream(
@@ -974,17 +2919,23 @@ impl GpuWorkerState {
         self.cached_kv_tokens.truncate(matched);
 
         let usable_prompt = prompt_ids.len().min(self.max_seq_len.saturating_sub(1));
-        for (pos, &tok) in prompt_ids
-            .iter()
-            .enumerate()
-            .take(usable_prompt)
-            .skip(matched)
-        {
-            let is_last = pos + 1 == usable_prompt;
-            self.forward_token_gpu(tok, pos, is_last)?;
-            self.cached_kv_tokens.push(tok);
+        if usable_prompt > matched + 1 {
+            self.prefill_tokens_fast(&prompt_ids[matched..usable_prompt - 1], matched)?;
+            self.cached_kv_tokens
+                .extend_from_slice(&prompt_ids[matched..usable_prompt - 1]);
         }
-        self.session.synchronize()?;
+        let greedy_mode = params.temperature <= 1e-5;
+        let last_tok = prompt_ids[usable_prompt - 1];
+        let mut next_tok = if greedy_mode {
+            // `step_graph_greedy` also advances GPU `d_step_meta` to `[tok0, usable_prompt, usable_prompt+1]`!
+            let tok0 = self.step_graph_greedy(last_tok, usable_prompt - 1)?;
+            self.cached_kv_tokens.push(last_tok);
+            tok0
+        } else {
+            self.step_graph_logits(last_tok, usable_prompt - 1)?;
+            self.cached_kv_tokens.push(last_tok);
+            0
+        };
         let prefill_ms = t_pre.elapsed().as_secs_f64() * 1000.0;
 
         let t_dec = Instant::now();
@@ -992,27 +2943,87 @@ impl GpuWorkerState {
         let mut hit_eos = false;
         let mut rng_state = params.seed ^ 0x9e37_79b9_7f4a_7c15;
 
-        for step in 0..params.max_tokens {
-            let next_tok = if params.temperature <= 1e-5 {
-                self.argmax_gpu()?
-            } else {
-                let logits = self.d_logits.copy_to_host_f32(self.cfg.vocab_size)?;
-                sample_host_top_p(&logits, params.temperature, params.top_p, &mut rng_state)
-            };
+        if greedy_mode && params.max_tokens > 0 {
             if params.eos_ids.contains(&next_tok) {
                 hit_eos = true;
-                break;
+            } else {
+                out_tokens.push(next_tok);
+                let _ = tok_tx.send(next_tok);
+                let rem =
+                    (params.max_tokens - 1).min(self.max_seq_len.saturating_sub(usable_prompt));
+                if rem > 0 {
+                    // Zero-Copy-Engine-switch GPU-chained decode bursts (B = 8 tokens per burst =
+                    // ~30 ms real-time SSE streaming latency, 8x fewer WDDM Compute↔Copy switches!).
+                    // `step_graph_greedy` wrote tok0 at slot 0 and advanced `meta[3]` to 1.
+                    let mut ring_pos = 1usize;
+                    let mut prev_emitted = next_tok;
+                    let mut remaining = rem;
+                    let d_ring_ptr = self.d_tok_ring.as_device_ptr();
+                    let raw_stream = self.stream.raw();
+                    while remaining > 0 {
+                        let burst = remaining.min(32);
+                        let g = self.graph_decode_greedy.as_ref().ok_or_else(|| {
+                            RuntimeError::InvalidArgument(
+                                "greedy CUDA graph not initialized".to_owned(),
+                            )
+                        })?;
+                        for _ in 0..burst {
+                            g.launch(&self.stream)?;
+                        }
+                        // Single 128-byte D2H copy after the entire Compute-Engine burst completes!
+                        // SAFETY: `d_tok_ring` is 128 bytes valid on GPU; synchronized immediately below.
+                        unsafe {
+                            self.h_tok_ring
+                                .copy_from_device_async(d_ring_ptr, 128, raw_stream)?;
+                        }
+                        self.stream.synchronize()?;
+                        let ring_bytes = self.h_tok_ring.as_bytes();
+                        for i in 0..burst {
+                            let slot = (ring_pos + i) & 31;
+                            let off = slot * 4;
+                            let tok = u32::from_le_bytes([
+                                ring_bytes[off],
+                                ring_bytes[off + 1],
+                                ring_bytes[off + 2],
+                                ring_bytes[off + 3],
+                            ]);
+                            self.cached_kv_tokens.push(prev_emitted);
+                            if params.eos_ids.contains(&tok) {
+                                hit_eos = true;
+                                break;
+                            }
+                            out_tokens.push(tok);
+                            let _ = tok_tx.send(tok);
+                            prev_emitted = tok;
+                        }
+                        if hit_eos {
+                            break;
+                        }
+                        ring_pos = (ring_pos + burst) & 31;
+                        remaining -= burst;
+                    }
+                }
             }
-            out_tokens.push(next_tok);
-            let _ = tok_tx.send(next_tok);
+        } else {
+            for step in 0..params.max_tokens {
+                let logits = self.d_logits.copy_to_host_f32(self.cfg.vocab_size)?;
+                next_tok =
+                    sample_host_top_p(&logits, params.temperature, params.top_p, &mut rng_state);
+                if params.eos_ids.contains(&next_tok) {
+                    hit_eos = true;
+                    break;
+                }
+                out_tokens.push(next_tok);
+                let _ = tok_tx.send(next_tok);
 
-            let next_pos = usable_prompt + step;
-            if step + 1 < params.max_tokens && next_pos < self.max_seq_len {
-                self.forward_token_gpu(next_tok, next_pos, true)?;
-                self.cached_kv_tokens.push(next_tok);
+                let next_pos = usable_prompt + step;
+                if step + 1 < params.max_tokens && next_pos < self.max_seq_len {
+                    self.cached_kv_tokens.push(next_tok);
+                    self.step_graph_logits(next_tok, next_pos)?;
+                }
             }
         }
-        self.session.synchronize()?;
+        self.stream.synchronize()?;
         let decode_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
 
         Ok(GpuGenResult {
@@ -1036,7 +3047,6 @@ fn sample_host_top_p(logits: &[f32], temperature: f32, top_p: f32, state: &mut u
             max_l = v;
         }
     }
-    // Keep top-64 candidates for fast exact nucleus sampling on 152K+ vocabularies.
     let mut top: Vec<(u32, f32)> = Vec::with_capacity(65);
     for (i, &v) in logits.iter().enumerate() {
         let sc = (v - max_l) * inv_t;
@@ -1086,6 +3096,7 @@ fn sample_host_top_p(logits: &[f32], temperature: f32, top_p: f32, state: &mut u
 }
 
 type EvalGreedyResult = Result<(Vec<f32>, Vec<u32>), RuntimeError>;
+type VerifyBatchResult = Result<(Vec<u32>, Vec<Vec<f32>>), RuntimeError>;
 
 enum GpuCmd {
     EvalGreedy {
@@ -1098,22 +3109,36 @@ enum GpuCmd {
         tok_tx: mpsc::Sender<u32>,
         reply: mpsc::Sender<Result<GpuGenResult, RuntimeError>>,
     },
+    PrefillAt {
+        tokens: Vec<u32>,
+        start_pos: usize,
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
+    VerifyBatch {
+        tokens: Vec<u32>,
+        start_pos: usize,
+        return_logits: bool,
+        reply: mpsc::Sender<VerifyBatchResult>,
+    },
+    TruncateKv {
+        keep_len: usize,
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
 }
 
-/// Safe, `Send + Sync` handle to a live GPU Dense LLM worker thread.
+/// Safe, `Send + Sync` handle to a live Roofline v2 GPU Dense LLM worker thread.
 #[derive(Debug)]
 pub struct GpuDenseLlmHandle {
     tx: Mutex<mpsc::Sender<GpuCmd>>,
     device_name: String,
     vram_bytes: u64,
     max_seq_len: usize,
+    decode_graph_nodes: usize,
 }
 
 impl GpuDenseLlmHandle {
     /// Attempt to load `stpk` onto CUDA GPU 0 if it is a supported real dense GQA/MHA SwiGLU
     /// model (`hidden_size >= 128`, `num_experts == 0`, `head_dim <= 256`) and CUDA is available.
-    ///
-    /// Returns `Ok(None)` gracefully when the model is synthetic/small, non-dense, or no GPU is present.
     pub fn try_load(stpk: &StpkFile, max_seq_len: usize) -> Result<Option<Self>, RuntimeError> {
         let cfg = &stpk.config;
         let mt = cfg.model_type.to_ascii_lowercase();
@@ -1134,7 +3159,6 @@ impl GpuDenseLlmHandle {
         if !is_dense_gqa {
             return Ok(None);
         }
-        // Require real layer-0 weights to exist in `.stpk`.
         if find_stpk_key(stpk, "model.layers.0.self_attn.q_proj.weight").is_none()
             || find_stpk_key(stpk, "model.layers.0.mlp.up_proj.weight").is_none()
         {
@@ -1151,7 +3175,7 @@ impl GpuDenseLlmHandle {
         }
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<GpuCmd>();
-        let (init_tx, init_rx) = mpsc::channel::<Result<(String, u64), RuntimeError>>();
+        let (init_tx, init_rx) = mpsc::channel::<Result<(String, u64, usize), RuntimeError>>();
         let stpk_owned = stpk.clone();
         let max_seq = max_seq_len.clamp(256, 8192);
 
@@ -1160,9 +3184,14 @@ impl GpuDenseLlmHandle {
             .spawn(move || {
                 let mut worker = match GpuWorkerState::init(&stpk_owned, max_seq) {
                     Ok(w) => {
+                        let nodes = w
+                            .graph_decode_greedy
+                            .as_ref()
+                            .map_or(0, CudaGraphExec::node_count);
                         let _ = init_tx.send(Ok((
                             w.session.device.name.clone(),
                             w.session.current_vram_bytes(),
+                            nodes,
                         )));
                         w
                     }
@@ -1191,6 +3220,28 @@ impl GpuDenseLlmHandle {
                             drop(tok_tx);
                             let _ = reply.send(res);
                         }
+                        GpuCmd::PrefillAt {
+                            tokens,
+                            start_pos,
+                            reply,
+                        } => {
+                            let res = worker.prefill_tokens_fast(&tokens, start_pos);
+                            let _ = reply.send(res);
+                        }
+                        GpuCmd::VerifyBatch {
+                            tokens,
+                            start_pos,
+                            return_logits,
+                            reply,
+                        } => {
+                            let res =
+                                worker.run_verify_batch(&tokens, start_pos, true, return_logits);
+                            let _ = reply.send(res);
+                        }
+                        GpuCmd::TruncateKv { keep_len, reply } => {
+                            worker.cached_kv_tokens.truncate(keep_len);
+                            let _ = reply.send(Ok(()));
+                        }
                     }
                 }
             })
@@ -1199,11 +3250,12 @@ impl GpuDenseLlmHandle {
             })?;
 
         match init_rx.recv() {
-            Ok(Ok((device_name, vram_bytes))) => Ok(Some(Self {
+            Ok(Ok((device_name, vram_bytes, decode_graph_nodes))) => Ok(Some(Self {
                 tx: Mutex::new(cmd_tx),
                 device_name,
                 vram_bytes,
                 max_seq_len: max_seq,
+                decode_graph_nodes,
             })),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(RuntimeError::InvalidArgument(
@@ -1227,7 +3279,13 @@ impl GpuDenseLlmHandle {
         self.max_seq_len
     }
 
-    /// Run exact prompt prefill + greedy decode on GPU, returning step-0 FP32 logits & greedy IDs.
+    /// Number of fused hardware kernel nodes captured inside the whole-step decode CUDA Graph.
+    #[must_use]
+    pub const fn decode_graph_nodes(&self) -> usize {
+        self.decode_graph_nodes
+    }
+
+    /// Run exact prompt prefill + CUDA-Graphed greedy decode on GPU, returning step-0 FP32 logits & greedy IDs.
     pub fn eval_greedy(
         &self,
         prompt_ids: &[u32],
@@ -1242,6 +3300,78 @@ impl GpuDenseLlmHandle {
                 .send(GpuCmd::EvalGreedy {
                     prompt_ids: prompt_ids.to_vec(),
                     gen_n,
+                    reply: reply_tx,
+                })
+                .map_err(|_| {
+                    RuntimeError::InvalidArgument("GPU LLM worker disconnected".to_owned())
+                })?;
+        }
+        reply_rx
+            .recv()
+            .map_err(|_| RuntimeError::InvalidArgument("GPU LLM worker dropped reply".to_owned()))?
+    }
+
+    /// Prefill `tokens` starting at `start_pos` into GPU KV cache (16-token batched chunks).
+    pub fn prefill_at(&self, tokens: &[u32], start_pos: usize) -> Result<(), RuntimeError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        {
+            let guard = self.tx.lock().map_err(|_| {
+                RuntimeError::InvalidArgument("GPU LLM channel mutex poisoned".to_owned())
+            })?;
+            guard
+                .send(GpuCmd::PrefillAt {
+                    tokens: tokens.to_vec(),
+                    start_pos,
+                    reply: reply_tx,
+                })
+                .map_err(|_| {
+                    RuntimeError::InvalidArgument("GPU LLM worker disconnected".to_owned())
+                })?;
+        }
+        reply_rx
+            .recv()
+            .map_err(|_| RuntimeError::InvalidArgument("GPU LLM worker dropped reply".to_owned()))?
+    }
+
+    /// Verify `1..=16` candidate tokens in parallel at `start_pos` (reusing all HBM weights ONCE),
+    /// returning per-token greedy argmax IDs (and optionally `[M][vocab]` logits).
+    pub fn verify_batch(
+        &self,
+        tokens: &[u32],
+        start_pos: usize,
+        return_logits: bool,
+    ) -> Result<(Vec<u32>, Vec<Vec<f32>>), RuntimeError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        {
+            let guard = self.tx.lock().map_err(|_| {
+                RuntimeError::InvalidArgument("GPU LLM channel mutex poisoned".to_owned())
+            })?;
+            guard
+                .send(GpuCmd::VerifyBatch {
+                    tokens: tokens.to_vec(),
+                    start_pos,
+                    return_logits,
+                    reply: reply_tx,
+                })
+                .map_err(|_| {
+                    RuntimeError::InvalidArgument("GPU LLM worker disconnected".to_owned())
+                })?;
+        }
+        reply_rx
+            .recv()
+            .map_err(|_| RuntimeError::InvalidArgument("GPU LLM worker dropped reply".to_owned()))?
+    }
+
+    /// Roll back the GPU KV prefix cache tracker cleanly to `keep_len` tokens (0.00e0 exact).
+    pub fn truncate_kv_cache(&self, keep_len: usize) -> Result<(), RuntimeError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        {
+            let guard = self.tx.lock().map_err(|_| {
+                RuntimeError::InvalidArgument("GPU LLM channel mutex poisoned".to_owned())
+            })?;
+            guard
+                .send(GpuCmd::TruncateKv {
+                    keep_len,
                     reply: reply_tx,
                 })
                 .map_err(|_| {

@@ -53,7 +53,7 @@ pub fn cmd_pack(rest: &[String]) -> ExitCode {
             "--preset" => {
                 let Some(val) = rest.get(idx + 1) else {
                     eprintln!(
-                        "error: `--preset` requires `qwen4-full-quality`, `w4a16`, or `lossless`"
+                        "error: `--preset` requires `qwen4-full-quality`, `lossless-w4`, `w4a16`, or `lossless`"
                     );
                     return ExitCode::from(2);
                 };
@@ -129,13 +129,14 @@ pub fn cmd_pack(rest: &[String]) -> ExitCode {
         Ok(rep) => {
             let ratio = rep.original_bytes as f64 / rep.packed_bytes.max(1) as f64;
             println!(
-                "ok: packed `{}` ({:?}, preset={}, tensors={}, w4={}, w5={}, zip={}, basis_moe={}, dflash2={}, raw={})",
+                "ok: packed `{}` ({:?}, preset={}, tensors={}, w4={}, w5={}, w8={}, zip={}, basis_moe={}, dflash2={}, raw={})",
                 rep.out_path.display(),
                 rep.source_format,
                 preset.as_str(),
                 rep.tensor_count,
                 rep.w4_tensors,
                 rep.w5_tensors,
+                rep.w8_tensors,
                 rep.zip_tensors,
                 rep.basis_moe_tensors,
                 rep.dflash2_tensors,

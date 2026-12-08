@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 122
+TOTAL_STEPS = 123
 
 
 def check_no_stubs() -> bool:
@@ -1111,6 +1111,20 @@ def main() -> int:
                 "strata-cli",
                 "--test",
                 "v101_reality_contact",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[117/{TOTAL_STEPS}] M67 Roofline GpuDenseLlmHandle v2 (Whole-Step CUDA Graph, Fused QKV/Gate+Up/RoPE+GQA, W8G32+W5G32Asym & Real Qwen2.5 KL<0.015)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m67_roofline_llm_and_pack",
                 "--",
                 "--test-threads=1",
             ],

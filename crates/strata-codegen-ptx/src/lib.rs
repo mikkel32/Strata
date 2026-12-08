@@ -31,6 +31,8 @@ mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;
 mod emit_koleo;
 mod emit_llm_decode;
+mod emit_llm_decode_g32;
+mod emit_llm_decode_v2;
 mod emit_megakernel;
 mod emit_mma;
 mod emit_mma_splitk;

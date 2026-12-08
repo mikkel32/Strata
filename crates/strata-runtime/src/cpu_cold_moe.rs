@@ -84,6 +84,607 @@ pub struct PackedW5Matrix {
     pub scales_f16: Vec<u16>,
 }
 
+/// Packed W8G32 (`Q8_0`, 8.5 bpw) matrix (`[rows, cols]`, `cols % 32 == 0`, signed `[-128..+127]`
+/// stored biased as `u8 = (q + 128)` packed 4 per `u32` + per-32 IEEE FP16 scales).
+#[derive(Debug, Clone)]
+pub struct PackedW8G32Matrix {
+    pub rows: usize,
+    pub cols: usize,
+    /// Packed `u32` words (`[rows * (cols / 4)]`, 4 biased `u8` weights per `u32`).
+    pub q_words: Vec<u32>,
+    /// Per-32-element IEEE FP16 scales (`[rows * (cols / 32)]`).
+    pub scales_f16: Vec<u16>,
+}
+
+/// Packed W5G32Asym (`Q5_1`, 6.0 bpw) matrix (`[rows, cols]`, `cols % 32 == 0`, unsigned `0..=31`
+/// with `w = q * scale + min` per 32-weight block).
+///
+/// Split into two naturally aligned arrays for zero-fault coalesced 128-bit + 64-bit GPU loads:
+/// - `q128_words`: `[rows * (cols / 32) * 4]` (`[w0, w1, w2, w3]`, 16B aligned per block)
+/// - `q64_sm_words`: `[rows * (cols / 32) * 2]` (`[w4, scale_f16 | (min_f16 << 16)]`, 8B aligned)
+///
+/// Each of `w0..w4` stores 6 contiguous 5-bit weights in bits `0..29` (30 of 32 weights = 2 INT32
+/// ops/weight!) while bits `30..31` across `w0..w4` store weights 30 and 31.
+#[derive(Debug, Clone)]
+pub struct PackedW5G32AsymMatrix {
+    pub rows: usize,
+    pub cols: usize,
+    pub q128_words: Vec<u32>,
+    pub q64_sm_words: Vec<u32>,
+}
+
+/// Packed W4G32Asym (`Q4_1`, 5.0 bpw) matrix (`[rows, cols]`, `cols % 32 == 0`, unsigned `0..=15`
+/// with `w = q * scale + min` per 32-weight block).
+///
+/// Split into two naturally aligned arrays for coalesced 128-bit + 32-bit GPU loads:
+/// - `q128_words`: `[rows * (cols / 32) * 4]` (8 × 4-bit nibbles per `u32`, 16B per 32 weights)
+/// - `sm_words`: `[rows * (cols / 32)]` (`scale_f16 | (min_f16 << 16)`, 4B per 32 weights)
+#[derive(Debug, Clone)]
+pub struct PackedW4G32AsymMatrix {
+    pub rows: usize,
+    pub cols: usize,
+    pub q128_words: Vec<u32>,
+    pub sm_words: Vec<u32>,
+}
+
+/// Multi-core W8G32 (`Q8_0`, 8.5 bpw) quantization (`cols % 32 == 0`).
+#[must_use]
+pub fn pack_w8_g32_matrix_f32(weights: &[f32], rows: usize, cols: usize) -> PackedW8G32Matrix {
+    debug_assert!(cols.is_multiple_of(32));
+    debug_assert_eq!(weights.len(), rows * cols);
+    let words_per_row = cols / 4;
+    let groups_per_row = cols / 32;
+    let mut q_words = vec![0u32; rows * words_per_row];
+    let mut scales_f16 = vec![0u16; rows * groups_per_row];
+
+    let threads = if rows * cols >= 262_144 && rows >= 64 {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .clamp(1, 16)
+            .min(rows / 32)
+    } else {
+        1
+    };
+
+    let pack_chunk = |w_slice: &[f32], q_slice: &mut [u32], s_slice: &mut [u16], n_rows: usize| {
+        for r in 0..n_rows {
+            let row = &w_slice[r * cols..(r + 1) * cols];
+            for g in 0..groups_per_row {
+                let grp = &row[g * 32..(g + 1) * 32];
+                let mut amax = 0.0_f32;
+                for &v in grp {
+                    amax = amax.max(v.abs());
+                }
+                let sc_h = f32_to_f16_bits((amax / 127.0).max(1e-7));
+                let sc = f16_bits_to_f32(sc_h).max(1e-7);
+                s_slice[r * groups_per_row + g] = sc_h;
+                let inv_sc = 1.0 / sc;
+                for w in 0..8 {
+                    let mut packed = 0u32;
+                    for j in 0..4 {
+                        let q = (grp[w * 4 + j] * inv_sc).round().clamp(-127.0, 127.0) as i32;
+                        let u8_biased = (q + 128) as u32 & 0xff;
+                        packed |= u8_biased << (j * 8);
+                    }
+                    q_slice[r * words_per_row + g * 8 + w] = packed;
+                }
+            }
+        }
+    };
+
+    if threads > 1 {
+        let chunk_rows = rows.div_ceil(threads);
+        std::thread::scope(|s| {
+            let mut q_rem = q_words.as_mut_slice();
+            let mut s_rem = scales_f16.as_mut_slice();
+            for t in 0..threads {
+                let r_start = t * chunk_rows;
+                if r_start >= rows {
+                    break;
+                }
+                let n_r = (rows - r_start).min(chunk_rows);
+                let (q_cur, q_next) = q_rem.split_at_mut(n_r * words_per_row);
+                let (s_cur, s_next) = s_rem.split_at_mut(n_r * groups_per_row);
+                q_rem = q_next;
+                s_rem = s_next;
+                let w_cur = &weights[r_start * cols..(r_start + n_r) * cols];
+                s.spawn(move || pack_chunk(w_cur, q_cur, s_cur, n_r));
+            }
+        });
+    } else {
+        pack_chunk(weights, &mut q_words, &mut scales_f16, rows);
+    }
+
+    PackedW8G32Matrix {
+        rows,
+        cols,
+        q_words,
+        scales_f16,
+    }
+}
+
+/// Multi-core W5G32Asym (`Q5_1`, 6.0 bpw, 30 contiguous 5-bit fields + 2 top-bit fields per 32-weight
+/// block) quantization (`cols % 32 == 0`).
+#[must_use]
+pub fn pack_w5_g32_asym_matrix_f32(
+    weights: &[f32],
+    rows: usize,
+    cols: usize,
+) -> PackedW5G32AsymMatrix {
+    debug_assert!(cols.is_multiple_of(32));
+    debug_assert_eq!(weights.len(), rows * cols);
+    let blocks_per_row = cols / 32;
+    let mut q128_words = vec![0u32; rows * blocks_per_row * 4];
+    let mut q64_sm_words = vec![0u32; rows * blocks_per_row * 2];
+
+    let threads = if rows * cols >= 262_144 && rows >= 64 {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .clamp(1, 16)
+            .min(rows / 32)
+    } else {
+        1
+    };
+
+    let pack_chunk = |w_slice: &[f32], q128: &mut [u32], q64: &mut [u32], n_rows: usize| {
+        for r in 0..n_rows {
+            let row = &w_slice[r * cols..(r + 1) * cols];
+            for b in 0..blocks_per_row {
+                let grp = &row[b * 32..(b + 1) * 32];
+                let mut wmin = f32::INFINITY;
+                let mut wmax = f32::NEG_INFINITY;
+                for &v in grp {
+                    wmin = wmin.min(v);
+                    wmax = wmax.max(v);
+                }
+                let min_h = f32_to_f16_bits(wmin);
+                let min_f = f16_bits_to_f32(min_h);
+                let span = (wmax - min_f).max(0.0);
+                let sc_h = f32_to_f16_bits((span / 31.0).max(1e-7));
+                let sc_f = f16_bits_to_f32(sc_h).max(1e-7);
+                let inv_sc = 1.0 / sc_f;
+
+                let mut qs = [0u32; 32];
+                for (i, &v) in grp.iter().enumerate() {
+                    qs[i] = ((v - min_f) * inv_sc).round().clamp(0.0, 31.0) as u32;
+                }
+                let mut w = [0u32; 5];
+                for (wi, w_slot) in w.iter_mut().enumerate() {
+                    let base = wi * 6;
+                    *w_slot = qs[base]
+                        | (qs[base + 1] << 5)
+                        | (qs[base + 2] << 10)
+                        | (qs[base + 3] << 15)
+                        | (qs[base + 4] << 20)
+                        | (qs[base + 5] << 25);
+                }
+                let q30 = qs[30];
+                let q31 = qs[31];
+                w[0] |= (q30 & 3) << 30;
+                w[1] |= ((q30 >> 2) & 3) << 30;
+                w[2] |= (((q30 >> 4) & 1) << 30) | ((q31 & 1) << 31);
+                w[3] |= ((q31 >> 1) & 3) << 30;
+                w[4] |= ((q31 >> 3) & 3) << 30;
+
+                let blk_idx = r * blocks_per_row + b;
+                let o128 = blk_idx * 4;
+                q128[o128] = w[0];
+                q128[o128 + 1] = w[1];
+                q128[o128 + 2] = w[2];
+                q128[o128 + 3] = w[3];
+                let o64 = blk_idx * 2;
+                q64[o64] = w[4];
+                q64[o64 + 1] = u32::from(sc_h) | (u32::from(min_h) << 16);
+            }
+        }
+    };
+
+    if threads > 1 {
+        let chunk_rows = rows.div_ceil(threads);
+        std::thread::scope(|s| {
+            let mut q128_rem = q128_words.as_mut_slice();
+            let mut q64_rem = q64_sm_words.as_mut_slice();
+            for t in 0..threads {
+                let r_start = t * chunk_rows;
+                if r_start >= rows {
+                    break;
+                }
+                let n_r = (rows - r_start).min(chunk_rows);
+                let (q128_cur, q128_next) = q128_rem.split_at_mut(n_r * blocks_per_row * 4);
+                let (q64_cur, q64_next) = q64_rem.split_at_mut(n_r * blocks_per_row * 2);
+                q128_rem = q128_next;
+                q64_rem = q64_next;
+                let w_cur = &weights[r_start * cols..(r_start + n_r) * cols];
+                s.spawn(move || pack_chunk(w_cur, q128_cur, q64_cur, n_r));
+            }
+        });
+    } else {
+        pack_chunk(weights, &mut q128_words, &mut q64_sm_words, rows);
+    }
+
+    PackedW5G32AsymMatrix {
+        rows,
+        cols,
+        q128_words,
+        q64_sm_words,
+    }
+}
+
+/// Multi-core W4G32Asym (`Q4_1`, 5.0 bpw, 8 × 4-bit nibbles/u32 + `[scale_f16, min_f16]` per 32
+/// weights) quantization (`cols % 32 == 0`).
+#[must_use]
+pub fn pack_w4_g32_asym_matrix_f32(
+    weights: &[f32],
+    rows: usize,
+    cols: usize,
+) -> PackedW4G32AsymMatrix {
+    debug_assert!(cols.is_multiple_of(32));
+    debug_assert_eq!(weights.len(), rows * cols);
+    let blocks_per_row = cols / 32;
+    let mut q128_words = vec![0u32; rows * blocks_per_row * 4];
+    let mut sm_words = vec![0u32; rows * blocks_per_row];
+
+    let threads = if rows * cols >= 262_144 && rows >= 64 {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .clamp(1, 16)
+            .min(rows / 32)
+    } else {
+        1
+    };
+
+    let pack_chunk = |w_slice: &[f32], q128: &mut [u32], sm: &mut [u32], n_rows: usize| {
+        for r in 0..n_rows {
+            let row = &w_slice[r * cols..(r + 1) * cols];
+            for b in 0..blocks_per_row {
+                let grp = &row[b * 32..(b + 1) * 32];
+                let mut wmin = f32::INFINITY;
+                let mut wmax = f32::NEG_INFINITY;
+                for &v in grp {
+                    wmin = wmin.min(v);
+                    wmax = wmax.max(v);
+                }
+                let min_h = f32_to_f16_bits(wmin);
+                let min_f = f16_bits_to_f32(min_h);
+                let span = (wmax - min_f).max(0.0);
+                let sc_h = f32_to_f16_bits((span / 15.0).max(1e-7));
+                let sc_f = f16_bits_to_f32(sc_h).max(1e-7);
+                let inv_sc = 1.0 / sc_f;
+
+                let blk_idx = r * blocks_per_row + b;
+                let o128 = blk_idx * 4;
+                for wi in 0..4 {
+                    let mut packed = 0u32;
+                    for j in 0..8 {
+                        let q = ((grp[wi * 8 + j] - min_f) * inv_sc)
+                            .round()
+                            .clamp(0.0, 15.0) as u32;
+                        packed |= (q & 0xf) << (j * 4);
+                    }
+                    q128[o128 + wi] = packed;
+                }
+                sm[blk_idx] = u32::from(sc_h) | (u32::from(min_h) << 16);
+            }
+        }
+    };
+
+    if threads > 1 {
+        let chunk_rows = rows.div_ceil(threads);
+        std::thread::scope(|s| {
+            let mut q128_rem = q128_words.as_mut_slice();
+            let mut sm_rem = sm_words.as_mut_slice();
+            for t in 0..threads {
+                let r_start = t * chunk_rows;
+                if r_start >= rows {
+                    break;
+                }
+                let n_r = (rows - r_start).min(chunk_rows);
+                let (q128_cur, q128_next) = q128_rem.split_at_mut(n_r * blocks_per_row * 4);
+                let (sm_cur, sm_next) = sm_rem.split_at_mut(n_r * blocks_per_row);
+                q128_rem = q128_next;
+                sm_rem = sm_next;
+                let w_cur = &weights[r_start * cols..(r_start + n_r) * cols];
+                s.spawn(move || pack_chunk(w_cur, q128_cur, sm_cur, n_r));
+            }
+        });
+    } else {
+        pack_chunk(weights, &mut q128_words, &mut sm_words, rows);
+    }
+
+    PackedW4G32AsymMatrix {
+        rows,
+        cols,
+        q128_words,
+        sm_words,
+    }
+}
+
+/// Decode a `PackedW4G32AsymMatrix` back to row-major FP32 (`[rows * cols]`).
+#[must_use]
+pub fn decode_w4_g32_asym_matrix_f32(m: &PackedW4G32AsymMatrix) -> Vec<f32> {
+    let blocks_per_row = m.cols / 32;
+    let mut out = vec![0.0_f32; m.rows * m.cols];
+    for r in 0..m.rows {
+        for b in 0..blocks_per_row {
+            let blk = r * blocks_per_row + b;
+            let sm = m.sm_words[blk];
+            let sc = f16_bits_to_f32((sm & 0xffff) as u16);
+            let min_f = f16_bits_to_f32((sm >> 16) as u16);
+            let o128 = blk * 4;
+            let dst = &mut out[r * m.cols + b * 32..r * m.cols + (b + 1) * 32];
+            for wi in 0..4 {
+                let w = m.q128_words[o128 + wi];
+                for j in 0..8 {
+                    let q = (w >> (j * 4)) & 0xf;
+                    dst[wi * 8 + j] = (q as f32) * sc + min_f;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Decode a [`PackedW8G32Matrix`] to FP32 row-major `[rows, cols]`.
+#[must_use]
+pub fn decode_w8_g32_matrix_f32(m: &PackedW8G32Matrix) -> Vec<f32> {
+    let mut out = vec![0.0_f32; m.rows * m.cols];
+    let wpr = m.cols / 4;
+    let gpr = m.cols / 32;
+    for r in 0..m.rows {
+        for g in 0..gpr {
+            let sc = f16_bits_to_f32(m.scales_f16[r * gpr + g]);
+            for w in 0..8 {
+                let packed = m.q_words[r * wpr + g * 8 + w];
+                let base = r * m.cols + g * 32 + w * 4;
+                for j in 0..4 {
+                    let q = ((packed >> (j * 8)) & 0xff) as i32 - 128;
+                    out[base + j] = (q as f32) * sc;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Decode a [`PackedW5G32AsymMatrix`] to FP32 row-major `[rows, cols]`.
+#[must_use]
+pub fn decode_w5_g32_asym_matrix_f32(m: &PackedW5G32AsymMatrix) -> Vec<f32> {
+    let mut out = vec![0.0_f32; m.rows * m.cols];
+    let bpr = m.cols / 32;
+    for r in 0..m.rows {
+        for b in 0..bpr {
+            let blk = r * bpr + b;
+            let w0 = m.q128_words[blk * 4];
+            let w1 = m.q128_words[blk * 4 + 1];
+            let w2 = m.q128_words[blk * 4 + 2];
+            let w3 = m.q128_words[blk * 4 + 3];
+            let w4 = m.q64_sm_words[blk * 2];
+            let sm = m.q64_sm_words[blk * 2 + 1];
+            let sc = f16_bits_to_f32((sm & 0xffff) as u16);
+            let mn = f16_bits_to_f32((sm >> 16) as u16);
+            let words = [w0, w1, w2, w3, w4];
+            let base = r * m.cols + b * 32;
+            for (wi, &word) in words.iter().enumerate() {
+                for j in 0..6 {
+                    let q = (word >> (j * 5)) & 0x1f;
+                    out[base + wi * 6 + j] = (q as f32) * sc + mn;
+                }
+            }
+            let q30 = (w0 >> 30) | (((w1 >> 30) & 3) << 2) | (((w2 >> 30) & 1) << 4);
+            let q31 = ((w2 >> 31) & 1) | (((w3 >> 30) & 3) << 1) | (((w4 >> 30) & 3) << 3);
+            out[base + 30] = (q30 as f32) * sc + mn;
+            out[base + 31] = (q31 as f32) * sc + mn;
+        }
+    }
+    out
+}
+
+/// Find the MSE-optimal FP16 symmetric scale for a 128-element weight group (`[-qmax..+(qmax-1)]`
+/// where `q_lo = -8, q_hi = 7` for W4 and `q_lo = -16, q_hi = 15` for W5).
+#[inline]
+fn find_mse_optimal_scale_f16(grp: &[f32], q_lo: f32, q_hi: f32) -> (u16, f32) {
+    let mut amax = 0.0_f32;
+    for &v in grp {
+        amax = amax.max(v.abs());
+    }
+    if amax <= 1e-12 {
+        let sc_h = f32_to_f16_bits(1e-7);
+        return (sc_h, f16_bits_to_f32(sc_h).max(1e-7));
+    }
+    // Search 13 clipping ratios in [0.72, 1.00] to avoid single-outlier dynamic-range collapse.
+    const ALPHAS: [f32; 13] = [
+        1.00, 0.97, 0.94, 0.91, 0.88, 0.86, 0.84, 0.82, 0.80, 0.78, 0.76, 0.74, 0.72,
+    ];
+    let mut best_sc_h = f32_to_f16_bits((amax / q_hi).max(1e-7));
+    let mut best_sc = f16_bits_to_f32(best_sc_h).max(1e-7);
+    let mut best_err = f32::INFINITY;
+    for &alpha in &ALPHAS {
+        let sc_raw = (amax * alpha / q_hi).max(1e-7);
+        let sc_h = f32_to_f16_bits(sc_raw);
+        let sc = f16_bits_to_f32(sc_h).max(1e-7);
+        let inv = 1.0 / sc;
+        let mut err = 0.0_f32;
+        for &v in grp {
+            let q = (v * inv).round().clamp(q_lo, q_hi);
+            let diff = v - q * sc;
+            err += diff * diff;
+        }
+        if err < best_err {
+            best_err = err;
+            best_sc_h = sc_h;
+            best_sc = sc;
+        }
+    }
+    (best_sc_h, best_sc)
+}
+
+/// Multi-core MSE-calibrated W4A16 (`[-8..+7]`) quantization with optimal per-group clipping scale
+/// search (`cols % 128 == 0`). Eliminates outlier dynamic-range collapse with zero extra VRAM bytes!
+#[must_use]
+pub fn pack_w4_matrix_calibrated_f32(weights: &[f32], rows: usize, cols: usize) -> PackedW4Matrix {
+    debug_assert!(cols.is_multiple_of(128));
+    debug_assert_eq!(weights.len(), rows * cols);
+    let words_per_row = cols / 8;
+    let groups_per_row = cols / 128;
+    let mut q_words = vec![0u32; rows * words_per_row];
+    let mut scales_f16 = vec![0u16; rows * groups_per_row];
+
+    let threads = if rows * cols >= 262_144 && rows >= 64 {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .clamp(1, 16)
+            .min(rows / 32)
+    } else {
+        1
+    };
+
+    let pack_chunk = |w_slice: &[f32], q_slice: &mut [u32], s_slice: &mut [u16], n_rows: usize| {
+        for r in 0..n_rows {
+            let row = &w_slice[r * cols..(r + 1) * cols];
+            for g in 0..groups_per_row {
+                let grp = &row[g * 128..(g + 1) * 128];
+                let (sc_h, sc) = find_mse_optimal_scale_f16(grp, -8.0, 7.0);
+                s_slice[r * groups_per_row + g] = sc_h;
+                let inv_sc = 1.0 / sc;
+                for w in 0..16 {
+                    let mut packed = 0u32;
+                    for j in 0..8 {
+                        let q = (grp[w * 8 + j] * inv_sc).round().clamp(-8.0, 7.0) as i32;
+                        packed |= ((q + 8) as u32 & 0xf) << (j * 4);
+                    }
+                    q_slice[r * words_per_row + g * 16 + w] = packed;
+                }
+            }
+        }
+    };
+
+    if threads > 1 {
+        let chunk_rows = rows.div_ceil(threads);
+        std::thread::scope(|s| {
+            let mut q_rem = q_words.as_mut_slice();
+            let mut s_rem = scales_f16.as_mut_slice();
+            for t in 0..threads {
+                let r_start = t * chunk_rows;
+                if r_start >= rows {
+                    break;
+                }
+                let n_r = (rows - r_start).min(chunk_rows);
+                let (q_cur, q_next) = q_rem.split_at_mut(n_r * words_per_row);
+                let (s_cur, s_next) = s_rem.split_at_mut(n_r * groups_per_row);
+                q_rem = q_next;
+                s_rem = s_next;
+                let w_cur = &weights[r_start * cols..(r_start + n_r) * cols];
+                s.spawn(move || pack_chunk(w_cur, q_cur, s_cur, n_r));
+            }
+        });
+    } else {
+        pack_chunk(weights, &mut q_words, &mut scales_f16, rows);
+    }
+
+    PackedW4Matrix {
+        rows,
+        cols,
+        q_words,
+        scales_f16,
+    }
+}
+
+/// Multi-core MSE-calibrated W5A16 (`[-16..+15]`) quantization with optimal per-group clipping scale
+/// search (`cols % 128 == 0`).
+#[must_use]
+pub fn pack_w5_matrix_calibrated_f32(weights: &[f32], rows: usize, cols: usize) -> PackedW5Matrix {
+    debug_assert!(cols.is_multiple_of(128));
+    debug_assert_eq!(weights.len(), rows * cols);
+    let words_per_row = cols / 8;
+    let hi_per_row = cols / 16;
+    let groups_per_row = cols / 128;
+    let mut q_words = vec![0u32; rows * words_per_row];
+    let mut hi_u16 = vec![0u16; rows * hi_per_row];
+    let mut scales_f16 = vec![0u16; rows * groups_per_row];
+
+    let threads = if rows * cols >= 262_144 && rows >= 64 {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .clamp(1, 16)
+            .min(rows / 32)
+    } else {
+        1
+    };
+
+    let pack_chunk = |w_slice: &[f32],
+                      q_slice: &mut [u32],
+                      h_slice: &mut [u16],
+                      s_slice: &mut [u16],
+                      n_rows: usize| {
+        for r in 0..n_rows {
+            let row = &w_slice[r * cols..(r + 1) * cols];
+            for g in 0..groups_per_row {
+                let grp = &row[g * 128..(g + 1) * 128];
+                let (sc_h, sc) = find_mse_optimal_scale_f16(grp, -16.0, 15.0);
+                s_slice[r * groups_per_row + g] = sc_h;
+                let inv_sc = 1.0 / sc;
+                for h_idx in 0..8 {
+                    let mut hi_bits = 0u16;
+                    for sub in 0..2 {
+                        let w = h_idx * 2 + sub;
+                        let mut packed = 0u32;
+                        for j in 0..8 {
+                            let idx = w * 8 + j;
+                            let q = (grp[idx] * inv_sc).round().clamp(-16.0, 15.0) as i32;
+                            let u5 = (q + 16) as u32;
+                            packed |= (u5 & 0xf) << (j * 4);
+                            if (u5 & 16) != 0 {
+                                hi_bits |= 1u16 << (sub * 8 + j);
+                            }
+                        }
+                        q_slice[r * words_per_row + g * 16 + w] = packed;
+                    }
+                    h_slice[r * hi_per_row + g * 8 + h_idx] = hi_bits;
+                }
+            }
+        }
+    };
+
+    if threads > 1 {
+        let chunk_rows = rows.div_ceil(threads);
+        std::thread::scope(|s| {
+            let mut q_rem = q_words.as_mut_slice();
+            let mut h_rem = hi_u16.as_mut_slice();
+            let mut s_rem = scales_f16.as_mut_slice();
+            for t in 0..threads {
+                let r_start = t * chunk_rows;
+                if r_start >= rows {
+                    break;
+                }
+                let n_r = (rows - r_start).min(chunk_rows);
+                let (q_cur, q_next) = q_rem.split_at_mut(n_r * words_per_row);
+                let (h_cur, h_next) = h_rem.split_at_mut(n_r * hi_per_row);
+                let (s_cur, s_next) = s_rem.split_at_mut(n_r * groups_per_row);
+                q_rem = q_next;
+                h_rem = h_next;
+                s_rem = s_next;
+                let w_cur = &weights[r_start * cols..(r_start + n_r) * cols];
+                s.spawn(move || pack_chunk(w_cur, q_cur, h_cur, s_cur, n_r));
+            }
+        });
+    } else {
+        pack_chunk(weights, &mut q_words, &mut hi_u16, &mut scales_f16, rows);
+    }
+
+    PackedW5Matrix {
+        rows,
+        cols,
+        q_words,
+        hi_u16,
+        scales_f16,
+    }
+}
+
 /// Quantize a row-major FP32 matrix `[rows, cols]` (`cols % 128 == 0`) into W4A16 (`[-8..+7]`).
 #[must_use]
 pub fn pack_w4_matrix_f32(weights: &[f32], rows: usize, cols: usize) -> PackedW4Matrix {

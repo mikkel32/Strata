@@ -229,3 +229,15 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 | Crown Jewel `Jagged+t1.58+MMA` MoE (`T=1024,D=1024,H=2048,E=16`) | `9.157 ms` (`0.94 TFLOP/s`, 128 MiB W) | `0.499 ms` (`17.20 TFLOP/s`, 8 MiB W) | **`0.502 ms` (`17.12 TFLOP/s`, `4.57×` vs PyTorch)** | **18.24× (`16×` less weight VRAM)** |
 | Arbitrary `.str` SSM Training (`custom_ssm_gpu.str`) | `481` kernels/step (`311.73 ms` / 30 steps) | `1` `cuGraphLaunch`/step (`18.28 ms` / 30 steps) | **`1,000` steps in `0.505 s` (`1.49e-8` drift!)** | **17.1× wall-clock + 1,000-step drift proof** |
 | 167.8M-Param Sparse MoE + `V=32768` Chunked CE | OOM / multi-GiB dense | `579.01 MiB`, CE `424.6 ms` | **`579.01 MiB`, CE `135.7 ms` (`3.13×` faster)** | **Fits in `0.57 GiB` on 8 GiB GPU** |
+
+---
+
+## Strata 11.0 — Project SINGULARITY Live Silicon Results (RTX 2070 SUPER 8 GiB)
+
+### Milestone 67 — Roofline `GpuDenseLlmHandle` v2 on Real Open-Weight Checkpoints (`bench/results/m67_real_checkpoint_roofline.json`)
+
+| Real Open-Weight Model | Precision / Preset | v1.0.1 Baseline | **Strata 11.0 M67 (Live)** | Peak VRAM | KL vs BF16 | Cosine | Verified Speedup |
+|---|---|---:|---:|---:|---:|---:|---|
+| `Qwen/Qwen2.5-1.5B-Instruct` | BF16 Lossless | `59.1 tok/s` | **`110.4 tok/s`** (`201` graph nodes) | `3,001.4 MiB` | `0.00000` | `1.000000` | **`1.87×` (`91.5%` HBM)** |
+| `Qwen/Qwen2.5-1.5B-Instruct` | `LosslessW4` (`W8G32+W5G32Asym`) | `95.5 tok/s` (`KL=0.0792`) | **`240.9 tok/s`** (`222.8 tok/s` live SSE) | **`1,313.8 MiB`** | **`0.00327`** | **`0.995953`** | **`2.52×` speed, `24.2×` lower KL** |
+| `Qwen/Qwen2.5-0.5B-Instruct` | `LosslessW4` (`W8G32+W5G32Asym`) | `165.4 tok/s` | **`508.1 tok/s`** (`173` graph nodes) | **`443.6 MiB`** | — | — | **`3.07×` faster** |

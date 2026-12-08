@@ -45,6 +45,8 @@ pub fn emit_llm_decode_only_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_llm_resid_add(&mut out);
     out.push('\n');
     emit_llm_argmax(&mut out);
+    out.push('\n');
+    crate::emit_llm_decode_v2::emit_llm_decode_v2_kernels(&mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

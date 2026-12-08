@@ -4,7 +4,7 @@
   "gpu": "NVIDIA GeForce RTX 2070 SUPER",
   "layers": 6,
   "dim": 1024,
-  "overlapped_ms": 0.924,
-  "sequential_ms": 1.342,
-  "overlap_speedup": 1.452
+  "overlapped_ms": 0.775,
+  "sequential_ms": 1.268,
+  "overlap_speedup": 1.636
 }
