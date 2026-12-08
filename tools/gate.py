@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 124
+TOTAL_STEPS = 125
 
 
 def check_no_stubs() -> bool:
@@ -1139,6 +1139,20 @@ def main() -> int:
                 "strata-cli",
                 "--test",
                 "m68_bitplane_self_spec",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[119/{TOTAL_STEPS}] M69 LayerPipe strata-zip PCIe ring, Hot-Neuron GPU/AVX2 CPU co-exec & Async NVMe proof (release GPU)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m69_layerpipe_hotcold_nvme",
                 "--",
                 "--test-threads=1",
             ],

@@ -249,3 +249,11 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 |---|---|---|---|---|---|---|
 | **Real `Qwen2.5-1.5B-Instruct` (`--bitplane`)** | `Base3G32` VRAM + `Res4G32` Pinned RAM | `18.7 tok/s` (`14,369 MiB` PCIe) | **`24.4 tok/s`** (`3,124 MiB` PCIe) | **`4.60`** (zero separate drafter!) | **`100%` greedy / `0.00e0`** | **`4.60×` less PCIe** |
 | **Distinct 32L × 4096² (`536.9M` Oversized)** | `Base2G32` (`192 MiB` VRAM) + `Res4G32` (`256 MiB` RAM) | `11.0 tok/s` (`91.27 ms/tok`) | **`45.8 tok/s`** (`21.82 ms/tok`, `W=12`) | **`4.60`** (real Qwen AL) | **`0.000e0` exact** | **`4.18×` faster** |
+
+### Milestone 69 — `LayerPipe` Compressed PCIe Ring, Hot-Neuron GPU/AVX2 CPU Co-Exec & Async NVMe (Live RTX 2070 SUPER, `0 B` Aliased)
+
+| Workload | Partition / Codec | Baseline (Naive BF16 PCIe `M=1`) | Strata M69 `LayerPipe` | Parity / Integrity | Live Speedup |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Distinct 4L × 14B FFN (`D=5120, I=13824`, `849.3M` params)** | Hot `4608` VRAM (`540 MiB`) + `strata-zip` `7680` (`1.447×` lossless) + AVX2 CPU `1536` | `7.27 tok/s` (`137.64 ms/tok`) | **`84.8 tok/s` (`11.79 ms/tok`, `AL=6.0`)** / **`226.3 tok/s` (`4.42 ms/tok`, `W=16`)** | **`1.811e-17`**, `0` rANS bit mismatches, **`0 B` aliased** | **`11.68×` (`AL=6.0`) / `31.14×` (`W=16`)** |
+| **Real `Qwen2.5-1.5B` Layer 0 FFN (`D=1536, I=8960`)** | Bijective Hot `3584` VRAM (`84.6%` energy) + AVX2 Cold `5376` | Unpermuted FP64 ref | Live GPU + AVX2 CPU Co-Exec | **`5.215e-8`**, `0` dropped neurons | Exact invariance |
+| **Async NVMe `.stpk` Streamer (`16 × 4 MiB = 64 MiB`)** | Win32 `FILE_FLAG_OVERLAPPED` -> 2-slot Pinned Ring -> Async GPU DMA | Sequential `File::read_exact` + H2D (`18.6–242.8 ms`) | **`19.1–21.5 ms`** (`3.13–3.55 GB/s`) | **`0` bitwise mismatches** | Up to **`12.72×`** cold overlap |

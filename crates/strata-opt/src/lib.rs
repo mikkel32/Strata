@@ -2,6 +2,7 @@ pub mod autotune;
 pub mod bitplane;
 pub mod evolve;
 pub mod fuse_gpu;
+pub mod hot_neuron;
 pub mod passes;
 pub mod pipelink;
 pub mod quantizer;
@@ -26,6 +27,9 @@ pub use bitplane::{
 pub use evolve::{
     ArmPosterior, EvolveGene, EvolveObservation, EvolvedPlanRecord, MutationArm,
     SelfEvolvingCompiler, save_evolved_plans_json,
+};
+pub use hot_neuron::{
+    HotNeuronPlan, SplitHotColdFfnWeights, calibrate_hot_neurons, split_ffn_weights_hot_cold,
 };
 pub use pipelink::{
     LinkedMegakernelGroup, PipeLinkError, PipeLinkPlan, PipeStage, TileContract, TileLayout,
