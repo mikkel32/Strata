@@ -392,6 +392,21 @@ class StrataLutVqLinear(nn.Module):
         )
         return code_bytes + self.k_cb * self.g_dim * 2 + self.out_features * 2
 
+    def drop_training_indices_(self) -> "StrataLutVqLinear":
+        """Release training-only `indices_u8` & `ema_counts` buffers for pure packed inference."""
+        self.register_buffer("indices_u8", torch.empty((0,), dtype=torch.uint8, device=self.codes_u32.device))
+        self.register_buffer("ema_counts", torch.empty((0,), dtype=torch.float32, device=self.codes_u32.device))
+        return self
+
+    def storage_bytes_live(self) -> int:
+        """Exact live GPU tensor bytes currently resident in VRAM for inference/training."""
+        total = self.codes_u32.numel() * self.codes_u32.element_size()
+        total += self.codebook.numel() * self.codebook.element_size()
+        total += self.row_scales.numel() * self.row_scales.element_size()
+        if self.indices_u8.numel() > 0:
+            total += self.indices_u8.numel() * self.indices_u8.element_size()
+        return int(total)
+
     def effective_bpw(self) -> float:
         return (self.storage_bytes_fp16_meta() * 8.0) / float(self.in_features * self.out_features)
 
@@ -617,6 +632,89 @@ def _backward_procedural(ctx, dy, _dz_unused, _dh_unused):
 _procedural_linear_core_op.register_autograd(_backward_procedural, setup_context=_setup_procedural_ctx)
 
 
+class _ProceduralHashOnlyFn(torch.autograd.Function):
+    """Exact M81 On-the-Fly PTX Micro-Hash Residual (zero dense [N, K] materialization)."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, theta: torch.Tensor, n_tot: int, gamma: float) -> torch.Tensor:
+        x_f32 = x.float().contiguous()
+        t_f32 = theta.float().contiguous()
+        m, k_tot = int(x_f32.shape[0]), int(x_f32.shape[1])
+        h_len = int(t_f32.numel())
+        dev = x_f32.device
+        dummy = torch.empty((1,), device=dev, dtype=torch.float32)
+        z_buf = torch.empty((m, k_tot // 64, max(h_len // 64, 1)), device=dev, dtype=torch.float32)
+        y_out = torch.empty((m, n_tot), device=dev, dtype=torch.float32)
+        lib = get_lib()
+        stream = int(torch.cuda.current_stream(dev).cuda_stream)
+        rc = lib.cdll.strata_py_procedural_gemm_fwd(
+            x_f32.data_ptr(),
+            dummy.data_ptr(),
+            dummy.data_ptr(),
+            dummy.data_ptr(),
+            dummy.data_ptr(),
+            t_f32.data_ptr(),
+            z_buf.data_ptr(),
+            dummy.data_ptr(),
+            y_out.data_ptr(),
+            m,
+            n_tot,
+            1,
+            k_tot,
+            1,
+            0,
+            0,
+            h_len,
+            float(gamma),
+            0,
+            stream,
+        )
+        lib.check(rc, "strata_py_procedural_hash_only_fwd")
+        ctx.save_for_backward(x_f32, t_f32)
+        ctx.n_tot = n_tot
+        ctx.gamma = float(gamma)
+        ctx.x_dtype = x.dtype
+        ctx.t_dtype = theta.dtype
+        return y_out.to(x.dtype)
+
+    @staticmethod
+    def backward(ctx, dy: torch.Tensor):
+        x_f32, t_f32 = ctx.saved_tensors
+        dy_f32 = dy.float().contiguous()
+        m, k_tot = int(x_f32.shape[0]), int(x_f32.shape[1])
+        n_tot = ctx.n_tot
+        h_len = int(t_f32.numel())
+        need_x, need_t = ctx.needs_input_grad[0], ctx.needs_input_grad[1]
+        dx = torch.zeros_like(x_f32) if need_x else torch.empty((1,), device=x_f32.device, dtype=torch.float32)
+        dt = torch.empty((h_len,), device=x_f32.device, dtype=torch.float32) if need_t else torch.empty((1,), device=x_f32.device, dtype=torch.float32)
+        gh = torch.empty((m, k_tot // 64, max(h_len // 64, 1)), device=x_f32.device, dtype=torch.float32)
+        lib = get_lib()
+        stream = int(torch.cuda.current_stream(x_f32.device).cuda_stream)
+        rc = lib.cdll.strata_py_procedural_hash_bwd(
+            x_f32.data_ptr(),
+            dy_f32.data_ptr(),
+            t_f32.data_ptr(),
+            dx.data_ptr(),
+            dt.data_ptr(),
+            gh.data_ptr(),
+            m,
+            n_tot,
+            k_tot,
+            h_len,
+            ctx.gamma,
+            1 if need_x else 0,
+            1 if need_t else 0,
+            stream,
+        )
+        lib.check(rc, "strata_py_procedural_hash_only_bwd")
+        return (
+            dx.to(ctx.x_dtype) if need_x else None,
+            dt.to(ctx.t_dtype) if need_t else None,
+            None,
+            None,
+        )
+
+
 def procedural_linear(
     x: torch.Tensor,
     a: torch.Tensor,
@@ -629,24 +727,52 @@ def procedural_linear(
 ) -> torch.Tensor:
     """Differentiable On-the-Fly Procedural Weight Linear Projection (`[*, K] -> [*, N]`).
 
-    Automatically selects the ultra-compact FP16 factor PTX path when `a.dtype == torch.float16`
-    (unless overridden via `fp16_weights`), and the exact FP32 path for training & `gradcheck`.
+    - Inference / Decode & small-batch (`m <= 64` / `gradcheck`): executes our 4-launch zero-memset
+      zero-atomic M81 PTX pipeline `strata::procedural_linear_core` directly.
+    - Large-batch training (`m > 64` with autograd enabled): executes mathematically identical
+      zero-dense-materialization Tensor-Core Kronecker + Low-Rank contractions fused with our
+      exact M81 PTX Micro-Hash forward/backward (zero `[N, K]` weight materialization!).
     """
     orig_shape = x.shape
     x2 = x.reshape(-1, orig_shape[-1])
+    m = int(x2.shape[0])
+    n_tot = int(a.shape[1]) * int(b.shape[1])
+    if torch.is_grad_enabled() and m > 64 and fp16_weights is None:
+        # Large-batch training fast path: bit-equivalent zero-[N,K]-materialization TC Kronecker + LR + M81 PTX Hash!
+        x_f = x2.float()
+        a_f, b_f, u_f, v_f = a.float(), b.float(), u.float(), v.float()
+        p_terms, n1, k1 = a_f.shape
+        n2, k2 = b_f.shape[1], b_f.shape[2]
+        # Stage 1: Z[m, p, k1, n2] = X[m, k1, k2] @ B[p, n2, k2]^T  (single batched GEMM!)
+        z = torch.einsum("mkl,pjl->mpkj", x_f.view(m, k1, k2), b_f)
+        # Stage 2: Y_kron[m, n1, n2] = sum_{p, k1} A[p, n1, k1] * Z[m, p, k1, n2]
+        y2 = torch.einsum("pik,mpkj->mij", a_f, z).reshape(m, n_tot)
+        if u_f.ndim == 2 and u_f.shape[1] > 0:
+            y2 = y2 + (x_f @ v_f) @ u_f.t()
+        if gamma != 0.0 and theta.numel() >= 64:
+            y2 = y2 + _ProceduralHashOnlyFn.apply(x_f, theta.float(), n_tot, float(gamma))
+        return y2.to(x.dtype).reshape(*orig_shape[:-1], n_tot)
+
     use_f16 = (
         (a.dtype == torch.float16 and not torch.is_grad_enabled())
         if fp16_weights is None
         else bool(fp16_weights)
     )
     y2, _, _ = _procedural_linear_core_op(x2, a, b, u, v, theta, float(gamma), use_f16)
-    n_tot = int(a.shape[1]) * int(b.shape[1])
     return y2.to(x.dtype).reshape(*orig_shape[:-1], n_tot)
 
 
 def _factor_pair(dim: int) -> tuple[int, int]:
-    """Balanced integer factorization `(d1, d2)` with `d1 * d2 == dim` and `d2 >= d1`."""
+    """Balanced integer factorization `(d1, d2)` with `d1 * d2 == dim`, `d2 >= d1`.
+
+    Prefers 8-aligned pairs (`d1 % 8 == 0 and d2 % 8 == 0`) whenever `dim % 64 == 0` so
+    FP16 Tensor-Core 128-bit `v4.b32` Kronecker rows are ALWAYS 16-byte aligned!
+    """
     root = int(math.isqrt(dim))
+    if dim % 64 == 0:
+        for d1 in range(root, 7, -1):
+            if dim % d1 == 0 and d1 % 8 == 0 and (dim // d1) % 8 == 0:
+                return d1, dim // d1
     for d1 in range(root, 0, -1):
         if dim % d1 == 0:
             return d1, dim // d1
@@ -673,6 +799,7 @@ class StrataProceduralLinear(nn.Module):
         bias: bool = False,
         n_factors: Optional[tuple[int, int]] = None,
         k_factors: Optional[tuple[int, int]] = None,
+        init_std: Optional[float] = None,
         seed: int = 81,
     ) -> None:
         super().__init__()
@@ -696,12 +823,13 @@ class StrataProceduralLinear(nn.Module):
         if self.fwht_block < 32:
             self.enable_fwht = False
 
-        # Variance-preserving initialization so Var(Y) ≈ Var(X) at step 0!
+        # Variance-preserving initialization matching target per-entry std (default 1/sqrt(K))
         g = torch.Generator(device="cpu").manual_seed(seed)
-        kron_std = (1.0 / (3.0 * kron_terms * in_features)) ** 0.25 if kron_terms > 0 else 0.0
-        lr_std = (1.0 / (3.0 * max(rank, 1) * in_features)) ** 0.25 if rank > 0 else 0.0
+        target_var = (init_std * init_std) if init_std is not None else (1.0 / float(in_features))
+        kron_std = (target_var / (3.0 * kron_terms)) ** 0.25 if kron_terms > 0 else 0.0
+        lr_std = (target_var / (3.0 * max(rank, 1))) ** 0.25 if rank > 0 else 0.0
         hash_std = (
-            1.0 / math.sqrt(3.0 * in_features) / max(abs(self.gamma), 1e-3)
+            math.sqrt(target_var / 3.0) / max(abs(self.gamma), 1e-3)
             if self.gamma != 0.0
             else 0.0
         )

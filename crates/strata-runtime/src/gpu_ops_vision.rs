@@ -3960,6 +3960,14 @@ impl<'a> GpuKernelLib<'a> {
         if m == 0 || n1 == 0 || n2 == 0 || k1 == 0 || k2 == 0 {
             return Ok(());
         }
+        if fp16_weights
+            && p_terms > 0
+            && (!k1.is_multiple_of(8) || !k2.is_multiple_of(8) || !n2.is_multiple_of(8))
+        {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "procedural_gemm_fwd_async FP16 Tensor-Core path requires k1, k2, n2 divisible by 8 (got n1={n1}, n2={n2}, k1={k1}, k2={k2})"
+            )));
+        }
         let n_tot = n1.saturating_mul(n2);
         let k_tot = k1.saturating_mul(k2);
         let stream = self.active_stream();

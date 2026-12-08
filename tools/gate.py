@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 149
+TOTAL_STEPS = 150
 
 
 def check_no_stubs() -> bool:
@@ -1377,6 +1377,10 @@ def main() -> int:
         (
             f"[143/{TOTAL_STEPS}] M81 Live RTX 2070 SUPER 4096^2 Procedural Weights Arena (6-Input Gradcheck, 25-50x Smaller & >4x Decode)",
             [torch_python, "bench/m81_procedural_arena.py"],
+        ),
+        (
+            f"[144/{TOTAL_STEPS}] M82 Iso-Byte Alchemy Crucible Ledger & Live Distinct-48L 21.94B Native-in-8GB Brain (<=1.7 GiB VRAM, 0 B Aliased)",
+            [torch_python, "bench/m82_isobyte_alchemy_crucible.py", "--gate"],
         ),
     ]
 
