@@ -1125,3 +1125,19 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
   - `Qwen/Qwen2.5-1.5B-Instruct` BF16 Lossless (`3,001.4 MiB`, `201` graph nodes): **`110.4 tok/s`** (`1.87×` vs v1.0.1 `59.1 tok/s`, `341 GB/s` = `91.5%` HBM, `KL = 0.00000`, `cos = 1.000000`).
   - `Qwen/Qwen2.5-1.5B-Instruct` `LosslessW4` (`1,313.8 MiB`, `201` graph nodes): **`240.9 tok/s`** (`2.52×` vs v1.0.1 `95.5 tok/s`; **`222.8 tok/s`** live HTTP/1.1 JSON SSE via `strata-serve.exe`), **`KL = 0.00327 < 0.015`** (`24.2×` cleaner than v1.0.1 `0.0792`), **`cos = 0.995953 >= 0.992`**, `16/16` exact greedy match (`"17 * 23 = 391"`).
   - `Qwen/Qwen2.5-0.5B-Instruct` `LosslessW4` (`443.6 MiB`, `173` graph nodes): **`508.1 tok/s`** (`3.07×` vs v1.0.1 `165.4 tok/s`).
+
+
+## 70. Strata 11.0 Extensions — Milestone 68 (Exact Residual Bit-Plane Decomposition & Self-Speculative Tree Engine)
+
+- **First-Class Multi-Plane Type System & Verified IR Pass (`strata-types/src/dtype.rs`, `strata-opt/src/bitplane.rs`):**
+  - Formalized `DType::BitPlane { base: BasePlane, residual: ResidualPlane }` (`BasePlane::{TernaryBitcos, TwoBitG32, ThreeBitG32}`, `ResidualPlane::{TwoBitExact, ThreeBitExact, FourBitExact, FiveBitExact}`) with exhaustive matching across all 15 compiler crates and `lower_bitplane_weights` verified via `strata_ir::verify`.
+  - Exact additive decomposition $W_{\text{full}} = W_{\text{base}} + \Delta W_{\text{res}}$ with **`0.00e0`** grid reconstruction loss:
+    - `BitPlane34` (`Base3G32` 4.0 bpw single `v4.u32` VRAM plane + `Res4G32` 4.0 bpw zero-scale `v4.u32` Host residual = exact 7-bit asymmetric group-32).
+    - `BitPlane24` (`Base2G32` 3.0 bpw VRAM plane fitting 14B in `4.89 GiB` VRAM + `Res4G32` 4.0 bpw Host residual = exact 6-bit asymmetric group-32).
+  - Added `strata pack --bitplane` / `--bitplane-24` (`StpkPackPreset::{BitPlane34, BitPlane24}`, `StpkEncoding::{BitPlane34, BitPlane24}`).
+- **Zero-Spill 6-Arch Dual-Mode Bit-Plane PTX Kernels (`crates/strata-codegen-ptx/src/emit_bitplane_gemm.rs`):**
+  - 5 kernels (`strata_bp34_draft_gemv`, `strata_bp34_draft_gate_up_swiglu`, `strata_bp34_verify_gemm`, `strata_bp24_draft_gemv`, `strata_bp24_verify_gemm`) verified into **0 stack / 0 spills ELF64 CUBINs** across all 6 targets (`sm_75, sm_80, sm_89, sm_90, sm_90a, sm_100a`).
+  - Mode 1 (VRAM-only draft) uses zero-`cvt` IEEE-754 `0x41000000 | (q_hi << 20)` (`8.0 + q_hi`) / `0x40800000 | (q_hi << 21)` (`4.0 + q_hi`) with 1-barrier double-buffered `sh_x`; Mode 2 (amortized tree verify `M = 1..16`) fuses `q_full = (q_hi << 4) | q_lo` via `0x43000000 | (q_full << 16)` reading `dW_res` ONCE over overlapped DMA across all `M` tokens.
+- **Live RTX 2070 SUPER Verification (`crates/strata-runtime/src/bitplane_spec.rs`, `m68_bitplane_self_spec`, `bench/results/m68_bitplane_self_spec.json`):**
+  - **Hard Gate M68-A (Real `Qwen2.5-1.5B-Instruct --bitplane`, `0 B` aliased, `max_grid_err = 0.0`):** **`100%` exact token-for-token greedy parity** across real math & Rust code prompts, **`AL = 4.60`** (zero separate draft model!), cutting PCIe residual transfer **`4.60×`** (`14,369.2 -> 3,123.8 MiB`)!
+  - **Hard Gate M68-B (Distinct 32L × 4096² = 536.9M Oversized Pinned-RAM Model, `aliased_bytes = 0 B`, `parity_err = 0.000e0`):** `Naive Full-BF16 PCIe M=1 = 91.27 ms/tok (11.0 tok/s)` vs `BitPlane Self-Spec W=12 (AL=4.60) = 21.82 ms/tok (45.8 tok/s)` = **`4.18×` live speedup** (`>= 3.5×` gate PASSED)!

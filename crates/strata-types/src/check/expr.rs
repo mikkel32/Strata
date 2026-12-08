@@ -716,6 +716,18 @@ impl<'a> FnChecker<'a> {
                 }
                 TypedConstData::I32(out)
             }
+            DType::BitPlane { .. } => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0207",
+                        "direct `bitplane` tensor literals are synthesized via `strata pack --bitplane` or `strata_opt::bitplane`",
+                        span,
+                    )
+                    .with_label(span, "bit-plane weights are decomposed from `f32`/`bf16` weights")
+                    .with_help("author weights in `f32`/`bf16` and run the BitPlane decomposition pass"),
+                );
+                return None;
+            }
         };
 
         Some(TypedExpr {
@@ -790,7 +802,7 @@ impl<'a> FnChecker<'a> {
 fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
     match (actual, expected) {
         (
-            DType::T1_58 | DType::U2 | DType::Fp4,
+            DType::T1_58 | DType::U2 | DType::Fp4 | DType::BitPlane { .. },
             DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2,
         ) => {
             format!("unpack in registers first via `unpack<{expected}>(...)`")
@@ -804,9 +816,14 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
         (DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2, DType::Fp4) => {
             "quantize and pack in registers via `pack_fp4(...)`".to_owned()
         }
-        (DType::T1_58, DType::U2 | DType::Fp4)
-        | (DType::U2, DType::T1_58 | DType::Fp4)
-        | (DType::Fp4, DType::T1_58 | DType::U2) => {
+        (DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2, DType::BitPlane { .. }) => {
+            "decompose weights into VRAM base + Host residual via `strata pack --bitplane`"
+                .to_owned()
+        }
+        (DType::T1_58, DType::U2 | DType::Fp4 | DType::BitPlane { .. })
+        | (DType::U2, DType::T1_58 | DType::Fp4 | DType::BitPlane { .. })
+        | (DType::Fp4, DType::T1_58 | DType::U2 | DType::BitPlane { .. })
+        | (DType::BitPlane { .. }, DType::T1_58 | DType::U2 | DType::Fp4) => {
             format!("unpack to `f32` first, then re-pack to `{expected}`")
         }
         (DType::F32, DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2)
@@ -823,7 +840,8 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
             | DType::Fp8E5m2
             | DType::T1_58
             | DType::U2
-            | DType::Fp4,
+            | DType::Fp4
+            | DType::BitPlane { .. },
         )
         | (
             DType::F32
@@ -832,7 +850,8 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
             | DType::Fp8E5m2
             | DType::T1_58
             | DType::U2
-            | DType::Fp4,
+            | DType::Fp4
+            | DType::BitPlane { .. },
             DType::I32,
         ) => "`i32` tensors are index-only tensors and cannot be cast to floating/sub-byte tensors"
             .to_owned(),
@@ -843,6 +862,9 @@ fn dtype_conversion_hint(actual: DType, expected: DType) -> String {
         | (DType::T1_58, DType::T1_58)
         | (DType::U2, DType::U2)
         | (DType::Fp4, DType::Fp4)
-        | (DType::I32, DType::I32) => "element types already match".to_owned(),
+        | (DType::I32, DType::I32)
+        | (DType::BitPlane { .. }, DType::BitPlane { .. }) => {
+            "element types already match".to_owned()
+        }
     }
 }

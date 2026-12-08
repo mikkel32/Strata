@@ -340,7 +340,10 @@ impl<'a> FnChecker<'a> {
     ) -> bool {
         if !ty.dtype.is_compute_capable() {
             let hint = match ty.dtype {
-                crate::dtype::DType::T1_58 | crate::dtype::DType::U2 | crate::dtype::DType::Fp4 => {
+                crate::dtype::DType::T1_58
+                | crate::dtype::DType::U2
+                | crate::dtype::DType::Fp4
+                | crate::dtype::DType::BitPlane { .. } => {
                     "unpack in registers first via `unpack<f32>(x)` or `unpack<bf16>(x)`"
                 }
                 crate::dtype::DType::I32 => {

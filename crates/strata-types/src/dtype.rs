@@ -4,7 +4,99 @@ use strata_syntax::ast::DTypeSyntax;
 
 use crate::subbyte::FP4_BLOCK_SIZE;
 
-/// First-class scalar and sub-byte element types.
+/// VRAM-resident base plane encoding for [`DType::BitPlane`] residual decomposition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BasePlane {
+    /// Sparse 1.58-bit `BitcosSparse` ternary base plane (~1.5 bpw, fits 35B in 6.5 GiB VRAM).
+    TernaryBitcos,
+    /// Asymmetric 2-bit group-32 base plane (8B payload + 4B `(scale, min)` per 32 weights = 3.0 bpw).
+    TwoBitG32,
+    /// Asymmetric 3-bit group-32 base plane (12B payload + 4B `(scale, min)` = 16B `v4.u32` / 32 weights = 4.0 bpw).
+    ThreeBitG32,
+}
+
+impl BasePlane {
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        match self {
+            Self::TernaryBitcos => 2,
+            Self::TwoBitG32 => 2,
+            Self::ThreeBitG32 => 3,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TernaryBitcos => "t1.58",
+            Self::TwoBitG32 => "b2g32",
+            Self::ThreeBitG32 => "b3g32",
+        }
+    }
+
+    #[must_use]
+    pub const fn storage_bytes(self, num_elements: u64) -> u64 {
+        let blocks32 = num_elements.div_ceil(32);
+        match self {
+            Self::TernaryBitcos => num_elements.div_ceil(5),
+            // 8B 2-bit payload + 4B (s_f16, m_f16) per 32-element block
+            Self::TwoBitG32 => blocks32.saturating_mul(12),
+            // 12B 3-bit payload + 4B (s_f16, m_f16) = 16B aligned v4.u32 per 32-element block
+            Self::ThreeBitG32 => blocks32.saturating_mul(16),
+        }
+    }
+}
+
+/// Host-RAM / NVMe exact residual plane encoding for [`DType::BitPlane`].
+///
+/// Reuses the base plane's group-32 scale so reconstructing `W_base + dW_res` is bit-for-bit
+/// identical (`0.00e0` diff) to the exact `(base_bits + res_bits)` full weight grid!
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResidualPlane {
+    /// 2-bit exact residual plane (8B / 32 weights).
+    TwoBitExact,
+    /// 3-bit exact residual plane (12B / 32 weights).
+    ThreeBitExact,
+    /// 4-bit exact residual plane (16B aligned `v4.u32` / 32 weights, 0 scale bytes!).
+    FourBitExact,
+    /// 5-bit exact residual plane (20B / 32 weights, 0 scale bytes!).
+    FiveBitExact,
+}
+
+impl ResidualPlane {
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        match self {
+            Self::TwoBitExact => 2,
+            Self::ThreeBitExact => 3,
+            Self::FourBitExact => 4,
+            Self::FiveBitExact => 5,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TwoBitExact => "r2",
+            Self::ThreeBitExact => "r3",
+            Self::FourBitExact => "r4",
+            Self::FiveBitExact => "r5",
+        }
+    }
+
+    #[must_use]
+    pub const fn storage_bytes(self, num_elements: u64) -> u64 {
+        let blocks32 = num_elements.div_ceil(32);
+        match self {
+            Self::TwoBitExact => blocks32.saturating_mul(8),
+            Self::ThreeBitExact => blocks32.saturating_mul(12),
+            Self::FourBitExact => blocks32.saturating_mul(16),
+            Self::FiveBitExact => blocks32.saturating_mul(20),
+        }
+    }
+}
+
+/// First-class scalar, sub-byte, and exact residual bit-plane element types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DType {
     F32,
@@ -15,6 +107,11 @@ pub enum DType {
     U2,
     Fp4,
     I32,
+    /// Exact multi-plane decomposed weight: `W_full = W_base (VRAM) + dW_res (Host/NVMe)`.
+    BitPlane {
+        base: BasePlane,
+        residual: ResidualPlane,
+    },
 }
 
 impl DType {
@@ -43,6 +140,20 @@ impl DType {
             Self::U2 => "u2",
             Self::Fp4 => "fp4",
             Self::I32 => "i32",
+            Self::BitPlane { base, residual } => match (base, residual) {
+                (BasePlane::ThreeBitG32, ResidualPlane::FourBitExact) => "bitplane<b3g32,r4>",
+                (BasePlane::TwoBitG32, ResidualPlane::FourBitExact) => "bitplane<b2g32,r4>",
+                (BasePlane::ThreeBitG32, ResidualPlane::FiveBitExact) => "bitplane<b3g32,r5>",
+                (BasePlane::TwoBitG32, ResidualPlane::TwoBitExact) => "bitplane<b2g32,r2>",
+                (BasePlane::TwoBitG32, ResidualPlane::ThreeBitExact) => "bitplane<b2g32,r3>",
+                (BasePlane::TwoBitG32, ResidualPlane::FiveBitExact) => "bitplane<b2g32,r5>",
+                (BasePlane::ThreeBitG32, ResidualPlane::TwoBitExact) => "bitplane<b3g32,r2>",
+                (BasePlane::ThreeBitG32, ResidualPlane::ThreeBitExact) => "bitplane<b3g32,r3>",
+                (BasePlane::TernaryBitcos, ResidualPlane::TwoBitExact) => "bitplane<t1.58,r2>",
+                (BasePlane::TernaryBitcos, ResidualPlane::ThreeBitExact) => "bitplane<t1.58,r3>",
+                (BasePlane::TernaryBitcos, ResidualPlane::FourBitExact) => "bitplane<t1.58,r4>",
+                (BasePlane::TernaryBitcos, ResidualPlane::FiveBitExact) => "bitplane<t1.58,r5>",
+            },
         }
     }
 
@@ -51,7 +162,7 @@ impl DType {
     pub const fn is_compute_capable(self) -> bool {
         match self {
             Self::F32 | Self::Bf16 | Self::Fp8E4m3 | Self::Fp8E5m2 => true,
-            Self::T1_58 | Self::U2 | Self::Fp4 | Self::I32 => false,
+            Self::T1_58 | Self::U2 | Self::Fp4 | Self::I32 | Self::BitPlane { .. } => false,
         }
     }
 
@@ -59,7 +170,7 @@ impl DType {
     #[must_use]
     pub const fn is_sub_byte(self) -> bool {
         match self {
-            Self::T1_58 | Self::U2 | Self::Fp4 => true,
+            Self::T1_58 | Self::U2 | Self::Fp4 | Self::BitPlane { .. } => true,
             Self::F32 | Self::Bf16 | Self::Fp8E4m3 | Self::Fp8E5m2 | Self::I32 => false,
         }
     }
@@ -74,7 +185,8 @@ impl DType {
             | Self::Fp8E5m2
             | Self::T1_58
             | Self::U2
-            | Self::Fp4 => true,
+            | Self::Fp4
+            | Self::BitPlane { .. } => true,
             Self::I32 => false,
         }
     }
@@ -93,6 +205,18 @@ impl DType {
                     .div_ceil(FP4_BLOCK_SIZE as u64)
                     .saturating_mul(4),
             ),
+            Self::BitPlane { base, residual } => base
+                .storage_bytes(num_elements)
+                .saturating_add(residual.storage_bytes(num_elements)),
+        }
+    }
+
+    /// VRAM-resident base-plane byte footprint for [`DType::BitPlane`] (equals `storage_bytes` for other dtypes).
+    #[must_use]
+    pub const fn vram_base_storage_bytes(self, num_elements: u64) -> u64 {
+        match self {
+            Self::BitPlane { base, .. } => base.storage_bytes(num_elements),
+            other => other.storage_bytes(num_elements),
         }
     }
 }

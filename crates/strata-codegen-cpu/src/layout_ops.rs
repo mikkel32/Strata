@@ -176,7 +176,7 @@ pub fn eval_reduce(
                 .map(strata_types::Fp8E5m2::from_f32)
                 .collect(),
         ),
-        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
+        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 | DType::BitPlane { .. } => {
             return Err(CpuExecError::Internal(
                 "reduce requires floating-point tensor".to_owned(),
             ));

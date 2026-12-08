@@ -658,6 +658,9 @@ fn dtype_bitwidth_desc(dtype: DType) -> &'static str {
         DType::U2 => "2-bit packed unsigned integer (`u2`, 4 vals/byte)",
         DType::Fp4 => "4-bit E2M1 block-scaled float (`fp4`, 2 vals/byte)",
         DType::I32 => "32-bit signed integer (`i32`)",
+        DType::BitPlane { .. } => {
+            "Exact residual bit-plane decomposed weight (`W = W_base (VRAM) + dW_res (Host/NVMe)`)"
+        }
     }
 }
 

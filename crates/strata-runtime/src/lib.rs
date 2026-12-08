@@ -6,6 +6,7 @@ pub mod autotuner;
 pub mod autotuner_tc;
 pub mod basis_moe;
 pub mod bitcos;
+pub mod bitplane_spec;
 pub mod bpe;
 mod bpe_hf;
 pub mod compiled_trainer;

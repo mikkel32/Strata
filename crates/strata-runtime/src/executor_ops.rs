@@ -174,7 +174,9 @@ impl GpuVal {
                             .map(strata_types::Fp8E5m2::from_f32)
                             .collect(),
                     ),
-                    DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => TensorData::F32(vals),
+                    DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 | DType::BitPlane { .. } => {
+                        TensorData::F32(vals)
+                    }
                 };
                 Ok(RuntimeValue::Tensor(TensorValue {
                     shape: shape.clone(),
@@ -230,7 +232,12 @@ impl GpuVal {
                                 .map_err(|e| RuntimeError::InvalidArgument(e.to_string()))?,
                         )
                     }
-                    DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2 | DType::I32 => {
+                    DType::F32
+                    | DType::Bf16
+                    | DType::Fp8E4m3
+                    | DType::Fp8E5m2
+                    | DType::I32
+                    | DType::BitPlane { .. } => {
                         let len: usize = shape.iter().product();
                         TensorData::F32(f32_buf.copy_to_host_f32(len)?)
                     }
@@ -264,9 +271,12 @@ impl GpuVal {
                                     .map(strata_types::Fp8E5m2::from_f32)
                                     .collect(),
                             ),
-                            DType::F32 | DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
-                                TensorData::F32(vals)
-                            }
+                            DType::F32
+                            | DType::T1_58
+                            | DType::U2
+                            | DType::Fp4
+                            | DType::I32
+                            | DType::BitPlane { .. } => TensorData::F32(vals),
                         };
                         Some(td)
                     }

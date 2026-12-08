@@ -397,7 +397,7 @@ fn upload_weight(
                 cols: cols as u32,
             })
         }
-        StpkEncoding::BasisMoE => {
+        StpkEncoding::BasisMoE | StpkEncoding::BitPlane34 | StpkEncoding::BitPlane24 => {
             let bits = stpk.decode_bf16_bits(&key)?;
             let buf = session.alloc_and_upload_u16(&bits)?;
             Ok(GpuWeight::Bf16 {
@@ -670,6 +670,8 @@ fn upload_embed(
         | StpkEncoding::W5Group128
         | StpkEncoding::W5Group32Asym
         | StpkEncoding::W4Group32Asym
+        | StpkEncoding::BitPlane34
+        | StpkEncoding::BitPlane24
         | StpkEncoding::BasisMoE
         | StpkEncoding::DFlash2W4 => {
             let bits = stpk.decode_bf16_bits(&key)?;

@@ -45,6 +45,7 @@ pub fn eval_fill(
         ])?),
         DType::Fp4 => TensorData::Fp4(PackedFp4::quantize_f32(&vec![scalar as f32; n])?),
         DType::I32 => TensorData::I32(vec![scalar as i32; n]),
+        DType::BitPlane { .. } => TensorData::F32(vec![scalar as f32; n]),
     };
     Ok(TensorValue { shape, tier, data })
 }
@@ -405,7 +406,7 @@ pub fn eval_cast(input: &TensorValue, target: DType) -> Result<TensorValue, CpuE
         DType::Bf16 => TensorData::Bf16(floats.into_iter().map(Bf16::from_f32).collect()),
         DType::Fp8E4m3 => TensorData::Fp8E4m3(floats.into_iter().map(Fp8E4m3::from_f32).collect()),
         DType::Fp8E5m2 => TensorData::Fp8E5m2(floats.into_iter().map(Fp8E5m2::from_f32).collect()),
-        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
+        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 | DType::BitPlane { .. } => {
             return Err(CpuExecError::Internal(
                 "cast only converts between compute dtypes f32, bf16, fp8_e4m3, and fp8_e5m2"
                     .to_owned(),
@@ -447,7 +448,7 @@ pub fn eval_unpack_t158(input: &TensorValue, target: DType) -> Result<TensorValu
                 .map(|t| Fp8E5m2::from_f32(f32::from(t)))
                 .collect(),
         ),
-        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
+        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 | DType::BitPlane { .. } => {
             return Err(CpuExecError::Internal(
                 "unpack_t158 target must be compute float dtype".to_owned(),
             ));
@@ -503,6 +504,7 @@ pub fn eval_pack_subbyte(input: &TensorValue, target: DType) -> Result<TensorVal
         DType::T1_58 => TensorData::T1_58(PackedT158::quantize_f32(&floats)?),
         DType::U2 => TensorData::U2(PackedU2::quantize_f32(&floats)?),
         DType::Fp4 => TensorData::Fp4(PackedFp4::quantize_f32(&floats)?),
+        DType::BitPlane { .. } => TensorData::F32(floats),
         DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2 | DType::I32 => {
             return Err(CpuExecError::Internal(format!(
                 "pack_subbyte target must be sub-byte, found `{target}`"
@@ -540,7 +542,7 @@ pub fn eval_unpack_subbyte(
         DType::Bf16 => TensorData::Bf16(floats.into_iter().map(Bf16::from_f32).collect()),
         DType::Fp8E4m3 => TensorData::Fp8E4m3(floats.into_iter().map(Fp8E4m3::from_f32).collect()),
         DType::Fp8E5m2 => TensorData::Fp8E5m2(floats.into_iter().map(Fp8E5m2::from_f32).collect()),
-        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 => {
+        DType::T1_58 | DType::U2 | DType::Fp4 | DType::I32 | DType::BitPlane { .. } => {
             return Err(CpuExecError::Internal(
                 "unpack_subbyte target must be compute float dtype".to_owned(),
             ));

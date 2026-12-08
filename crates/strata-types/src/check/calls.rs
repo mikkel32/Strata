@@ -116,7 +116,7 @@ impl<'a> FnChecker<'a> {
                 input: Box::new(input),
                 target,
             },
-            DType::U2 | DType::Fp4 => TypedExprKind::UnpackSubByte {
+            DType::U2 | DType::Fp4 | DType::BitPlane { .. } => TypedExprKind::UnpackSubByte {
                 input: Box::new(input),
                 target,
             },

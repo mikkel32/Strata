@@ -74,6 +74,14 @@ pub fn cmd_pack(rest: &[String]) -> ExitCode {
                 enable_fwht = true;
                 idx += 1;
             }
+            "--bitplane" => {
+                preset = StpkPackPreset::BitPlane34;
+                idx += 1;
+            }
+            "--bitplane-24" => {
+                preset = StpkPackPreset::BitPlane24;
+                idx += 1;
+            }
             "--basis-moe" => {
                 enable_basis_moe = true;
                 idx += 1;
@@ -94,7 +102,7 @@ pub fn cmd_pack(rest: &[String]) -> ExitCode {
             }
             "-h" | "--help" => {
                 println!(
-                    "USAGE: strata pack --model <path> [--dflash2 <path>] --out <model.stpk> [--preset qwen4-full-quality|w4a16|lossless] [--zip] [--fwht] [--basis-moe] [--basis-rank R]"
+                    "USAGE: strata pack --model <path> [--dflash2 <path>] --out <model.stpk> [--preset qwen4-full-quality|lossless-w4|w4a16|lossless|bitplane|bitplane-24] [--bitplane] [--bitplane-24] [--zip] [--fwht] [--basis-moe] [--basis-rank R]"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -129,7 +137,7 @@ pub fn cmd_pack(rest: &[String]) -> ExitCode {
         Ok(rep) => {
             let ratio = rep.original_bytes as f64 / rep.packed_bytes.max(1) as f64;
             println!(
-                "ok: packed `{}` ({:?}, preset={}, tensors={}, w4={}, w5={}, w8={}, zip={}, basis_moe={}, dflash2={}, raw={})",
+                "ok: packed `{}` ({:?}, preset={}, tensors={}, w4={}, w5={}, w8={}, bitplane={}, zip={}, basis_moe={}, dflash2={}, raw={})",
                 rep.out_path.display(),
                 rep.source_format,
                 preset.as_str(),
@@ -137,6 +145,7 @@ pub fn cmd_pack(rest: &[String]) -> ExitCode {
                 rep.w4_tensors,
                 rep.w5_tensors,
                 rep.w8_tensors,
+                rep.bitplane_tensors,
                 rep.zip_tensors,
                 rep.basis_moe_tensors,
                 rep.dflash2_tensors,

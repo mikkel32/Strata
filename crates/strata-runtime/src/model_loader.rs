@@ -19,6 +19,9 @@ use std::fs;
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
+use strata_opt::bitplane::{
+    PackedBitPlane24, PackedBitPlane34, pack_bitplane24_f32, pack_bitplane34_f32,
+};
 use strata_types::Bf16;
 
 use crate::RuntimeError;
@@ -677,6 +680,8 @@ impl LoadedCheckpoint {
                                 | StpkEncoding::W8Group32
                                 | StpkEncoding::W5Group32Asym
                                 | StpkEncoding::W4Group32Asym
+                                | StpkEncoding::BitPlane34
+                                | StpkEncoding::BitPlane24
                                 | StpkEncoding::BasisMoE
                                 | StpkEncoding::DFlash2W4 => SourceTensorDType::Quantized,
                             },
@@ -967,6 +972,10 @@ pub enum StpkPackPreset {
     W4A16,
     /// Lossless storage (`RawBf16` / `RawF16` / `strata-zip` rANS / FP32 norms).
     Lossless,
+    /// Exact Residual Bit-Plane (`Base3G32` VRAM draft + `Res4G32` Host residual = exact 7-bit `W_full`).
+    BitPlane34,
+    /// Ultra-compact Residual Bit-Plane (`Base2G32` 3.0 bpw VRAM draft + `Res4G32` = exact 6-bit `W_full`).
+    BitPlane24,
 }
 
 impl StpkPackPreset {
@@ -976,8 +985,10 @@ impl StpkPackPreset {
             "lossless-w4" => Ok(Self::LosslessW4),
             "w4a16" => Ok(Self::W4A16),
             "lossless" => Ok(Self::Lossless),
+            "bitplane" | "bitplane-34" => Ok(Self::BitPlane34),
+            "bitplane-24" => Ok(Self::BitPlane24),
             other => Err(RuntimeError::InvalidArgument(format!(
-                "unknown pack preset `{other}` (expected `qwen4-full-quality`, `lossless-w4`, `w4a16`, or `lossless`)"
+                "unknown pack preset `{other}` (expected `qwen4-full-quality`, `lossless-w4`, `w4a16`, `lossless`, `bitplane`, or `bitplane-24`)"
             ))),
         }
     }
@@ -989,6 +1000,8 @@ impl StpkPackPreset {
             Self::LosslessW4 => "lossless-w4",
             Self::W4A16 => "w4a16",
             Self::Lossless => "lossless",
+            Self::BitPlane34 => "bitplane-34",
+            Self::BitPlane24 => "bitplane-24",
         }
     }
 }
@@ -1004,6 +1017,8 @@ pub enum StpkEncoding {
     W8Group32,
     W5Group32Asym,
     W4Group32Asym,
+    BitPlane34,
+    BitPlane24,
     StrataZipBf16,
     BasisMoE,
     DFlash2W4,
@@ -1021,6 +1036,8 @@ impl StpkEncoding {
             Self::W8Group32 => "w8_g32",
             Self::W5Group32Asym => "w5_g32_asym",
             Self::W4Group32Asym => "w4_g32_asym",
+            Self::BitPlane34 => "bitplane_34",
+            Self::BitPlane24 => "bitplane_24",
             Self::StrataZipBf16 => "strata_zip_bf16",
             Self::BasisMoE => "basis_moe",
             Self::DFlash2W4 => "dflash2_w4",
@@ -1037,6 +1054,8 @@ impl StpkEncoding {
             "w8_g32" => Ok(Self::W8Group32),
             "w5_g32_asym" => Ok(Self::W5Group32Asym),
             "w4_g32_asym" => Ok(Self::W4Group32Asym),
+            "bitplane_34" => Ok(Self::BitPlane34),
+            "bitplane_24" => Ok(Self::BitPlane24),
             "strata_zip_bf16" => Ok(Self::StrataZipBf16),
             "basis_moe" => Ok(Self::BasisMoE),
             "dflash2_w4" => Ok(Self::DFlash2W4),
@@ -1080,6 +1099,7 @@ pub struct PackReport {
     pub w4_tensors: usize,
     pub w5_tensors: usize,
     pub w8_tensors: usize,
+    pub bitplane_tensors: usize,
     pub zip_tensors: usize,
     pub basis_moe_tensors: usize,
     pub dflash2_tensors: usize,
@@ -1509,6 +1529,151 @@ fn deserialize_w4_g32_asym(bytes: &[u8]) -> Result<PackedW4G32AsymMatrix, Runtim
     })
 }
 
+fn serialize_bitplane34(m: &PackedBitPlane34) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(8 + (m.base_v4_words.len() + m.res_v4_words.len()) * 4);
+    buf.extend_from_slice(&(m.rows as u32).to_le_bytes());
+    buf.extend_from_slice(&(m.cols as u32).to_le_bytes());
+    for &w in &m.base_v4_words {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    for &w in &m.res_v4_words {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    buf
+}
+
+fn deserialize_bitplane34(bytes: &[u8]) -> Result<PackedBitPlane34, RuntimeError> {
+    if bytes.len() < 8 {
+        return Err(RuntimeError::InvalidArgument(
+            "truncated BitPlane34 blob".to_owned(),
+        ));
+    }
+    let rows = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let cols = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if !cols.is_multiple_of(32) {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "invalid BitPlane34 cols {cols}"
+        )));
+    }
+    let n_words = rows * (cols / 32) * 4;
+    let expected = 8 + n_words * 8;
+    if bytes.len() != expected {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "BitPlane34 blob size mismatch: {} vs {expected}",
+            bytes.len()
+        )));
+    }
+    let mut off = 8;
+    let mut base_v4_words = Vec::with_capacity(n_words);
+    for _ in 0..n_words {
+        base_v4_words.push(u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]));
+        off += 4;
+    }
+    let mut res_v4_words = Vec::with_capacity(n_words);
+    for _ in 0..n_words {
+        res_v4_words.push(u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]));
+        off += 4;
+    }
+    Ok(PackedBitPlane34 {
+        rows,
+        cols,
+        base_v4_words,
+        res_v4_words,
+    })
+}
+
+fn serialize_bitplane24(m: &PackedBitPlane24) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(
+        8 + (m.base_q2_words.len() + m.base_sm_words.len() + m.res_v4_words.len()) * 4,
+    );
+    buf.extend_from_slice(&(m.rows as u32).to_le_bytes());
+    buf.extend_from_slice(&(m.cols as u32).to_le_bytes());
+    for &w in &m.base_q2_words {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    for &w in &m.base_sm_words {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    for &w in &m.res_v4_words {
+        buf.extend_from_slice(&w.to_le_bytes());
+    }
+    buf
+}
+
+fn deserialize_bitplane24(bytes: &[u8]) -> Result<PackedBitPlane24, RuntimeError> {
+    if bytes.len() < 8 {
+        return Err(RuntimeError::InvalidArgument(
+            "truncated BitPlane24 blob".to_owned(),
+        ));
+    }
+    let rows = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let cols = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if !cols.is_multiple_of(32) {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "invalid BitPlane24 cols {cols}"
+        )));
+    }
+    let bpr = cols / 32;
+    let nq2 = rows * bpr * 2;
+    let nsm = rows * bpr;
+    let nres = rows * bpr * 4;
+    let expected = 8 + (nq2 + nsm + nres) * 4;
+    if bytes.len() != expected {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "BitPlane24 blob size mismatch: {} vs {expected}",
+            bytes.len()
+        )));
+    }
+    let mut off = 8;
+    let mut base_q2_words = Vec::with_capacity(nq2);
+    for _ in 0..nq2 {
+        base_q2_words.push(u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]));
+        off += 4;
+    }
+    let mut base_sm_words = Vec::with_capacity(nsm);
+    for _ in 0..nsm {
+        base_sm_words.push(u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]));
+        off += 4;
+    }
+    let mut res_v4_words = Vec::with_capacity(nres);
+    for _ in 0..nres {
+        res_v4_words.push(u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]));
+        off += 4;
+    }
+    Ok(PackedBitPlane24 {
+        rows,
+        cols,
+        base_q2_words,
+        base_sm_words,
+        res_v4_words,
+    })
+}
+
 fn serialize_rans(c: &RansCompressedU16) -> Vec<u8> {
     let mut buf = Vec::with_capacity(20 + c.compressed_bytes());
     buf.extend_from_slice(&(c.num_elems as u32).to_le_bytes());
@@ -1771,6 +1936,7 @@ pub fn pack_model_to_stpk(opts: &PackOptions) -> Result<PackReport, RuntimeError
     let mut w4_tensors = 0_usize;
     let mut w5_tensors = 0_usize;
     let mut w8_tensors = 0_usize;
+    let mut bitplane_tensors = 0_usize;
     let mut zip_tensors = 0_usize;
     let mut basis_moe_tensors = 0_usize;
     let mut dflash2_tensors = 0_usize;
@@ -1846,6 +2012,61 @@ pub fn pack_model_to_stpk(opts: &PackOptions) -> Result<PackReport, RuntimeError
         let can_quant_g32 = is_2d && rows > 0 && cols >= 32 && cols.is_multiple_of(32);
         let can_quant_g128 = is_2d && rows > 0 && cols >= 128 && cols.is_multiple_of(128);
         let can_zip = tensor.values_f32.len() >= 128 && tensor.values_f32.len().is_multiple_of(128);
+
+        let use_bitplane = matches!(
+            opts.preset,
+            StpkPackPreset::BitPlane34 | StpkPackPreset::BitPlane24
+        );
+        if use_bitplane && can_quant_g32 && !is_norm_or_bias_name(name) {
+            if is_embed_or_head_name(name) {
+                let packed = pack_w8_g32_matrix_f32(&tensor.values_f32, rows, cols);
+                let payload = serialize_w8_g32(&packed);
+                let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+                entries.insert(
+                    name.clone(),
+                    StpkTensorEntry {
+                        encoding: StpkEncoding::W8Group32,
+                        shape: tensor.shape.clone(),
+                        offset,
+                        byte_len,
+                        fwht_rotated: false,
+                    },
+                );
+                w8_tensors += 1;
+                continue;
+            }
+            if opts.preset == StpkPackPreset::BitPlane34 {
+                let packed = pack_bitplane34_f32(&tensor.values_f32, rows, cols);
+                let payload = serialize_bitplane34(&packed);
+                let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+                entries.insert(
+                    name.clone(),
+                    StpkTensorEntry {
+                        encoding: StpkEncoding::BitPlane34,
+                        shape: tensor.shape.clone(),
+                        offset,
+                        byte_len,
+                        fwht_rotated: false,
+                    },
+                );
+            } else {
+                let packed = pack_bitplane24_f32(&tensor.values_f32, rows, cols);
+                let payload = serialize_bitplane24(&packed);
+                let (offset, byte_len) = append_aligned(&mut data_blob, &payload);
+                entries.insert(
+                    name.clone(),
+                    StpkTensorEntry {
+                        encoding: StpkEncoding::BitPlane24,
+                        shape: tensor.shape.clone(),
+                        offset,
+                        byte_len,
+                        fwht_rotated: false,
+                    },
+                );
+            }
+            bitplane_tensors += 1;
+            continue;
+        }
 
         // M67 Roofline G32 mode: `LosslessW4` (always when not explicitly `--fwht`) OR
         // `Qwen4FullQuality` on deep real checkpoints (`num_hidden_layers >= 8` without `--fwht`).
@@ -2145,6 +2366,7 @@ pub fn pack_model_to_stpk(opts: &PackOptions) -> Result<PackReport, RuntimeError
         w4_tensors,
         w5_tensors,
         w8_tensors,
+        bitplane_tensors,
         zip_tensors,
         basis_moe_tensors,
         dflash2_tensors,
@@ -2512,6 +2734,14 @@ impl StpkFile {
                 let m = deserialize_w4_g32_asym(slice)?;
                 decode_w4_g32_asym_matrix_f32(&m)
             }
+            StpkEncoding::BitPlane34 => {
+                let m = deserialize_bitplane34(slice)?;
+                m.decode_full_f32()
+            }
+            StpkEncoding::BitPlane24 => {
+                let m = deserialize_bitplane24(slice)?;
+                m.decode_full_f32()
+            }
             StpkEncoding::StrataZipBf16 => {
                 let rans = deserialize_rans(slice)?;
                 let bits = rans.decode_cpu();
@@ -2611,6 +2841,34 @@ impl StpkFile {
             )));
         }
         deserialize_w4_g32_asym(&self.data_blob[ent.offset..ent.offset + ent.byte_len])
+    }
+
+    /// Decode a packed `BitPlane34` (`Base3G32 + Res4G32` = exact 7-bit) tensor.
+    pub fn decode_bitplane34_matrix(&self, name: &str) -> Result<PackedBitPlane34, RuntimeError> {
+        let ent = self.entries.get(name).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("tensor `{name}` not found in .stpk"))
+        })?;
+        if ent.encoding != StpkEncoding::BitPlane34 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "tensor `{name}` encoding `{}` is not BitPlane34",
+                ent.encoding.as_str()
+            )));
+        }
+        deserialize_bitplane34(&self.data_blob[ent.offset..ent.offset + ent.byte_len])
+    }
+
+    /// Decode a packed `BitPlane24` (`Base2G32 + Res4G32` = exact 6-bit) tensor.
+    pub fn decode_bitplane24_matrix(&self, name: &str) -> Result<PackedBitPlane24, RuntimeError> {
+        let ent = self.entries.get(name).ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!("tensor `{name}` not found in .stpk"))
+        })?;
+        if ent.encoding != StpkEncoding::BitPlane24 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "tensor `{name}` encoding `{}` is not BitPlane24",
+                ent.encoding.as_str()
+            )));
+        }
+        deserialize_bitplane24(&self.data_blob[ent.offset..ent.offset + ent.byte_len])
     }
 
     /// Decode a raw BF16 or `strata_zip_bf16` tensor directly to `Vec<u16>` BF16 bits without FP32 expansion.

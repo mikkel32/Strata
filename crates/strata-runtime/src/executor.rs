@@ -1463,7 +1463,7 @@ impl GpuFnCtx<'_, '_, '_> {
                             buf,
                         })
                     }
-                    DType::T1_58 | DType::U2 | DType::Fp4 => {
+                    DType::T1_58 | DType::U2 | DType::Fp4 | DType::BitPlane { .. } => {
                         let buf = self.alloc_buf(len * 4)?;
                         k.fill_f32(&buf, *scalar as f32, len as u32)?;
                         *self.launches += 1;
@@ -2468,6 +2468,16 @@ impl GpuFnCtx<'_, '_, '_> {
                 .kernels
                 .quantize_subbyte_f32(&buf, &q_buf, n as u32, 1)?,
             DType::Fp4 => self.kernels.quantize_mxfp4_f32(&buf, &q_buf, n as u32)?,
+            DType::BitPlane { .. } => {
+                return Ok(GpuVal::SubByte {
+                    shape,
+                    tier: MemoryTier::Reg,
+                    dtype,
+                    layout,
+                    f32_buf: buf,
+                    radix_buf: None,
+                });
+            }
             DType::F32 | DType::Bf16 | DType::Fp8E4m3 | DType::Fp8E5m2 | DType::I32 => {
                 return Err(RuntimeError::InvalidArgument(format!(
                     "cannot pack non-subbyte dtype `{dtype}`"

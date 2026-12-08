@@ -406,3 +406,10 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
   - `Qwen2.5-1.5B-Instruct` `LosslessW4` (`1.28 GiB` VRAM): **`240.9 tok/s`** (`222.8 tok/s` live HTTP SSE in `strata-serve.exe`), **`KL = 0.00327`** (`< 0.015`), **`cos = 0.995953`** (`>= 0.992`), 16/16 exact greedy match (`"17 * 23 = 391"`).
   - `Qwen2.5-1.5B-Instruct` BF16 Lossless (`3.00 GiB` VRAM): **`110.4 tok/s`** (`91.5%` HBM, `KL = 0.00000`).
   - `Qwen2.5-0.5B-Instruct` `LosslessW4` (`443.6 MiB` VRAM): **`508.1 tok/s`** (`3.07×` vs v1.0.1).
+
+
+### Milestone 68 — Exact Residual Bit-Plane Decomposition ($W = W_{\text{base}} + \Delta W$) & Self-Speculative Tree Engine (COMPLETE)
+- [x] **`DType::BitPlane` Type/IR + `strata-opt::bitplane` + `strata pack --bitplane`:** Exact 7-bit (`BitPlane34`: `Base3G32` 4.0 bpw + `Res4G32` 4.0 bpw) & 6-bit (`BitPlane24`: `Base2G32` 3.0 bpw fitting 14B in `4.89 GiB` VRAM + `Res4G32`) additive decomposition with **`0.00e0`** grid reconstruction error, exhaustively matched across all 15 crates and verified via `strata_ir::verify`.
+- [x] **Zero-Spill 6-Arch Dual-Mode PTX Kernels (`emit_bitplane_gemm.rs`) & Self-Speculative Tree Engine (`bitplane_spec.rs`):** 5 kernels verified 0-spill ELF64 CUBINs across `sm_75..sm_100a`; live RTX 2070 SUPER proof (`bench/results/m68_bitplane_self_spec.json`):
+  - **Real `Qwen2.5-1.5B-Instruct --bitplane` (`0 B` aliased, `max_grid_err = 0.0`):** **`100%` exact token-for-token greedy parity** across math & Rust prompts, **`AL = 4.60`** (self-drafted with zero separate draft model!), **`4.60×` PCIe traffic reduction** (`14,369 -> 3,124 MiB`).
+  - **Oversized Distinct 32L × 4096² Pinned-RAM Model (`536.9M` params, `0 B` aliased, `parity_err = 0.000e0`):** **`45.8 tok/s` (`21.82 ms/tok`) vs Naive Full-BF16 PCIe `11.0 tok/s` (`91.27 ms/tok`) = `4.18×` live speedup**!

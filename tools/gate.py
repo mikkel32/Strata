@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 123
+TOTAL_STEPS = 124
 
 
 def check_no_stubs() -> bool:
@@ -1125,6 +1125,20 @@ def main() -> int:
                 "strata-cli",
                 "--test",
                 "m67_roofline_llm_and_pack",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[118/{TOTAL_STEPS}] M68 Exact Residual Bit-Plane Decomposition (6-Arch 0-Spill CUBINs, Real Qwen2.5-1.5B 100% Self-Spec Parity & 4.18x Oversized PCIe Amortization)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m68_bitplane_self_spec",
                 "--",
                 "--test-threads=1",
             ],

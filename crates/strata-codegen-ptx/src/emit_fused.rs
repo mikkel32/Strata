@@ -436,7 +436,8 @@ fn emit_fused_op_node_shifted(
                 | DType::Fp8E4m3
                 | DType::Fp8E5m2
                 | DType::Fp4
-                | DType::I32 => {
+                | DType::I32
+                | DType::BitPlane { .. } => {
                     let _ = writeln!(out, "    mov.f32 {dst}, {xf};");
                 }
             }

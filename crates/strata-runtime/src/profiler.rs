@@ -502,7 +502,7 @@ fn synthesize_profile_args(
                     })
                     .collect();
                 let data = match t.dtype {
-                    DType::F32 => TensorData::F32(vals),
+                    DType::F32 | DType::BitPlane { .. } => TensorData::F32(vals),
                     DType::Bf16 => TensorData::Bf16(
                         vals.iter()
                             .map(|&v| strata_types::Bf16::from_f32(v))

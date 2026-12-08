@@ -1,4 +1,5 @@
 pub mod autotune;
+pub mod bitplane;
 pub mod evolve;
 pub mod fuse_gpu;
 pub mod passes;
@@ -17,6 +18,10 @@ pub use autotune::{
     ScheduleCache, ScheduleCacheKey, TuneCandidate, TuneKernelKind, TunedScheduleEntry,
     generate_gemm_tune_candidates, generate_jagged_moe_tune_candidates,
     generate_t158_tune_candidates, generate_tc_splitk_candidates, generate_tc_tune_candidates,
+};
+pub use bitplane::{
+    BitPlaneVramPlan, PackedBitPlane24, PackedBitPlane34, bp_f16_bits_to_f32, bp_f32_to_f16_bits,
+    lower_bitplane_weights, pack_bitplane24_f32, pack_bitplane34_f32, plan_bitplane_vram_split,
 };
 pub use evolve::{
     ArmPosterior, EvolveGene, EvolveObservation, EvolvedPlanRecord, MutationArm,

@@ -241,3 +241,11 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 | `Qwen/Qwen2.5-1.5B-Instruct` | BF16 Lossless | `59.1 tok/s` | **`110.4 tok/s`** (`201` graph nodes) | `3,001.4 MiB` | `0.00000` | `1.000000` | **`1.87×` (`91.5%` HBM)** |
 | `Qwen/Qwen2.5-1.5B-Instruct` | `LosslessW4` (`W8G32+W5G32Asym`) | `95.5 tok/s` (`KL=0.0792`) | **`240.9 tok/s`** (`222.8 tok/s` live SSE) | **`1,313.8 MiB`** | **`0.00327`** | **`0.995953`** | **`2.52×` speed, `24.2×` lower KL** |
 | `Qwen/Qwen2.5-0.5B-Instruct` | `LosslessW4` (`W8G32+W5G32Asym`) | `165.4 tok/s` | **`508.1 tok/s`** (`173` graph nodes) | **`443.6 MiB`** | — | — | **`3.07×` faster** |
+
+
+## Strata 11.0 Milestone 68 — Exact Residual Bit-Plane Self-Speculative Tree Engine (`v1.1.0-dev`, RTX 2070 SUPER)
+
+| Workload | Bit-Plane Split (`0 B` Aliased!) | Baseline (`M=1` PCIe) | Bit-Plane Self-Spec | Acceptance Length (`AL`) | Parity / Grid Err | Speedup / PCIe Cut |
+|---|---|---|---|---|---|---|
+| **Real `Qwen2.5-1.5B-Instruct` (`--bitplane`)** | `Base3G32` VRAM + `Res4G32` Pinned RAM | `18.7 tok/s` (`14,369 MiB` PCIe) | **`24.4 tok/s`** (`3,124 MiB` PCIe) | **`4.60`** (zero separate drafter!) | **`100%` greedy / `0.00e0`** | **`4.60×` less PCIe** |
+| **Distinct 32L × 4096² (`536.9M` Oversized)** | `Base2G32` (`192 MiB` VRAM) + `Res4G32` (`256 MiB` RAM) | `11.0 tok/s` (`91.27 ms/tok`) | **`45.8 tok/s`** (`21.82 ms/tok`, `W=12`) | **`4.60`** (real Qwen AL) | **`0.000e0` exact** | **`4.18×` faster** |

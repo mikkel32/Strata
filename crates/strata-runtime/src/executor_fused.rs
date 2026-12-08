@@ -505,7 +505,7 @@ pub(crate) fn launch_elem_cluster(
     let mut results = Vec::with_capacity(cluster.outputs.len());
     for ((fo, buf), &tier) in cluster.outputs.iter().zip(out_bufs).zip(out_tiers) {
         let val = match fo.dtype {
-            DType::T1_58 | DType::U2 | DType::Fp4 => GpuVal::SubByte {
+            DType::T1_58 | DType::U2 | DType::Fp4 | DType::BitPlane { .. } => GpuVal::SubByte {
                 shape: out_shape.to_vec(),
                 tier,
                 dtype: fo.dtype,
