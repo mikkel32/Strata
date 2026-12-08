@@ -1,0 +1,126 @@
+{
+  "milestone": "M83",
+  "timestamp_utc": "2026-12-08T23:20:18Z",
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "speed_race_vs_pytorch_eager": [
+    {
+      "config": "TTT-MLP (SiLU) + SGD-Mom b=1",
+      "seq_len": 256,
+      "b_ttt": 1,
+      "act_mode": "silu_mlp",
+      "opt_mode": "sgd_mom",
+      "pytorch_eager_ms": 241.772,
+      "strata_sram_ms": 1.706,
+      "speedup_x": 141.73,
+      "out_max_abs_err": 5.96e-08,
+      "state_max_abs_err": 8.941e-08
+    },
+    {
+      "config": "TTT-MLP (SiLU) + SGD-Mom b=8",
+      "seq_len": 1024,
+      "b_ttt": 8,
+      "act_mode": "silu_mlp",
+      "opt_mode": "sgd_mom",
+      "pytorch_eager_ms": 125.755,
+      "strata_sram_ms": 6.184,
+      "speedup_x": 20.33,
+      "out_max_abs_err": 5.96e-08,
+      "state_max_abs_err": 5.96e-08
+    },
+    {
+      "config": "TTT-MLP (SiLU) + SGD-Mom b=16",
+      "seq_len": 1024,
+      "b_ttt": 16,
+      "act_mode": "silu_mlp",
+      "opt_mode": "sgd_mom",
+      "pytorch_eager_ms": 62.84,
+      "strata_sram_ms": 5.045,
+      "speedup_x": 12.46,
+      "out_max_abs_err": 3.576e-07,
+      "state_max_abs_err": 3.874e-07
+    },
+    {
+      "config": "TTT-SwiGLU     + SGD-Mom b=16",
+      "seq_len": 1024,
+      "b_ttt": 16,
+      "act_mode": "swiglu",
+      "opt_mode": "sgd_mom",
+      "pytorch_eager_ms": 81.167,
+      "strata_sram_ms": 5.299,
+      "speedup_x": 15.32,
+      "out_max_abs_err": 8.941e-08,
+      "state_max_abs_err": 4.172e-07
+    },
+    {
+      "config": "TTT-MLP (SiLU) + MuonNS2 b=16",
+      "seq_len": 1024,
+      "b_ttt": 16,
+      "act_mode": "silu_mlp",
+      "opt_mode": "muon_ns2",
+      "pytorch_eager_ms": 136.855,
+      "strata_sram_ms": 5.884,
+      "speedup_x": 23.26,
+      "out_max_abs_err": 3.427e-07,
+      "state_max_abs_err": 4.172e-07
+    },
+    {
+      "config": "TTT-SwiGLU     + MuonNS2 b=32",
+      "seq_len": 1024,
+      "b_ttt": 32,
+      "act_mode": "swiglu",
+      "opt_mode": "muon_ns2",
+      "pytorch_eager_ms": 77.798,
+      "strata_sram_ms": 5.653,
+      "speedup_x": 13.76,
+      "out_max_abs_err": 8.941e-08,
+      "state_max_abs_err": 3.278e-07
+    }
+  ],
+  "speculative_rollback": {
+    "state_kib": 512.0,
+    "rollback_us": 18.922,
+    "parity_max_abs_err": 0.0
+  },
+  "o1_memory_scaling": [
+    {
+      "seq_len": 512,
+      "state_bytes_total": 65536,
+      "state_kib_per_head": 16.0,
+      "elapsed_ms": 2.42,
+      "ms_per_1k_toks": 4.736
+    },
+    {
+      "seq_len": 4096,
+      "state_bytes_total": 65536,
+      "state_kib_per_head": 16.0,
+      "elapsed_ms": 21.82,
+      "ms_per_1k_toks": 5.328
+    },
+    {
+      "seq_len": 32768,
+      "state_bytes_total": 65536,
+      "state_kib_per_head": 16.0,
+      "elapsed_ms": 176.75,
+      "ms_per_1k_toks": 5.394
+    },
+    {
+      "seq_len": 131072,
+      "state_bytes_total": 65536,
+      "state_kib_per_head": 16.0,
+      "elapsed_ms": 708.22,
+      "ms_per_1k_toks": 5.403
+    }
+  ],
+  "cubin_6arch": {
+    "targets": [
+      "sm_75",
+      "sm_80",
+      "sm_89",
+      "sm_90",
+      "sm_90a",
+      "sm_100a"
+    ],
+    "max_regs": 111,
+    "total_spills_bytes": 0
+  }
+}

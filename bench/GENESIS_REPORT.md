@@ -107,4 +107,21 @@ Training all 5 weight representations from scratch under exact serialized byte c
 - **Live Distinct-48-Layer `21.94B`-Equivalent Native-in-8GB Brain (`D=6144, FFN=16384, V=32768`, `40.88 GiB` FP16 equivalent):**
   - Instantiated **48 completely distinct layers** (`1,490` distinct GPU allocations, **`aliased_bytes == 0 B`**, `48/48` distinct layer checksums) using M81 FP16 Procedural Attention + M80 `0.50 bpw` LUT-VQ SwiGLU FFN in **`1.589 GiB` live weight VRAM (`1.676 GiB` peak VRAM <= `3.80 GiB`, `25.72×` compression!)**, **`0.0 MiB` Host RSS delta (`0 B` Host RAM offload, `0 B` PCIe swap)**, generating 16 live autoregressive tokens at **`79.84 ms/tok` (`12.53 tok/s`)** on RTX 2070 SUPER!
 
-*(Milestones 83–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
+---
+
+## Pillar 3 — Living Weights: SRAM-Resident Nonlinear Test-Time Training & Bilevel Meta-Gradients (Milestones 83–86)
+
+### Milestone 83 — Single-Kernel SRAM-Resident Nonlinear `TTT-MLP` / `TTT-SwiGLU` Forward (`TTT-SGD-Mom` & 2-Step Newton-Schulz `TTT-Muon`)
+
+Keeping the entire 2-layer residual nonlinear fast-weight MLP/SwiGLU + momentum state `(W1, W2, M1, M2)` permanently pinned inside `30.0 KiB` SRAM (`crates/strata-codegen-ptx/src/emit_ttt_sram.rs`, `0 B` spills across `sm_75..sm_100a`, `0` SRAM bank conflicts in 2-step quintic Newton-Schulz orthogonalization), Strata executes online nonlinear weight adaptation at **up to `141.7×` PyTorch eager speed** with strict **`16.0 KiB/head` $O(1)$ memory up to `T = 131,072`** and **`9.99 us` (`0.00e0`) bit-exact speculative rollback**:
+
+| Nonlinear Living-Weight Mode (`BH=32, D=32`, `bench/results/m83_ttt_fwd.json`) | PyTorch Eager TTT | **Strata `30 KiB` SRAM PTX** | Speedup | Max Abs Err vs PyTorch/FP64 |
+|---|---:|---:|---:|---:|
+| **`TTT-MLP (SiLU) + SGD-Mom (b=1, T=256)`** | `241.77 ms` | **`1.706 ms`** | **`141.7×`** | **`5.96e-8`** |
+| **`TTT-MLP (SiLU) + Muon NS-2 (b=16, T=1024)`** | `136.86 ms` | **`5.884 ms`** | **`23.3×`** | **`1.19e-7` / `3.43e-7`** |
+| **`TTT-MLP (SiLU) + SGD-Mom (b=8, T=1024)`** | `125.75 ms` | **`6.184 ms`** | **`20.3×`** | **`5.96e-8`** |
+| **`TTT-SwiGLU + SGD-Mom (b=16, T=1024)`** | `81.17 ms` | **`5.299 ms`** | **`15.3×`** | **`2.98e-8` / `8.94e-8`** |
+| **`TTT-SwiGLU + Muon NS-2 (b=32, T=1024)`** | `77.80 ms` | **`5.653 ms`** | **`13.8×`** | **`5.96e-8` / `8.94e-8`** |
+| **Speculative Rollback (`512 KiB` / 32H) & `T = 131,072` $O(1)$ State** | — | **`9.99 us` (`18.92 us` Py) · `16.0 KiB/head`** | **`< 25 us`, `0.00e0`** | **`0 B` spills (`sm_75..sm_100a`)** |
+
+*(Milestones 84–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*

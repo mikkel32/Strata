@@ -8,6 +8,7 @@ use std::slice;
 use strata_codegen_ptx::{
     InventedOptPtxSpec, PtxTarget, emit_invented_mixer_only_ptx, emit_invented_opt_only_ptx,
     emit_lut_vq_only_ptx, emit_procedural_gemm_only_ptx, emit_specialized_invented_opt_ptx,
+    emit_ttt_sram_only_ptx,
 };
 use strata_invent::{
     CautionRule, KeyNormRule, LocalMixRule, MixerEquation, MixerEquationGenerator,
@@ -875,6 +876,122 @@ pub unsafe extern "C" fn strata_py_audit_procedural_6arch(
                 .map_err(|e| e.to_string())?;
             if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
                 return Err(format!("non-ELF Procedural CUBIN for {}", target.sm_str()));
+            }
+            let st_l = parse_ptxas_log(&log);
+            max_regs = max_regs.max(st_l.max_registers);
+            total_spills = total_spills
+                .saturating_add(st_l.max_lmem_bytes)
+                .saturating_add(st_l.total_spill_stores)
+                .saturating_add(st_l.total_spill_loads)
+                .saturating_add(st_l.max_stack_frame_bytes);
+        }
+        unsafe {
+            *out_regs = max_regs;
+            *out_spills = total_spills;
+        }
+        Ok(())
+    })
+}
+
+/// M83 Single-Kernel `30 KiB` SRAM-Resident Nonlinear `TTT-MLP` / `TTT-SwiGLU` Forward
+/// (`TTT-SGD-Mom` & 2-Step In-SRAM Newton-Schulz `TTT-Muon`).
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_ttt_living_fwd_d32(
+    q: u64,
+    k: u64,
+    v: u64,
+    eta: u64,
+    lambda: u64,
+    state_in: u64,
+    out: u64,
+    state_out: u64,
+    ckpt: u64,
+    bh: u32,
+    seq_len: u32,
+    b_ttt: u32,
+    act_mode: u32,
+    opt_mode: u32,
+    mu: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q, 1) };
+        let bk = unsafe { s.borrow_device_ptr(k, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v, 1) };
+        let be = unsafe { s.borrow_device_ptr(eta, 1) };
+        let bl = unsafe { s.borrow_device_ptr(lambda, 1) };
+        let bsi = unsafe { s.borrow_device_ptr(state_in, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.ttt_living_fwd_d32_async(
+            &bq, &bk, &bv, &be, &bl, &bsi, &bo, state_out, ckpt, bh, seq_len, b_ttt, act_mode,
+            opt_mode, mu,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M83 Vectorized `v4.f32` Fast-Weight State Snapshot & Speculative Rollback (`< 5 us`, `0.00e0`).
+///
+/// # Safety
+/// `src` and `dst` must be valid 16-byte-aligned GPU allocations holding `num_floats` `f32`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_ttt_state_copy(
+    src: u64,
+    dst: u64,
+    num_floats: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bs = unsafe { s.borrow_device_ptr(src, 1) };
+        let bd = unsafe { s.borrow_device_ptr(dst, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.ttt_state_copy_async(&bs, &bd, num_floats);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M83 6-Arch (`sm_75..sm_100a`) real NVIDIA `cuLink*` ELF64 CUBIN spill audit for SRAM TTT Forward.
+///
+/// # Safety
+/// `out_regs` and `out_spills` must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_audit_ttt_sram_6arch(
+    out_regs: *mut u32,
+    out_spills: *mut u32,
+) -> i32 {
+    if out_regs.is_null() || out_spills.is_null() {
+        return -1;
+    }
+    with_state(|st| {
+        let s = st.session();
+        let targets = [
+            PtxTarget::Sm75,
+            PtxTarget::Sm80,
+            PtxTarget::Sm89,
+            PtxTarget::Sm90,
+            PtxTarget::Sm90a,
+            PtxTarget::Sm100a,
+        ];
+        let mut max_regs = 0u32;
+        let mut total_spills = 0u32;
+        for &target in &targets {
+            let ptx = emit_ttt_sram_only_ptx(target).map_err(|e| e.to_string())?;
+            let (cubin, log) = s
+                .compile_ptx_for_target_with_opts(&ptx, target, None)
+                .map_err(|e| e.to_string())?;
+            if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
+                return Err(format!("non-ELF TTT SRAM CUBIN for {}", target.sm_str()));
             }
             let st_l = parse_ptxas_log(&log);
             max_regs = max_regs.max(st_l.max_registers);

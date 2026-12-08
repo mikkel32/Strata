@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 150
+TOTAL_STEPS = 152
 
 
 def check_no_stubs() -> bool:
@@ -1381,6 +1381,24 @@ def main() -> int:
         (
             f"[144/{TOTAL_STEPS}] M82 Iso-Byte Alchemy Crucible Ledger & Live Distinct-48L 21.94B Native-in-8GB Brain (<=1.7 GiB VRAM, 0 B Aliased)",
             [torch_python, "bench/m82_isobyte_alchemy_crucible.py", "--gate"],
+        ),
+        (
+            f"[145/{TOTAL_STEPS}] M83 SRAM-Resident Nonlinear TTT-MLP/SwiGLU + Muon NS-2 (6-Arch 0-Spill CUBINs, Parity & <10us 0.00e0 Rollback)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m83_ttt_living_fwd",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[146/{TOTAL_STEPS}] M83 Live RTX 2070 SUPER SRAM TTT Forward Arena (141.7x vs PyTorch Eager, O(1) to 131K & 0.00e0 Rollback)",
+            [torch_python, "bench/m83_ttt_fwd_arena.py"],
         ),
     ]
 

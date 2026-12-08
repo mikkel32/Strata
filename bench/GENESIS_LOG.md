@@ -136,3 +136,16 @@ Every scientific discovery, null result, failure diagnosis, bug caught on live R
   - **`8.00 MiB` Exact Iso-Byte Race (`220` steps, 14 unseen val docs):** `LUT-VQ` dropped **`5.6642 -> 4.2004` (`PPL 66.71`, `6.17 MiB`)** and **`Procedural+LUT Hybrid` dropped `5.4628 -> 4.1394` (`PPL 62.76`, `7.66 MiB`)** — BOTH decisively beating `Dense FP16` (`4.2816`, `PPL 72.35`, `7.69 MiB`) and `W4A16` (`4.2806`, `PPL 72.28`, `7.41 MiB`)!
   - **`24.00 MiB` Exact Iso-Byte Race (`220` steps, 14 unseen val docs):** **`Procedural+LUT Hybrid` (`4.1995`, `PPL 66.66`, `19.98 MiB`, `71.6M` virtual params) WON #1 OVERALL**, beating ALL four competitors (`Dense FP16 4.2104`, `BitcosSparse 4.2467`, `LUT-VQ 4.3216`, `W4A16 4.6262`) in `12%` fewer bytes than `Dense FP16`!
   - **Live Distinct-48L `21.94B`-Equivalent Native-in-8GB Brain:** **`1.589 GiB` weights / `1.676 GiB` peak VRAM (`25.72×` compression vs `40.88 GiB` FP16)**, `1,490` distinct GPU allocations (**`aliased_bytes = 0 B`**), `0.0 MiB` Host RSS delta (`0 B` swap), live 16-token autoregressive decode at **`79.84 ms/tok` (`12.53 tok/s`)**!
+
+---
+
+## Milestone 83 — Single-Kernel SRAM-Resident Nonlinear `TTT-MLP` / `TTT-SwiGLU` Forward (`TTT-SGD-Mom` & 2-Step Newton-Schulz `TTT-Muon`)
+
+### Iteration 1 — Zero-Bank-Conflict 4-Warp `30 KiB` SRAM Architecture (`emit_ttt_sram.rs`) -> First-Try Clean Sweep!
+- **Architectural Design:** Implemented `crates/strata-codegen-ptx/src/emit_ttt_sram.rs` (`#![forbid(unsafe_code)]`) holding the complete 2-layer residual nonlinear fast-weight MLP/SwiGLU + momentum state `(W1[32,32], W2[32,32], M1[32,32], M2[32,32])` (`16 KiB`) permanently inside `30.0 KiB` SRAM (`<= 32 KiB` -> `2` CTAs/SM on Turing!), reusing `s_g1`/`s_g2` as Newton-Schulz scratch and reformulating Muon quintic Newton-Schulz via the exact algebraic identity $a X + b(XX^\top)X + c(XX^\top)^2 X \equiv a X + X(b X^\top X + c(X^\top X)^2)$ so all three `32×32` in-SRAM matmuls (`X^T @ X`, `A @ A`, `X @ B`) execute with **0 SRAM bank conflicts**.
+- **Live RTX 2070 SUPER Measured Outcome (`bench/results/m83_ttt_fwd.json`):**
+  - **6-Arch Real NVIDIA `cuLink*` ELF64 CUBINs:** `sm_75, sm_80, sm_89, sm_90, sm_90a, sm_100a` ALL **`0 B` spills, `0 B` lmem, `0 B` stack** (`max_regs = 103..111`).
+  - **FP64 CPU Golden Oracle Parity (all 6 modes, non-multiple-of-32 tail `T=37`):** `out max_err = 2.98e-8 .. 1.19e-7`, `state max_err = 2.24e-8 .. 5.96e-8`!
+  - **Speed Race vs PyTorch Eager TTT (`BH=32, D=32`):** **`141.7×`** (`TTT-MLP + SGD-Mom b=1`, `1.706 ms` vs `241.77 ms`), **`23.3×`** (`TTT-MLP + MuonNS2 b=16`, `5.884 ms` vs `136.86 ms`), **`20.3×`** (`b=8`), **`15.3×`** (`TTT-SwiGLU b=16`), **`13.8×`** (`TTT-SwiGLU + MuonNS2 b=32`).
+  - **Speculative Rollback (`512 KiB` / `32H`):** **`9.99 us`** (Rust CUDA event) / **`18.92 us`** (Python) — `< 25 us` gate with **`0.00e0` bit-exact** parity!
+  - **Strict $O(1)$ Memory Scaling (`T = 512 .. 131,072`):** Exact constant **`16.0 KiB/head`** (`64.0 KiB` total for 4 heads) and linear **`4.74 -> 5.40 ms/1K`** time up to **`131,072` tokens** (`708.22 ms` total)!

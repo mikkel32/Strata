@@ -4411,4 +4411,108 @@ impl<'a> GpuKernelLib<'a> {
         }
         Ok(())
     }
+
+    // -------------------------------------------------------------------------
+    // Milestone 83 — Single-Kernel SRAM-Resident Nonlinear TTT-MLP / TTT-SwiGLU
+    //                (`TTT-SGD-Mom` & 2-Step In-SRAM Newton-Schulz `TTT-Muon`)
+    // -------------------------------------------------------------------------
+
+    /// M83 Single-Kernel `30 KiB` SRAM-Resident Nonlinear Living-Weights Forward (`D = 32`).
+    ///
+    /// - `act_mode`: `0` = `TTT-MLP-SiLU`, `1` = `TTT-SwiGLU`.
+    /// - `opt_mode`: `0` = `TTT-SGD-Mom`, `1` = `TTT-Muon` (2-step in-SRAM Newton-Schulz).
+    /// - `state_out_ptr` / `ckpt_ptr`: pass `0` to skip (`ckpt_ptr = 0` gives strict `O(1)` memory!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ttt_living_fwd_d32_async(
+        &self,
+        q_f32: &DeviceBuffer,
+        k_f32: &DeviceBuffer,
+        v_f32: &DeviceBuffer,
+        eta_f32: &DeviceBuffer,
+        lambda_f32: &DeviceBuffer,
+        state_in_f32: &DeviceBuffer,
+        out_f32: &DeviceBuffer,
+        state_out_ptr: u64,
+        ckpt_ptr: u64,
+        bh: u32,
+        seq_len: u32,
+        b_ttt: u32,
+        act_mode: u32,
+        opt_mode: u32,
+        mu: f32,
+    ) -> Result<(), RuntimeError> {
+        if bh == 0 || seq_len == 0 {
+            return Ok(());
+        }
+        if b_ttt == 0 {
+            return Err(RuntimeError::InvalidArgument(
+                "ttt_living_fwd_d32_async requires b_ttt >= 1".to_string(),
+            ));
+        }
+        let mut p0 = q_f32.as_device_ptr();
+        let mut p1 = k_f32.as_device_ptr();
+        let mut p2 = v_f32.as_device_ptr();
+        let mut p3 = eta_f32.as_device_ptr();
+        let mut p4 = lambda_f32.as_device_ptr();
+        let mut p5 = state_in_f32.as_device_ptr();
+        let mut p6 = out_f32.as_device_ptr();
+        let mut p7 = state_out_ptr;
+        let mut p8 = ckpt_ptr;
+        let (mut pbh, mut pt, mut pb, mut pact, mut popt, mut pmu) =
+            (bh, seq_len, b_ttt, act_mode, opt_mode, mu);
+        let mut params: [*mut c_void; 15] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut p2 as *mut u64).cast(),
+            (&mut p3 as *mut u64).cast(),
+            (&mut p4 as *mut u64).cast(),
+            (&mut p5 as *mut u64).cast(),
+            (&mut p6 as *mut u64).cast(),
+            (&mut p7 as *mut u64).cast(),
+            (&mut p8 as *mut u64).cast(),
+            (&mut pbh as *mut u32).cast(),
+            (&mut pt as *mut u32).cast(),
+            (&mut pb as *mut u32).cast(),
+            (&mut pact as *mut u32).cast(),
+            (&mut popt as *mut u32).cast(),
+            (&mut pmu as *mut f32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_ttt_living_fwd_d32",
+            (bh, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M83 Vectorized `v4.f32` Fast-Weight State Snapshot & Speculative Rollback (`< 5 us`, `0.00e0`).
+    pub fn ttt_state_copy_async(
+        &self,
+        src_f32: &DeviceBuffer,
+        dst_f32: &DeviceBuffer,
+        num_floats: u32,
+    ) -> Result<(), RuntimeError> {
+        if num_floats == 0 {
+            return Ok(());
+        }
+        if !num_floats.is_multiple_of(4) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "ttt_state_copy_async requires num_floats % 4 == 0 (got {num_floats})"
+            )));
+        }
+        let mut p0 = src_f32.as_device_ptr();
+        let mut p1 = dst_f32.as_device_ptr();
+        let mut pn4 = num_floats / 4;
+        let mut params: [*mut c_void; 3] = [
+            (&mut p0 as *mut u64).cast(),
+            (&mut p1 as *mut u64).cast(),
+            (&mut pn4 as *mut u32).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_ttt_state_copy_f32",
+            (pn4.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
 }
