@@ -146,14 +146,17 @@ jobs:
           --test m52_loader_pack_serve
           --test m56_universal_model_zoo
           --test m61_metal4_codegen
+          --test v101_reality_contact
+          --test m67_roofline_llm_and_pack
 
-      - name: Run CPU-compatible M62-M64 SPIR-V, PipeLink & Language 2.0 tests
+      - name: Run CPU-compatible M62-M72 SPIR-V, PipeLink, Language 2.0 & SoloZeRO CPU Optim tests
         shell: bash
         run: |
           set -euo pipefail
           cargo test -p strata-cli --test m62_spirv_and_cpu m62_cli_compile_spirv_and_run_cpu_and_multicore_simd_perf
           cargo test -p strata-cli --test m63_evolve_pipelink_fences m63_pipelink_
           cargo test -p strata-cli --test m64_lang2_and_doctor m64_lang2_
+          cargo test -p strata-cli --test m72_solo_zero_training m72_cpu_async_optim_avx2_fp32_and_int8_philox_sr_parity
 
       - name: Build CLI, LSP, Serving Engine & C-ABI cdylib
         run: cargo build -p strata-cli -p strata-lsp -p strata-serve -p strata-py
@@ -173,6 +176,8 @@ jobs:
           "$STRATA" check examples/dinov3_block_native.str
           "$STRATA" check examples/hybrid_moe_block_native.str
           "$STRATA" check examples/qwen4_decode_native.str
+          "$STRATA" check examples/oversized_virtualized.str
+          "$STRATA" ir examples/oversized_virtualized.str > /dev/null
           "$STRATA" ir examples/matmul.str > /dev/null
           "$STRATA" run examples/matmul.str --device cpu > /dev/null
           "$STRATA" grad examples/autodiff_mlp.str --fn mlp_loss --vram-cap 300 > /dev/null
@@ -223,6 +228,6 @@ jobs:
           PY
 
           python tools/headless_cloud.py --local-check --dry-run
-          python tools/bench_qwen4_cloud.py --local-check --dry-run
+          python tools/bench_qwen4_cloud.py --suite singularity --local-check --dry-run
           python tools/bench_macos_metal4.py --local-check --dry-run
-          python tools/strata_cloud_arena.py --local-check --dry-run
+          python tools/strata_cloud_arena.py --suite singularity --local-check --dry-run

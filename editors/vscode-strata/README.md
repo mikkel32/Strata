@@ -2,7 +2,7 @@
 
 Official self-contained Visual Studio Code extension for **Strata (`.str`)** providing:
 
-- Full TextMate syntax highlighting for memory tiers (`HBM`, `SRAM`, `TMEM`, `REG`), sub-byte types (`t1.58`, `u2`, `fp4`, `bf16`, `f32`, `i32`), `Jagged` routed tensors, `@step` / `@megakernel` annotations, and Strata ops.
+- Full TextMate syntax highlighting for memory tiers (`HBM`, `SRAM`, `TMEM`, `REG`), sub-byte types (`t1.58`, `u2`, `fp4`, `fp8`, `bf16`, `f32`, `i32`), `Jagged` routed tensors, `@step` / `@megakernel` / `@target` / `@vram_budget` annotations, and Strata ops.
 - Live compiler diagnostics, inferred tensor/roofline hover cards, go-to-definition (including `use std::...` jumps), and canonical formatting (`strata fmt`) powered by `strata-lsp` over a zero-dependency JSON-RPC 2.0 stdio client (`out/extension.js`).
 
 ## Build & Install Locally
@@ -13,7 +13,7 @@ Official self-contained Visual Studio Code extension for **Strata (`.str`)** pro
    ```
 2. Install the packaged extension in VS Code:
    ```bash
-   code --install-extension dist/strata-lang-1.0.0.vsix
+   code --install-extension dist/strata-lang-1.1.0.vsix
    ```
 
 ## Settings

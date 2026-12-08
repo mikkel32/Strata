@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest commit on `main` and the latest tagged release (`1.0.x`).
+Security fixes are applied to the latest commit on `main` and the latest tagged release (`1.1.x`).
 
 ## Safety Boundary
 
