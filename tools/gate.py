@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 129
+TOTAL_STEPS = 131
 
 
 def check_no_stubs() -> bool:
@@ -1202,6 +1202,24 @@ def main() -> int:
         (
             f"[123/{TOTAL_STEPS}] M72 Live RTX 2070 SUPER Strata-SoloZeRO: 20-Step 12L Exact Parity (<=1e-4) & Live 1.63B-in-8GB Training",
             [torch_python, "bench/suites/race_m72_solo_zero.py"],
+        ),
+        (
+            f"[124/{TOTAL_STEPS}] M73 Strata-BitTune Fused DoRA 6-Arch (sm_75..sm_100a) 0-Spill ELF64 CUBINs",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m73_bittune_cubins",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[125/{TOTAL_STEPS}] M73 Live RTX 2070 SUPER Training Singularity: BitTune Gradcheck (4.7x vs PEFT), Real Qwen2.5-1.5B (<2.1GB), 7.0B LayerPipe (<6.5GB) & 1.57B BasisMoE+DeltaNet",
+            [torch_python, "bench/train_singularity_1b.py"],
         ),
     ]
 

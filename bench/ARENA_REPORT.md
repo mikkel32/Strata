@@ -282,3 +282,12 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 | **M72-A Exact Parity (12L × 20 steps)** | Reversible Transformer, `K=4`, FP32 AVX2 CPU AdamW | In-VRAM FP32 AdamW (`5.75744 -> 0.98558`) | **`5.75744 -> 0.98558`** (`max_loss_diff = 2.384e-7`) | **`max_weight_diff = 8.641e-6`** (`<= 1e-4`), `avx2 = true`, **`0 B` aliased** | **EXACT PARITY** |
 | **M72-B Oversized 1.63B Full Training** | `24L × D=2048 × I=8192` (`1,627,488,256` distinct params), `K=8`, 8-bit Philox-SR AVX2+F16C | **INSTANT OOM (`22.27 GiB` allocated on `8.00 GiB` GPU!)** | **`1.197 GiB` peak VRAM**, **`524.3 tok/s`**, loss **`8.530 -> 4.933`** (`0` NaNs!) | **`100.0%` PCIe hide**, **`95.3%` CPU-optim overlap**, **`0 B` aliased** | **`18.6×` less VRAM** |
 | **Native Rust `SoloZeroSlabRuntime`** | `16L × 4M = 64M` params, 2-slot static GPU slab | — | **`64.0 MiB` peak VRAM**, **`116.3 ms/step`** | **`0` mid-step `cuMemAlloc`**, **`95.0%` CPU overlap**, **`0 B` aliased** | **0-ALLOC PASS** |
+
+### Milestone 73 — Training Singularity II: `Strata-BitTune` DoRA & Real-Data 1.5B/7B Proofs (Live RTX 2070 SUPER, `0 B` Aliased)
+
+| Proof / Workload | Model & Topology | Baseline / Budget | Strata M73 Live Measured | Quality / Integrity | Result |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **M73-0 Fused DoRA vs PEFT** | `[256, 4096] -> 11008`, `r=16`, FP16 Fwd+Bwd | PEFT DoRA: `12.908 ms` (`805.7 MiB`) | **`2.741 ms` (`182.2 MiB`)** | `gradcheck` **PASSED** (`fwd=9.54e-7`, `bwd<=1.91e-6`), 6-arch 0-spill | **`4.71×` faster, `4.42×` less VRAM** |
+| **Proof A1: Real `Qwen2.5-1.5B-Instruct`** | Real `model.safetensors`, 28L `W4` + DoRA (`8.39M`) | Cap: `< 2.1 GiB` VRAM | **`1.041 GiB` peak VRAM** (`3.90s` / 8 steps) | Real-text loss **`8.8188 -> 4.9117`**, `0` NaNs, **`0 B` aliased** | **`2.0×` under cap** |
+| **Proof A2: Distinct `7.01B` `LayerPipe`+`BitTune`** | `32L × D=4096 × I=11008` (`7.013B` W4 + `88.2M` DoRA) | Cap: `< 6.5 GiB` VRAM | **`1.999 GiB` peak VRAM** (`6.43s` / 4 steps) | Monotonic loss **`9.7095 -> 5.1093`**, `0` NaNs, **`0 B` aliased** | **`3.25×` under cap** |
+| **Proof B: `1.57B` Native `BasisMoE`+DeltaNet** | `20L × 16E` (`1.570B` params), `SoloZeRO` + Reversible | Cap: `< 6.5 GiB` VRAM | **`1.311 GiB` peak VRAM**, `94.1%` CPU overlap | Held-out val PPL **`4174.99 -> 3153.86`**, `0` NaNs, **`0 B` aliased** | **`4.96×` under cap** |

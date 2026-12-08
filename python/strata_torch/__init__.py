@@ -106,6 +106,13 @@ if TORCH_OPS_REGISTERED:
         SoloZeroStepStats,
         SoloZeroTrainer,
     )
+    from .bittune import (
+        StrataBitTuneConfig,
+        StrataBitTuneLinear,
+        dora_fused_linear,
+        pack_w4_group32,
+        unpack_w4_group32,
+    )
     from . import compiler_backend, diffusion
     from .compiler_backend import (
         StrataCompileReport,
@@ -316,6 +323,11 @@ if TORCH_OPS_REGISTERED:
         "SoloZeroConfig",
         "SoloZeroStepStats",
         "SoloZeroTrainer",
+        "StrataBitTuneConfig",
+        "StrataBitTuneLinear",
+        "dora_fused_linear",
+        "pack_w4_group32",
+        "unpack_w4_group32",
         "StrataVideoDiT",
         "StrataVideoDiTBlock",
         "StrataCompileReport",

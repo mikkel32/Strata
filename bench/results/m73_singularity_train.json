@@ -1,0 +1,68 @@
+{
+  "milestone": "M73",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "bittune_gradcheck_and_peft_race": {
+    "gradcheck_passed": true,
+    "fwd_max_err": 9.5367431640625e-07,
+    "bwd_max_err": 1.9073486328125e-06,
+    "peft_dora_ms": 12.90819091796875,
+    "strata_bittune_ms": 2.7414527893066407,
+    "speedup_vs_peft": 4.708522053824406,
+    "peft_peak_mib": 805.70361328125,
+    "strata_peak_mib": 182.17724609375
+  },
+  "proof_a1_real_qwen25_1_5b_bittune": {
+    "model": "Qwen2.5-1.5B-Instruct (real safetensors)",
+    "num_layers": 28,
+    "base_params": 1322778624,
+    "trainable_dora_params": 8393728,
+    "losses": [
+      8.81879711151123,
+      7.743448257446289,
+      7.0096893310546875,
+      6.562346935272217,
+      6.169763088226318,
+      5.686800956726074,
+      5.258726119995117,
+      4.911672592163086
+    ],
+    "peak_vram_gib": 1.0410242080688477,
+    "train_seconds": 3.898871300043538,
+    "aliased_bytes": 0
+  },
+  "proof_a2_distinct_7b_bittune_layerpipe": {
+    "model": "Distinct-32L 7.01B Qwen/Llama-Topology (LayerPipe W4 + Strata-BitTune DoRA)",
+    "num_layers": 32,
+    "base_params": 7012876288,
+    "trainable_dora_params": 88211456,
+    "losses": [
+      9.709514617919922,
+      7.770749568939209,
+      5.540730953216553,
+      5.109272003173828
+    ],
+    "peak_vram_gib": 1.9987759590148926,
+    "train_seconds": 6.432859799824655,
+    "aliased_bytes": 0
+  },
+  "proof_b_1_5b_basismoe_deltanet_pretrain": {
+    "model": "1.57B Native Strata-BasisMoE + Gated DeltaNet (SoloZeRO + Reversible)",
+    "total_params": 1570062336,
+    "num_layers": 20,
+    "num_experts": 16,
+    "basis_rank": 256,
+    "train_losses": [
+      8.32316279411316,
+      8.058859467506409,
+      7.804797410964966,
+      7.897181987762451,
+      7.2833040952682495
+    ],
+    "val_loss_start": 8.336868286132812,
+    "val_loss_end": 8.056382179260254,
+    "val_ppl_start": 4174.9943589436125,
+    "val_ppl_end": 3153.859371754558,
+    "peak_vram_gib": 1.3111615180969238,
+    "aliased_bytes": 0
+  }
+}

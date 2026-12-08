@@ -29,6 +29,7 @@ use strata_runtime::{CompiledFusedModule, CuStream, CudaSession};
 use strata_syntax::parse_with_imports;
 use strata_types::check_program;
 
+mod bittune_ffi;
 mod memory_ffi;
 mod qwen4_ffi;
 mod solo_zero_ffi;
@@ -46,6 +47,7 @@ pub(crate) struct StrataPyState {
     pub(crate) prefetchers: ManuallyDrop<HashMap<u64, AsyncPciePrefetcher>>,
     pub(crate) offloaders: ManuallyDrop<HashMap<u64, AsyncActivationOffloader>>,
     pub(crate) cpu_optim_pools: ManuallyDrop<HashMap<u64, AsyncCpuOptimPool>>,
+    pub(crate) bittune_mod: ManuallyDrop<Option<bittune_ffi::LoadedBitTune>>,
     pub(crate) next_handle: u64,
     pub(crate) kernels: ManuallyDrop<GpuKernelLib<'static>>,
     pub(crate) session_ptr: *mut CudaSession,
@@ -69,6 +71,7 @@ impl Drop for StrataPyState {
             ManuallyDrop::drop(&mut self.prefetchers);
             ManuallyDrop::drop(&mut self.offloaders);
             ManuallyDrop::drop(&mut self.cpu_optim_pools);
+            ManuallyDrop::drop(&mut self.bittune_mod);
             ManuallyDrop::drop(&mut self.kernels);
             if !self.session_ptr.is_null() {
                 drop(Box::from_raw(self.session_ptr));
@@ -142,6 +145,7 @@ fn init_state_internal(device_ordinal: i32) -> Result<StrataPyState, String> {
         prefetchers: ManuallyDrop::new(HashMap::new()),
         offloaders: ManuallyDrop::new(HashMap::new()),
         cpu_optim_pools: ManuallyDrop::new(HashMap::new()),
+        bittune_mod: ManuallyDrop::new(None),
         next_handle: 1,
         kernels: ManuallyDrop::new(kernels),
         session_ptr,

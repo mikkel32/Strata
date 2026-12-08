@@ -1206,6 +1206,23 @@ class StrataLib:
         c.strata_py_cpu_optim_free.argtypes = [_C_U64]
         c.strata_py_cpu_optim_free.restype = _C_I32
 
+        # Milestone 73: Strata-BitTune Zero-Spill Fused DoRA Kernels
+        c.strata_py_bittune_dora_row_norm_f32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_bittune_dora_row_norm_f32.restype = _C_I32
+
+        c.strata_py_bittune_dora_epilogue_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_bittune_dora_epilogue_fwd.restype = _C_I32
+
+        c.strata_py_bittune_dora_epilogue_bwd_f32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_bittune_dora_epilogue_bwd_f32.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

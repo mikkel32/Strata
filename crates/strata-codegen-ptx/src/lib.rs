@@ -1,6 +1,7 @@
 mod emit_adamw_ema;
 mod emit_basis_moe;
 mod emit_bitplane_gemm;
+mod emit_bittune;
 mod emit_chunked_ce;
 mod emit_compiled_tc;
 mod emit_convnext;
@@ -79,6 +80,7 @@ use strata_types::{MemoryTier, ReduceKind, ValueType};
 pub use emit_adamw_ema::emit_adamw_ema_only_ptx;
 pub use emit_basis_moe::emit_basis_moe_only_ptx;
 pub use emit_bitplane_gemm::emit_bitplane_gemm_only_ptx;
+pub use emit_bittune::emit_bittune_only_ptx;
 pub use emit_convnext::emit_convnext_only_ptx;
 pub use emit_decode_megakernel::emit_decode_megakernel_only_ptx;
 pub use emit_decode_sampler::emit_decode_sampler_only_ptx;

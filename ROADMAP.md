@@ -433,3 +433,10 @@ Strata is developed in strict vertical phases. Each phase must satisfy all exit 
   - **Live RTX 2070 SUPER Proof (`m72_solo_zero_training.rs`, `race_m72_solo_zero.py`, `bench/results/m72_solo_zero.json`):**
     - **M72-A (20-Step 12L Parity vs In-VRAM PyTorch FP32 AdamW):** `max_loss_diff = 2.384e-7`, **`max_weight_diff = 8.641e-6`** (`<= 1e-4`), `5.75744 -> 0.98558`, `0 B` aliased.
     - **M72-B (Live `1.627B` Full-Parameter Training in 8 GB VRAM):** PyTorch AdamW OOMed at **`22.27 GiB`**; `Strata-SoloZeRO` trained **`1,627,488,256` distinct params (`0 B` aliased)** in **`1.197 GiB` peak VRAM**, monotonic loss drop `8.53011 -> 4.93321` (`0` NaNs), **`100.0%` PCIe hide**, **`95.3%` CPU-optim overlap**, **`524.3 tok/s`**!
+- [x] **Milestone 73 — Training Singularity II: `Strata-BitTune` (Real 1.5B/7B Oversized Fine-Tuning in 8 GB) & Native 1.5B `BasisMoE` Pretraining:**
+  - Built 4 zero-spill 6-arch (`sm_75..sm_100a`) Fused DoRA PTX kernels (`crates/strata-codegen-ptx/src/emit_bittune.rs`, `crates/strata-runtime/src/bittune_ops.rs`, `crates/strata-py/src/bittune_ffi.rs`) + `python/strata_torch/bittune.py` (`StrataBitTuneLinear`, `dora_fused_linear`, `pack_w4_group32`) + `bench/train_singularity_1b.py`.
+  - **Live RTX 2070 SUPER Proof (`m73_bittune_cubins.rs`, `bench/train_singularity_1b.py`, `bench/results/m73_singularity_train.json`):**
+    - `torch.autograd.gradcheck` **PASSED** (`<= 1.91e-6`), **`4.71×` faster** & **`4.42×` less VRAM** than PyTorch PEFT DoRA (`2.741 ms` vs `12.908 ms`).
+    - **Proof A1 (Real `Qwen2.5-1.5B-Instruct`, `0 B` aliased):** **`1.041 GiB`** peak VRAM (`< 2.1 GiB`), real-text loss **`8.8188 -> 4.9117`** (`0` NaNs).
+    - **Proof A2 (Distinct `7.01B` `LayerPipe` + `Strata-BitTune`, `0 B` aliased):** **`1.999 GiB`** peak VRAM (`< 6.5 GiB`), real-text loss **`9.7095 -> 5.1093`** (`0` NaNs).
+    - **Proof B (`1.57B` Native `Strata-BasisMoE` + Gated DeltaNet Pretraining, `0 B` aliased):** **`1.311 GiB`** peak VRAM (`< 6.5 GiB`), held-out val PPL **`4174.99 -> 3153.86`** (`0` NaNs)!
