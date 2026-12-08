@@ -100,6 +100,12 @@ if TORCH_OPS_REGISTERED:
         strata_zip_gemv,
     )
     from .reversible import ReversibleCouplingBlock, ReversibleStack
+    from .solo_zero import (
+        AsyncCpuOptimHandle,
+        SoloZeroConfig,
+        SoloZeroStepStats,
+        SoloZeroTrainer,
+    )
     from . import compiler_backend, diffusion
     from .compiler_backend import (
         StrataCompileReport,
@@ -306,6 +312,10 @@ if TORCH_OPS_REGISTERED:
         "StrataZipTensor",
         "ReversibleCouplingBlock",
         "ReversibleStack",
+        "AsyncCpuOptimHandle",
+        "SoloZeroConfig",
+        "SoloZeroStepStats",
+        "SoloZeroTrainer",
         "StrataVideoDiT",
         "StrataVideoDiTBlock",
         "StrataCompileReport",

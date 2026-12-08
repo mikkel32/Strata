@@ -20,6 +20,7 @@ use strata_ir::{Module, lower_program};
 use strata_opt::TcFusionConfig;
 use strata_runtime::async_prefetch::AsyncPciePrefetcher;
 use strata_runtime::bitcos::BitcosBlockedMoE;
+use strata_runtime::cpu_async_optim::AsyncCpuOptimPool;
 use strata_runtime::executor::{CompiledZeroCopyAutograd, run_compiled_f32_zero_copy};
 use strata_runtime::gpu_ops::GpuKernelLib;
 use strata_runtime::offload::AsyncActivationOffloader;
@@ -30,6 +31,7 @@ use strata_types::check_program;
 
 mod memory_ffi;
 mod qwen4_ffi;
+mod solo_zero_ffi;
 mod vision_ffi;
 
 struct CompiledStrModule {
@@ -43,6 +45,7 @@ pub(crate) struct StrataPyState {
     pub(crate) vram_arenas: ManuallyDrop<HashMap<u64, VramArena>>,
     pub(crate) prefetchers: ManuallyDrop<HashMap<u64, AsyncPciePrefetcher>>,
     pub(crate) offloaders: ManuallyDrop<HashMap<u64, AsyncActivationOffloader>>,
+    pub(crate) cpu_optim_pools: ManuallyDrop<HashMap<u64, AsyncCpuOptimPool>>,
     pub(crate) next_handle: u64,
     pub(crate) kernels: ManuallyDrop<GpuKernelLib<'static>>,
     pub(crate) session_ptr: *mut CudaSession,
@@ -65,6 +68,7 @@ impl Drop for StrataPyState {
             ManuallyDrop::drop(&mut self.vram_arenas);
             ManuallyDrop::drop(&mut self.prefetchers);
             ManuallyDrop::drop(&mut self.offloaders);
+            ManuallyDrop::drop(&mut self.cpu_optim_pools);
             ManuallyDrop::drop(&mut self.kernels);
             if !self.session_ptr.is_null() {
                 drop(Box::from_raw(self.session_ptr));
@@ -137,6 +141,7 @@ fn init_state_internal(device_ordinal: i32) -> Result<StrataPyState, String> {
         vram_arenas: ManuallyDrop::new(HashMap::new()),
         prefetchers: ManuallyDrop::new(HashMap::new()),
         offloaders: ManuallyDrop::new(HashMap::new()),
+        cpu_optim_pools: ManuallyDrop::new(HashMap::new()),
         next_handle: 1,
         kernels: ManuallyDrop::new(kernels),
         session_ptr,

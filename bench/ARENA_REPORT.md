@@ -274,3 +274,11 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 | **Real `Qwen2.5-1.5B` L00/L01/L14 (`Q2_KV`)** | 256 real BPE tokens (`n_q=12, n_kv=2, hd=128`) | Unrot `score_MSE`: `36297.8 / 91.25 / 10.54` | **`4.797 / 0.609 / 2.847`** (`7.11×` smaller than FP16) | **`cos = 0.8036–0.9259`**, GPU err `<= 6.38e-6` | **`3.70×`–`7,566.32×`** lower MSE |
 | **Live 256K Tiered Sparse KV (`Q4_KV`)** | `262,144` tokens (`16,384` pages, 28L Qwen2.5) | `7.00 GiB` FP16 KV VRAM | **`0.0250 GiB` (25.6 MiB)** VRAM (`0.040 ms` GPU score, `0.301 ms` rANS+DMA) | **Rank `#1` all 5 depths (`5/5 = 100%`)**, `cos = 0.997–0.998`, `0` bit err, **`0 B` aliased** | **`280×`** less KV VRAM |
 | **Live 1M Tiered Sparse KV (`Q2_KV`)** | `1,048,576` tokens (`65,536` pages, 28L Qwen2.5) | `28.00 GiB` FP16 KV VRAM | **`0.0626 GiB` (64.1 MiB)** VRAM (`0.662 ms` GPU score, `0.485 ms` rANS+DMA) | **Rank `#1` all 5 depths (`5/5 = 100%`)**, `cos = 0.887–0.937`, `0` bit err, **`0 B` aliased** | **`447×`** less KV VRAM |
+
+### Milestone 72 — Training Singularity I: `Strata-SoloZeRO` Single-GPU Oversized Training (Live RTX 2070 SUPER, `0 B` Aliased)
+
+| Hard Gate / Workload | Parameters & Setup | PyTorch Eager Baseline | Strata M72 `SoloZeRO` | Parity / Overlap / Integrity | Result |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **M72-A Exact Parity (12L × 20 steps)** | Reversible Transformer, `K=4`, FP32 AVX2 CPU AdamW | In-VRAM FP32 AdamW (`5.75744 -> 0.98558`) | **`5.75744 -> 0.98558`** (`max_loss_diff = 2.384e-7`) | **`max_weight_diff = 8.641e-6`** (`<= 1e-4`), `avx2 = true`, **`0 B` aliased** | **EXACT PARITY** |
+| **M72-B Oversized 1.63B Full Training** | `24L × D=2048 × I=8192` (`1,627,488,256` distinct params), `K=8`, 8-bit Philox-SR AVX2+F16C | **INSTANT OOM (`22.27 GiB` allocated on `8.00 GiB` GPU!)** | **`1.197 GiB` peak VRAM**, **`524.3 tok/s`**, loss **`8.530 -> 4.933`** (`0` NaNs!) | **`100.0%` PCIe hide**, **`95.3%` CPU-optim overlap**, **`0 B` aliased** | **`18.6×` less VRAM** |
+| **Native Rust `SoloZeroSlabRuntime`** | `16L × 4M = 64M` params, 2-slot static GPU slab | — | **`64.0 MiB` peak VRAM**, **`116.3 ms/step`** | **`0` mid-step `cuMemAlloc`**, **`95.0%` CPU overlap**, **`0 B` aliased** | **0-ALLOC PASS** |

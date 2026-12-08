@@ -1181,6 +1181,31 @@ class StrataLib:
         ]
         c.strata_py_dit_video_flash_attn_f16.restype = _C_I32
 
+        # Milestone 72: Strata-SoloZeRO Zero-GPU-Time Async Multi-Core AVX2+FMA CPU Optimizer
+        c.strata_py_cpu_optim_create.argtypes = [
+            _C_SIZE, _C_U32, _C_SIZE, ctypes.POINTER(_C_U64),
+        ]
+        c.strata_py_cpu_optim_create.restype = _C_I32
+
+        c.strata_py_cpu_optim_register_layer.argtypes = [
+            _C_U64, _C_SIZE, _C_U64, _C_U64, _C_U32, _C_U64, _C_SIZE,
+        ]
+        c.strata_py_cpu_optim_register_layer.restype = _C_I32
+
+        c.strata_py_cpu_optim_submit_layer.argtypes = [
+            _C_U64, _C_SIZE, _C_U64, _C_F32, _C_F32, _C_F32, _C_F32, _C_F32, _C_F32,
+        ]
+        c.strata_py_cpu_optim_submit_layer.restype = _C_I32
+
+        c.strata_py_cpu_optim_wait_layer.argtypes = [_C_U64, _C_SIZE]
+        c.strata_py_cpu_optim_wait_layer.restype = _C_I32
+
+        c.strata_py_cpu_optim_wait_all_json.argtypes = [_C_U64, ctypes.c_void_p, _C_SIZE]
+        c.strata_py_cpu_optim_wait_all_json.restype = _C_I32
+
+        c.strata_py_cpu_optim_free.argtypes = [_C_U64]
+        c.strata_py_cpu_optim_free.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

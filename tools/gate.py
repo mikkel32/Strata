@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 127
+TOTAL_STEPS = 129
 
 
 def check_no_stubs() -> bool:
@@ -1184,6 +1184,24 @@ def main() -> int:
                 "--",
                 "--test-threads=1",
             ],
+        ),
+        (
+            f"[122/{TOTAL_STEPS}] M72 Native Rust Strata-SoloZeRO & AVX2+FMA+F16C Async CPU Optimizer (0 Alloc, 0 B Aliased)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m72_solo_zero_training",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[123/{TOTAL_STEPS}] M72 Live RTX 2070 SUPER Strata-SoloZeRO: 20-Step 12L Exact Parity (<=1e-4) & Live 1.63B-in-8GB Training",
+            [torch_python, "bench/suites/race_m72_solo_zero.py"],
         ),
     ]
 

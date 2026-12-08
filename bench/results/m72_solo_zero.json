@@ -1,0 +1,94 @@
+{
+  "milestone": "M72",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "hard_gate_m72_a_parity": {
+    "num_layers": 12,
+    "steps": 20,
+    "super_microbatches": 4,
+    "ref_loss_start": 5.757439136505127,
+    "ref_loss_end": 0.9855754226446152,
+    "solo_zero_loss_start": 5.757439136505127,
+    "solo_zero_loss_end": 0.9855754226446152,
+    "max_loss_diff": 2.384185791015625e-07,
+    "max_weight_diff": 8.64081084728241e-06,
+    "used_avx2": true,
+    "aliased_bytes": 0
+  },
+  "hard_gate_m72_b_1_6b_training": {
+    "total_params": 1627488256,
+    "num_layers": 24,
+    "d_model": 2048,
+    "d_inter": 8192,
+    "super_microbatches": 8,
+    "tokens_per_step": 2048,
+    "pytorch_oom_logged": true,
+    "pytorch_oom_msg": "CUDA out of memory. Tried to allocate 64.00 MiB. GPU 0 has a total capacity of 8.00 GiB of which 0 bytes is free. Of the allocated memory 22.27 GiB is allocated by PyTorch, and 270.34 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)",
+    "losses": [
+      8.530105113983154,
+      6.338103413581848,
+      5.036057233810425,
+      4.933209598064423
+    ],
+    "peak_vram_gib": 1.1966137886047363,
+    "mean_step_wall_ms": 3906.2747751013376,
+    "tokens_per_sec": 524.2846747632776,
+    "mean_pcie_hide_pct": 99.99068576032073,
+    "mean_cpu_optim_overlap_pct": 95.34535,
+    "aliased_bytes": 0,
+    "used_avx2": true,
+    "steps": [
+      {
+        "step": 1,
+        "loss": 8.530105113983154,
+        "step_wall_ms": 4037.7718000672758,
+        "pcie_h2d_mib": 6016.3671875,
+        "pcie_d2h_mib": 6144.375,
+        "pcie_hide_pct": 99.98998208857411,
+        "cpu_optim_ms": 2475.7242,
+        "gpu_optim_stall_ms": 138.0367,
+        "cpu_optim_overlap_pct": 94.4244,
+        "peak_vram_gib": 1.1673130989074707,
+        "has_nan": false
+      },
+      {
+        "step": 2,
+        "loss": 6.338103413581848,
+        "step_wall_ms": 3979.190800106153,
+        "pcie_h2d_mib": 6016.3671875,
+        "pcie_d2h_mib": 6144.375,
+        "pcie_hide_pct": 99.99063629777388,
+        "cpu_optim_ms": 2287.3446,
+        "gpu_optim_stall_ms": 96.6655,
+        "cpu_optim_overlap_pct": 95.7739,
+        "peak_vram_gib": 1.1966137886047363,
+        "has_nan": false
+      },
+      {
+        "step": 3,
+        "loss": 5.036057233810425,
+        "step_wall_ms": 3797.2509001847357,
+        "pcie_h2d_mib": 6016.3671875,
+        "pcie_d2h_mib": 6144.375,
+        "pcie_hide_pct": 99.99040623315415,
+        "cpu_optim_ms": 2288.2251,
+        "gpu_optim_stall_ms": 97.3423,
+        "cpu_optim_overlap_pct": 95.7459,
+        "peak_vram_gib": 1.1966137886047363,
+        "has_nan": false
+      },
+      {
+        "step": 4,
+        "loss": 4.933209598064423,
+        "step_wall_ms": 3810.885600047186,
+        "pcie_h2d_mib": 6016.3671875,
+        "pcie_d2h_mib": 6144.375,
+        "pcie_hide_pct": 99.99171842178082,
+        "cpu_optim_ms": 2294.8503,
+        "gpu_optim_stall_ms": 104.7085,
+        "cpu_optim_overlap_pct": 95.4372,
+        "peak_vram_gib": 1.1966137886047363,
+        "has_nan": false
+      }
+    ]
+  }
+}
