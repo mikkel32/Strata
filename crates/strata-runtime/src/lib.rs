@@ -1397,6 +1397,27 @@ impl DeviceBuffer {
         })
     }
 
+    /// Asynchronously fill `count` 32-bit words with `value` via CUDA's hardware DMA memset engine.
+    ///
+    /// # Safety
+    /// `ptr` must point to at least `count * 4` writable device bytes on `stream`.
+    pub unsafe fn memset_d32_raw_async(
+        &self,
+        ptr: CuDevicePtr,
+        value: u32,
+        count: usize,
+        stream: CuStream,
+    ) -> Result<bool, RuntimeError> {
+        if count == 0 {
+            return Ok(true);
+        }
+        let Some(f) = self.session.api.cu_memset_d32_async else {
+            return Ok(false);
+        };
+        check_cu("cuMemsetD32Async", unsafe { f(ptr, value, count, stream) })?;
+        Ok(true)
+    }
+
     pub fn copy_to_host_u8(&self, len: usize) -> Result<Vec<u8>, RuntimeError> {
         if len > self.bytes {
             return Err(RuntimeError::InvalidArgument(

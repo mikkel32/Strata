@@ -665,3 +665,9 @@ from .invented_mixer import (  # noqa: E402
     StrataInventedMixer,
     invented_mixer_core,
 )
+from .alchemy import (  # noqa: E402
+    LUT_VQ_FORMATS,
+    StrataLutVqLinear,
+    lut_vq_linear,
+    pack_lut_codes_gpu,
+)

@@ -66,3 +66,24 @@ Every scientific discovery, null result, failure diagnosis, bug caught on live R
   - **Stage 3 (8-Layer Scale Transfer, `L = 8, D = 256, 6.42M` params, 3 seeds):**
     - **`StrataInventedMixer` v1:** **`LM = 3.88600`** (`[4.0031, 3.8432, 3.8117]`), **`MQAR = 1.09084 (49.81%)`** — **beats `GatedDeltaNet` (`3.91374`, `43.1%`) on ALL 3/3 LM seeds AND `+6.7%` MQAR recall**, and **crushes `FlashAttention4` (`4.31796`, `32.0%`) by `-0.432` nats LM & `+17.8%` MQAR recall** with strict $O(T)$ time & $O(1)$ decode state (`32 KiB/layer`)!
   - **Stage 4:** `6/6` SM targets (`sm_75..sm_100a`) **`0` spills** (`max_regs = 88`), `strata check std/invented/mixer_v1.str` PASS.
+
+---
+
+## Milestone 80 — Sub-1-Bit LUT-Native Codebook Compute (`0.50–0.75 bpw`)
+
+### Iteration 1 — Per-CTA Fused SRAM-LUT & Diagnosis of `64×` Redundant LUT Recomputation
+- **Setup:** Implemented `crates/strata-opt/src/lut_vq.rs` (`#![forbid(unsafe_code)]`) and `crates/strata-codegen-ptx/src/emit_lut_vq.rs` covering all 3 sub-1-bit formats (`0.50 bpw g=16/K=256`, `0.67 bpw g=12/K=256`, `0.75 bpw g=8/K=64` exact 6-bit packed `[G_16, 3, N]`) with `0%` dead centroids via K-Means/EMA revitalization, exact GPU-vs-CPU parity (`<= 1.05e-6`), atomic-free STE backward (`<= 2.68e-7`), and `0 B` spills across all 6 SM targets (`48` regs).
+- **Falsification Finding:** Iteration 1 (`N_TILE = 64` rows/CTA -> `64` CTAs each rebuilding `s_lut[16][256]` per K-tile) ran `4096 × 4096 M=1` decode in **`122.32 us` (`274.3 GB/s` effective FP16 BW)** — failing our `>= 1,500 GB/s` gate.
+- **Root Cause Diagnosis:** Recomputing `LUT` independently inside all `64` CTAs burned `67.1M` FMAs (`64×` redundant work) and `3,072` CTA barriers while each thread only executed 4 LUT gather-adds per tile (`96%` compute overhead!).
+
+### Iteration 2 — 2-Stage L2-Pinned LUT Build + Direct L2 Gather (`3.70×` Speedup, Still L2-Sector Limited)
+- **Refinement:** Split `build_lut` (computing `LUT[M, G, K_cb]` ONCE = `1.05M` FMAs) from zero-barrier `gather_u8`/`gather_u6`, jumping `122.32 us -> 33.06 us` (`1,015.1 GB/s`, `3.70×` faster). Adding `v4.f32` L2->SRAM staging (`N_TILE = 128`) improved slightly to `29.98 us` (`1,119.1 GB/s`).
+- **Root Cause Diagnosis:** Gathering random `u8` codes from global/L2 caused 32-sector cache-line amplification per warp, while staging `s_lut` across `32` CTAs still paid `8.2 MiB` redundant L2->SRAM copies + inter-kernel drain!
+
+### Iteration 3 — Single-Kernel K-Inverted SRAM-LUT (`B_TILE = 16, N_SPLIT = 4`, Staggered `N`, `cuMemsetD32Async`) -> **`2,044–2,064 GB/s`**!
+- **Algorithmic Breakthrough:** Inverted the CTA grid so each CTA owns a unique K-slice (`16` blocks for `M=1` `u8`, `4` blocks × `M_SUB = 4` tokens for `M >= 2`, `16` blocks for `u6`), builds `s_lut` **ONCE** (`16 KiB` SRAM, ONE `bar.sync 0`, `0` global LUT buffer!), and streams all `N` rows in **staggered `n` order** (`0` atomic cache-line collisions, `4×` fewer `red.global.add.f32`, hardware `cuMemsetD32Async` zeroing), executing purely multiplication-free `ld.shared.f32 + add.f32` from `14 TB/s` SRAM!
+- **Live RTX 2070 SUPER Measured Outcome (`bench/results/m80_lut_vq.json`):**
+  - **`M = 1` (`4096 × 4096`):** **`0.50 bpw = 16.42 us`** (**`4.92×` vs FP16 cuBLAS `80.79 us`**, **`3.03×` vs Tensor-Core W4A16 `49.82 us`**, **`2,044.0 GB/s` effective FP16 BW** = **`5.42×` physical `377 GB/s` GDDR6!**); **`0.75 bpw (6-bit) = 16.26 us` (`4.97×` FP16, `3.06×` W4A16, `2,063.5 GB/s` eff!)**.
+  - **`M = 2` (`4096 × 4096`):** **`0.50 bpw = 18.33 us`** (**`5.58×` vs FP16 `102.20 us`**, **`2.84×` vs W4A16 `52.05 us`**, `1,830.5 GB/s` eff); **`0.75 bpw = 16.55 us` (`6.18×` FP16, `3.15×` W4A16, `2,027.7 GB/s` eff!)**.
+  - **`M = 4` (`4096 × 4096`):** **`0.50 bpw = 27.26 us`** (`3.83×` FP16, `1.85×` W4A16); **`0.75 bpw = 25.13 us`** (`4.16×` FP16, `2.01×` W4A16).
+  - **Verification:** Live CUDA `torch.autograd.gradcheck` **PASS** on `(X, Codebook, RowScales)` across all 3 formats; `0%` dead centroids verified with forced-collapse revitalization; `6/6` SM targets (`sm_75..sm_100a`) **`48` regs, `0 B` spills**; Rust GPU-vs-CPU parity `<= 9.54e-7` fwd / `<= 2.68e-7` `dX` / `<= 1.04e-7` `dC`.

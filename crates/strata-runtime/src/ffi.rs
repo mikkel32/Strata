@@ -117,6 +117,8 @@ pub type FnCuMemcpyDtoHAsync =
     unsafe extern "system" fn(*mut c_void, CuDevicePtr, usize, CuStream) -> CuResult;
 pub type FnCuMemcpyDtoDAsync =
     unsafe extern "system" fn(CuDevicePtr, CuDevicePtr, usize, CuStream) -> CuResult;
+pub type FnCuMemsetD32Async =
+    unsafe extern "system" fn(CuDevicePtr, c_uint, usize, CuStream) -> CuResult;
 pub type FnCuStreamCreate = unsafe extern "system" fn(*mut CuStream, c_uint) -> CuResult;
 pub type FnCuStreamCreateWithPriority =
     unsafe extern "system" fn(*mut CuStream, c_uint, c_int) -> CuResult;
@@ -288,6 +290,7 @@ pub struct CudaApi {
     pub cu_memcpy_htod_async: FnCuMemcpyHtoDAsync,
     pub cu_memcpy_dtoh_async: FnCuMemcpyDtoHAsync,
     pub cu_memcpy_dtod_async: FnCuMemcpyDtoDAsync,
+    pub cu_memset_d32_async: Option<FnCuMemsetD32Async>,
     pub cu_stream_create: FnCuStreamCreate,
     pub cu_stream_create_with_priority: Option<FnCuStreamCreateWithPriority>,
     pub cu_ctx_get_stream_priority_range: Option<FnCuCtxGetStreamPriorityRange>,
@@ -405,6 +408,12 @@ impl CudaApi {
                         c"cuMemcpyDtoDAsync_v2",
                         Some(c"cuMemcpyDtoDAsync"),
                     )?,
+                    cu_memset_d32_async: load_fn(
+                        lib,
+                        c"cuMemsetD32Async_v2",
+                        Some(c"cuMemsetD32Async"),
+                    )
+                    .ok(),
                     cu_stream_create: load_fn(lib, c"cuStreamCreate", None)?,
                     cu_stream_create_with_priority: load_fn(
                         lib,

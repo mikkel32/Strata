@@ -7,7 +7,7 @@ use std::slice;
 
 use strata_codegen_ptx::{
     InventedOptPtxSpec, PtxTarget, emit_invented_mixer_only_ptx, emit_invented_opt_only_ptx,
-    emit_specialized_invented_opt_ptx,
+    emit_lut_vq_only_ptx, emit_specialized_invented_opt_ptx,
 };
 use strata_invent::{
     CautionRule, KeyNormRule, LocalMixRule, MixerEquation, MixerEquationGenerator,
@@ -15,6 +15,7 @@ use strata_invent::{
     OptStateMode, PrecondRule, TrustRule, WeightDecayMode, compile_mixer_equation_str,
     compile_opt_equation_str,
 };
+use strata_opt::{pack_lut_codes_u6_coalesced, pack_lut_codes_u8_coalesced};
 use strata_runtime::parse_ptxas_log;
 
 use crate::{raw_stream, with_state};
@@ -535,4 +536,187 @@ pub unsafe extern "C" fn strata_py_export_mixer_str(
         return -5;
     }
     0
+}
+
+/// M80 Sub-1-Bit LUT-Native Multiplication-Free SRAM Gather-Add Forward (`0.50 / 0.67 / 0.75 bpw`).
+///
+/// # Safety
+/// All non-zero GPU pointers must be valid allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_lut_vq_fwd(
+    x_ptr: u64,
+    codes_ptr: u64,
+    cb_ptr: u64,
+    scales_ptr: u64,
+    y_ptr: u64,
+    y_unscaled_ptr: u64,
+    m: u32,
+    n: u32,
+    k: u32,
+    g_dim: u32,
+    is_u6: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x_ptr, 1) };
+        let bc = unsafe { s.borrow_device_ptr(codes_ptr, 1) };
+        let bcb = unsafe { s.borrow_device_ptr(cb_ptr, 1) };
+        let bs = unsafe { s.borrow_device_ptr(scales_ptr, 1) };
+        let by = unsafe { s.borrow_device_ptr(y_ptr, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.lut_vq_fwd_async(
+            &bx,
+            &bc,
+            &bcb,
+            &bs,
+            &by,
+            y_unscaled_ptr,
+            m,
+            n,
+            k,
+            g_dim,
+            is_u6 != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M80 Atomic-Free Global STE Backward for Sub-1-Bit LUT-VQ (`dX`, `dC`).
+///
+/// # Safety
+/// All GPU pointers must be valid allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_lut_vq_bwd(
+    x_ptr: u64,
+    dy_ptr: u64,
+    codes_ptr: u64,
+    cb_ptr: u64,
+    scales_ptr: u64,
+    dx_ptr: u64,
+    dc_ptr: u64,
+    gcode_scratch_ptr: u64,
+    m: u32,
+    n: u32,
+    k: u32,
+    g_dim: u32,
+    is_u6: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x_ptr, 1) };
+        let bdy = unsafe { s.borrow_device_ptr(dy_ptr, 1) };
+        let bc = unsafe { s.borrow_device_ptr(codes_ptr, 1) };
+        let bcb = unsafe { s.borrow_device_ptr(cb_ptr, 1) };
+        let bs = unsafe { s.borrow_device_ptr(scales_ptr, 1) };
+        let bdx = unsafe { s.borrow_device_ptr(dx_ptr, 1) };
+        let bdc = unsafe { s.borrow_device_ptr(dc_ptr, 1) };
+        let bgc = unsafe { s.borrow_device_ptr(gcode_scratch_ptr, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.lut_vq_bwd_async(
+            &bx,
+            &bdy,
+            &bc,
+            &bcb,
+            &bs,
+            &bdx,
+            &bdc,
+            &bgc,
+            m,
+            n,
+            k,
+            g_dim,
+            is_u6 != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M80 Pack row-major `u8` codes `[N, G]` into GPU-coalesced `[G_quad, N]` (`is_u6==0`) or
+/// exact 6-bit `[G_16, 3, N]` (`is_u6==1`) `u32` buffer on CPU.
+///
+/// # Safety
+/// `indices_ptr` must hold `rows * num_blocks` bytes and `out_packed_ptr` must hold at least
+/// `out_capacity_u32` `u32` elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_lut_vq_pack_codes(
+    indices_ptr: *const u8,
+    rows: u32,
+    num_blocks: u32,
+    is_u6: u32,
+    out_packed_ptr: *mut u32,
+    out_capacity_u32: u32,
+) -> i32 {
+    if indices_ptr.is_null() || out_packed_ptr.is_null() {
+        return -1;
+    }
+    let r = rows as usize;
+    let g = num_blocks as usize;
+    let idx = unsafe { slice::from_raw_parts(indices_ptr, r * g) };
+    let packed = if is_u6 != 0 {
+        pack_lut_codes_u6_coalesced(idx, r, g)
+    } else {
+        pack_lut_codes_u8_coalesced(idx, r, g)
+    };
+    if packed.len() > out_capacity_u32 as usize {
+        return -2;
+    }
+    let out = unsafe { slice::from_raw_parts_mut(out_packed_ptr, packed.len()) };
+    out.copy_from_slice(&packed);
+    packed.len() as i32
+}
+
+/// M80 6-Arch (`sm_75..sm_100a`) real NVIDIA `cuLink*` ELF64 CUBIN spill audit for all LUT-VQ kernels.
+///
+/// # Safety
+/// `out_regs` and `out_spills` must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_audit_lut_vq_6arch(
+    out_regs: *mut u32,
+    out_spills: *mut u32,
+) -> i32 {
+    if out_regs.is_null() || out_spills.is_null() {
+        return -1;
+    }
+    with_state(|st| {
+        let s = st.session();
+        let targets = [
+            PtxTarget::Sm75,
+            PtxTarget::Sm80,
+            PtxTarget::Sm89,
+            PtxTarget::Sm90,
+            PtxTarget::Sm90a,
+            PtxTarget::Sm100a,
+        ];
+        let mut max_regs = 0u32;
+        let mut total_spills = 0u32;
+        for &target in &targets {
+            let ptx = emit_lut_vq_only_ptx(target).map_err(|e| e.to_string())?;
+            let (cubin, log) = s
+                .compile_ptx_for_target_with_opts(&ptx, target, None)
+                .map_err(|e| e.to_string())?;
+            if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
+                return Err(format!("non-ELF LUT-VQ CUBIN for {}", target.sm_str()));
+            }
+            let st_l = parse_ptxas_log(&log);
+            max_regs = max_regs.max(st_l.max_registers);
+            total_spills = total_spills
+                .saturating_add(st_l.max_lmem_bytes)
+                .saturating_add(st_l.total_spill_stores)
+                .saturating_add(st_l.total_spill_loads)
+                .saturating_add(st_l.max_stack_frame_bytes);
+        }
+        unsafe {
+            *out_regs = max_regs;
+            *out_spills = total_spills;
+        }
+        Ok(())
+    })
 }

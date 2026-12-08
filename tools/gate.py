@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 145
+TOTAL_STEPS = 147
 
 
 def check_no_stubs() -> bool:
@@ -157,7 +157,9 @@ def check_python_baselines() -> bool:
         "bench/genesis_corpus.py",
         "bench/invent_optimizer_arena.py",
         "bench/invent_block_arena.py",
+        "bench/m80_lut_vq_arena.py",
         "python/strata_torch/invented_mixer.py",
+        "python/strata_torch/alchemy.py",
     ]
     for rel in scripts:
         p = ROOT / rel
@@ -1339,6 +1341,24 @@ def main() -> int:
         (
             f"[139/{TOTAL_STEPS}] M79 Live RTX 2070 SUPER 110-Block Mixer Arena (Gradcheck, 3-Seed & 8L Transfer vs DeltaNet/FA4)",
             [torch_python, "bench/invent_block_arena.py"],
+        ),
+        (
+            f"[140/{TOTAL_STEPS}] M80 Sub-1-Bit LUT-VQ (0.50/0.67/0.75 bpw), 6-Arch 0-Spill CUBINs & Live GPU Fwd/Bwd Parity",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m80_lut_vq",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[141/{TOTAL_STEPS}] M80 Live RTX 2070 SUPER 4096^2 Sub-1-Bit LUT-VQ Arena (Gradcheck, 0% Dead & >2,000 GB/s Eff BW)",
+            [torch_python, "bench/m80_lut_vq_arena.py"],
         ),
     ]
 

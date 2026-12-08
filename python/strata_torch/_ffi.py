@@ -1278,6 +1278,29 @@ class StrataLib:
         ]
         c.strata_py_export_mixer_str.restype = _C_I32
 
+        # Milestone 80: Sub-1-Bit LUT-Native Codebook Compute (0.50-0.75 bpw)
+        c.strata_py_lut_vq_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_lut_vq_fwd.restype = _C_I32
+
+        c.strata_py_lut_vq_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_lut_vq_bwd.restype = _C_I32
+
+        c.strata_py_lut_vq_pack_codes.argtypes = [
+            ctypes.c_void_p, _C_U32, _C_U32, _C_U32, ctypes.c_void_p, _C_U32,
+        ]
+        c.strata_py_lut_vq_pack_codes.restype = _C_I32
+
+        c.strata_py_audit_lut_vq_6arch.argtypes = [
+            ctypes.POINTER(_C_U32), ctypes.POINTER(_C_U32),
+        ]
+        c.strata_py_audit_lut_vq_6arch.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

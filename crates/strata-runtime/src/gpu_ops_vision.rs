@@ -3727,4 +3727,206 @@ impl<'a> GpuKernelLib<'a> {
             &mut params,
         )
     }
+
+    /// M80 Sub-1-Bit LUT-Native Multiplication-Free K-Inverted SRAM Gather-Add Forward (`0.50 / 0.67 / 0.75 bpw`).
+    ///
+    /// Executes our Single-Kernel K-Inverted SRAM-LUT algorithm (`1.00x` exact zero-redundant LUT
+    /// compute, ZERO global LUT buffer, ONE `bar.sync 0`, `M_SUB = 4` code-sharing over `14 TB/s` SRAM!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn lut_vq_fwd_async(
+        &self,
+        x_f32: &DeviceBuffer,
+        codes_u32: &DeviceBuffer,
+        codebook_f32: &DeviceBuffer,
+        scales_f32: &DeviceBuffer,
+        y_f32: &DeviceBuffer,
+        y_unscaled_ptr: u64,
+        m: u32,
+        n: u32,
+        k: u32,
+        g_dim: u32,
+        is_u6: bool,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || n == 0 || k == 0 {
+            return Ok(());
+        }
+        if is_u6 {
+            if g_dim != 8 || !k.is_multiple_of(8) {
+                return Err(RuntimeError::InvalidArgument(format!(
+                    "lut_vq_fwd u6 requires g_dim=8 and K%8==0, got g_dim={g_dim}, K={k}"
+                )));
+            }
+        } else if (g_dim != 12 && g_dim != 16) || !k.is_multiple_of(g_dim) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "lut_vq_fwd u8 requires g_dim in {{12,16}} and K%g_dim==0, got g_dim={g_dim}, K={k}"
+            )));
+        }
+        let g_blocks = k / g_dim;
+        let mn = m.saturating_mul(n);
+        let stream = self.active_stream();
+        // Use hardware DMA `cuMemsetD32Async` (~0.4 us) instead of launching a separate zero kernel!
+        let zeroed_y =
+            unsafe { y_f32.memset_d32_raw_async(y_f32.as_device_ptr(), 0, mn as usize, stream)? };
+        if !zeroed_y {
+            self.fill_f32(y_f32, 0.0, mn)?;
+        }
+        if y_unscaled_ptr != 0 {
+            let zeroed_yu =
+                unsafe { y_f32.memset_d32_raw_async(y_unscaled_ptr, 0, mn as usize, stream)? };
+            if !zeroed_yu {
+                // SAFETY: caller guarantees `y_unscaled_ptr` points to >= `m * n` f32s on active stream.
+                let yu_buf = unsafe {
+                    self.session
+                        .borrow_device_ptr(y_unscaled_ptr, (mn as usize) * 4)
+                };
+                self.fill_f32(&yu_buf, 0.0, mn)?;
+            }
+        }
+
+        let mut p0 = x_f32.as_device_ptr();
+        let mut p1 = codes_u32.as_device_ptr();
+        let mut p2 = codebook_f32.as_device_ptr();
+        let mut p3 = scales_f32.as_device_ptr();
+        let mut p4 = y_f32.as_device_ptr();
+        let mut p5 = y_unscaled_ptr;
+        let (mut pm, mut pn, mut pgb, mut pgd) = (m, n, g_blocks, g_dim);
+        if is_u6 {
+            let mut params: [*mut c_void; 9] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pgb as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_lut_vq_kinv_u6_f32",
+                (g_blocks.div_ceil(16), m.div_ceil(4), 1),
+                (256, 1, 1),
+                &mut params,
+            )
+        } else if m == 1 {
+            // Ultra-fast M=1 K-Inverted B_TILE=16, N_SPLIT=4 kernel (4x fewer atomics, 0 collisions!)
+            let n_split: u32 = if n >= 1024 { 4 } else { 1 };
+            let mut n_chunk = n.div_ceil(n_split);
+            let mut params: [*mut c_void; 10] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pgb as *mut u32).cast(),
+                (&mut pgd as *mut u32).cast(),
+                (&mut n_chunk as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_lut_vq_kinv16_m1_u8_f32",
+                (g_blocks.div_ceil(16), n_split, 1),
+                (256, 1, 1),
+                &mut params,
+            )
+        } else {
+            let mut params: [*mut c_void; 10] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pgb as *mut u32).cast(),
+                (&mut pgd as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_lut_vq_kinv_u8_f32",
+                (g_blocks.div_ceil(4), m.div_ceil(4), 1),
+                (256, 1, 1),
+                &mut params,
+            )
+        }
+    }
+
+    /// M80 Atomic-Free Global STE Backward for Sub-1-Bit LUT-VQ: computes exact `dX [M, K]` and
+    /// `dC [K_cb, g_dim]` using SRAM-privatized `G_code [M, G, K_cb]` (0 global atomics!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn lut_vq_bwd_async(
+        &self,
+        x_f32: &DeviceBuffer,
+        dy_f32: &DeviceBuffer,
+        codes_u32: &DeviceBuffer,
+        codebook_f32: &DeviceBuffer,
+        scales_f32: &DeviceBuffer,
+        dx_f32: &DeviceBuffer,
+        dc_f32: &DeviceBuffer,
+        gcode_scratch_f32: &DeviceBuffer,
+        m: u32,
+        n: u32,
+        k: u32,
+        g_dim: u32,
+        is_u6: bool,
+    ) -> Result<(), RuntimeError> {
+        if m == 0 || n == 0 || k == 0 {
+            return Ok(());
+        }
+        let g_blocks = k / g_dim;
+        let k_cb: u32 = if is_u6 { 64 } else { 256 };
+        // Pass 1: SRAM-privatized G_code[m, b, c] + exact STE dX[m, b*g_dim..+g_dim]
+        {
+            let mut p0 = dy_f32.as_device_ptr();
+            let mut p1 = codes_u32.as_device_ptr();
+            let mut p2 = codebook_f32.as_device_ptr();
+            let mut p3 = scales_f32.as_device_ptr();
+            let mut p4 = dx_f32.as_device_ptr();
+            let mut p5 = gcode_scratch_f32.as_device_ptr();
+            let (mut pm, mut pn, mut pgb, mut pgd, mut pkc, mut pu6) =
+                (m, n, g_blocks, g_dim, k_cb, u32::from(is_u6));
+            let mut params: [*mut c_void; 12] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut p3 as *mut u64).cast(),
+                (&mut p4 as *mut u64).cast(),
+                (&mut p5 as *mut u64).cast(),
+                (&mut pm as *mut u32).cast(),
+                (&mut pn as *mut u32).cast(),
+                (&mut pgb as *mut u32).cast(),
+                (&mut pgd as *mut u32).cast(),
+                (&mut pkc as *mut u32).cast(),
+                (&mut pu6 as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_lut_vq_bwd_gcode_dx_f32",
+                (g_blocks, m, 1),
+                (256, 1, 1),
+                &mut params,
+            )?;
+        }
+        // Pass 2: Atomic-free dC[c, j] = sum_{m, b} G_code[m, b, c] * X[m, b*g_dim + j]
+        {
+            let mut p0 = x_f32.as_device_ptr();
+            let mut p1 = gcode_scratch_f32.as_device_ptr();
+            let mut p2 = dc_f32.as_device_ptr();
+            let (mut ptmb, mut pgd, mut pkc) = (m.saturating_mul(g_blocks), g_dim, k_cb);
+            let mut params: [*mut c_void; 6] = [
+                (&mut p0 as *mut u64).cast(),
+                (&mut p1 as *mut u64).cast(),
+                (&mut p2 as *mut u64).cast(),
+                (&mut ptmb as *mut u32).cast(),
+                (&mut pgd as *mut u32).cast(),
+                (&mut pkc as *mut u32).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_lut_vq_bwd_dc_f32",
+                (k_cb, 1, 1),
+                (256, 1, 1),
+                &mut params,
+            )
+        }
+    }
 }

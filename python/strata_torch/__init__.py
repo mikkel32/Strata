@@ -86,10 +86,12 @@ if TORCH_OPS_REGISTERED:
         StrataGatedRecurrence,
         StrataInventedMixer,
         StrataJaggedTernaryMoE,
+        StrataLutVqLinear,
         StrataRMSNorm,
         StrataTernaryLinear,
         accelerate,
         invented_mixer_core,
+        lut_vq_linear,
     )
     from .basis_moe import (
         StrataBasisMoE,
@@ -284,7 +286,9 @@ if TORCH_OPS_REGISTERED:
         "StrataMultiCropPatchify",
         "StrataInventedMixer",
         "StrataInventedOptimizer",
+        "StrataLutVqLinear",
         "invented_mixer_core",
+        "lut_vq_linear",
         "StrataLion",
         "StrataMuon",
         "StrataRMSNorm",

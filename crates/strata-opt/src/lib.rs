@@ -3,6 +3,7 @@ pub mod bitplane;
 pub mod evolve;
 pub mod fuse_gpu;
 pub mod hot_neuron;
+pub mod lut_vq;
 pub mod passes;
 pub mod pipelink;
 pub mod quantizer;
@@ -31,6 +32,11 @@ pub use evolve::{
 };
 pub use hot_neuron::{
     HotNeuronPlan, SplitHotColdFfnWeights, calibrate_hot_neurons, split_ffn_weights_hot_cold,
+};
+pub use lut_vq::{
+    LutVqFormat, LutVqQuantizedMatrix, lut_vq_bwd_cpu, lut_vq_matmul_cpu,
+    pack_lut_codes_u6_coalesced, pack_lut_codes_u8_coalesced, quantize_weight_lut_vq,
+    unpack_lut_code_u6,
 };
 pub use pipelink::{
     LinkedMegakernelGroup, PipeLinkError, PipeLinkPlan, PipeStage, TileContract, TileLayout,

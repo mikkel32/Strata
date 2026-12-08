@@ -39,6 +39,7 @@ mod emit_koleo;
 mod emit_llm_decode;
 mod emit_llm_decode_g32;
 mod emit_llm_decode_v2;
+mod emit_lut_vq;
 mod emit_megakernel;
 mod emit_mma;
 mod emit_mma_splitk;
@@ -109,6 +110,7 @@ pub use emit_invented_opt::{
 pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
 pub use emit_koleo::emit_koleo_only_ptx;
 pub use emit_llm_decode::emit_llm_decode_only_ptx;
+pub use emit_lut_vq::emit_lut_vq_only_ptx;
 pub use emit_megakernel::{
     TASK_NO_DEP, TaskDesc, TaskGraphOp, emit_l2_pinned_megakernel_v2_ptx,
     emit_taskgraph_megakernel_ptx,
@@ -174,6 +176,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_invented_opt::emit_invented_opt_kernels(target, &mut out);
     out.push('\n');
     emit_invented_mixer::emit_invented_mixer_kernels(target, &mut out);
+    out.push('\n');
+    emit_lut_vq::emit_lut_vq_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

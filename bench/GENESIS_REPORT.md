@@ -57,4 +57,19 @@ $$S_t = \alpha_t S_{t-1} + \beta_t\, k_t \left(\frac{\tanh\bigl(1.25\,(v_t - S_{
 | **Stage 3: 8-Layer Scale Transfer MQAR Recall (`T=32`, 3 seeds)** | `43.1%` (`1.4132`) | `32.0%` (`1.4783`) | **`49.8%`** (**`1.0908`**) | **`+6.7%` vs DeltaNet & `+17.8%` vs FA4 ($O(1)$ state)** |
 | **Stage 4: 6-Arch CUBIN (`sm_75..sm_100a`) & Verified `.str`** | `0` spills | — | **`88 regs`, `0 B` spills** | **6/6 SM targets 0 spills + `std/invented/mixer_v1.str`** |
 
-*(Milestones 80–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
+---
+
+## Pillar 2 — Compute-for-Bandwidth Alchemy: Sub-1-Bit LUT-VQ & Procedural Weights (Milestones 80–82)
+
+### Milestone 80 — Sub-1-Bit LUT-Native Codebook Compute (`0.50–0.75 bpw`, `StrataLutVqLinear`)
+
+Using our **Single-Kernel K-Inverted Multiplication-Free SRAM-LUT** (`crates/strata-opt/src/lut_vq.rs`, `crates/strata-codegen-ptx/src/emit_lut_vq.rs`, `python/strata_torch/alchemy.py`), Strata shatters the RTX 2070 SUPER's `377 GB/s` GDDR6 memory wall by **`5.4×`** (`> 2,044 GB/s` effective FP16 weight bandwidth!) while passing live CUDA `torch.autograd.gradcheck` on `(X, Codebook, RowScales)` with `0%` dead centroids and `0 B` spills across all 6 NVIDIA SM targets:
+
+| `4096 × 4096` Decode Benchmark (`RTX 2070 SUPER`, `bench/results/m80_lut_vq.json`) | FP16 cuBLAS (`33.55 MB`) | Strata W4A16 TC PTX (`8.91 MB`) | **Strata LUT-VQ `0.50 bpw` (`1.06 MB`)** | **Strata LUT-VQ `0.75 bpw` 6-bit (`1.58 MB`)** | Speedup (`0.50` / `0.75` vs FP16 & W4A16) |
+|---|---:|---:|---:|---:|---|
+| **`M = 1` Decode** | `80.79 us` | `49.82 us` | **`16.42 us` (`2,044.0 GB/s` eff)** | **`16.26 us` (`2,063.5 GB/s` eff)** | **`4.92×` / `4.97×` FP16 · `3.03×` / `3.06×` W4** |
+| **`M = 2` Decode** | `102.20 us` | `52.05 us` | **`18.33 us` (`1,830.5 GB/s` eff)** | **`16.55 us` (`2,027.7 GB/s` eff)** | **`5.58×` / `6.18×` FP16 · `2.84×` / `3.15×` W4** |
+| **`M = 4` Decode** | `104.49 us` | `50.57 us` | **`27.26 us` (`1,230.9 GB/s` eff)** | **`25.13 us` (`1,335.2 GB/s` eff)** | **`3.83×` / `4.16×` FP16 · `1.85×` / `2.01×` W4** |
+| **Gradcheck / Parity / 6-Arch CUBINs** | — | — | **PASS (`9.54e-7` Fwd, `2.68e-7` dX, `5.96e-8` dC)** | **PASS (`7.15e-7` Fwd, `1.94e-7` dX, `1.04e-7` dC)** | **`48 regs`, `0 B` spills (`sm_75..sm_100a`), `0%` dead** |
+
+*(Milestones 81–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
