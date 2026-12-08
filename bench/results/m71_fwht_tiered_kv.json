@@ -70,9 +70,9 @@
     "needles_retrieved": 5,
     "needles_tested": 5,
     "retrieval_accuracy_pct": 100.00,
-    "mean_summary_score_ms": 0.0423,
-    "mean_decompress_and_dma_ms": 0.3000,
-    "mean_paged_attn_ms": 1.1365,
+    "mean_summary_score_ms": 0.0457,
+    "mean_decompress_and_dma_ms": 3.2674,
+    "mean_paged_attn_ms": 1.1555,
     "aliased_bytes": 0
   },
   "tiered_1m_q2": {
@@ -89,9 +89,9 @@
     "needles_retrieved": 5,
     "needles_tested": 5,
     "retrieval_accuracy_pct": 100.00,
-    "mean_summary_score_ms": 0.1454,
-    "mean_decompress_and_dma_ms": 0.4247,
-    "mean_paged_attn_ms": 2.2683,
+    "mean_summary_score_ms": 0.1426,
+    "mean_decompress_and_dma_ms": 3.2627,
+    "mean_paged_attn_ms": 1.9115,
     "aliased_bytes": 0
   }
 }

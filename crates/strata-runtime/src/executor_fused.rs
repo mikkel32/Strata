@@ -62,6 +62,53 @@ pub struct CompiledFusedModule {
 }
 
 impl CompiledFusedModule {
+    /// Plan arbitrary-DAG GPU fusion for `module`, assemble via NVIDIA `cuLink*` into an ELF64
+    /// CUBIN, audit exact register usage & stack/local-memory spills, and load the verified CUBIN.
+    ///
+    /// Returns `(module, max_regs, total_spill_bytes)`.
+    pub fn compile_audited(
+        session: &CudaSession,
+        module: &Module,
+        target: PtxTarget,
+    ) -> Result<(Self, u32, u32), RuntimeError> {
+        let cfg = TcFusionConfig::default();
+        let plans = plan_module_gpu_fusion_with_config(module, &cfg).map_err(|e| {
+            RuntimeError::InvalidArgument(format!("GPU fusion planning failed: {e}"))
+        })?;
+        let ptx_source = emit_fused_plans_ptx(&plans, target)
+            .map_err(|e| RuntimeError::InvalidArgument(format!("fused PTX emit failed: {e}")))?;
+        let (loaded, max_regs, spills) = match &ptx_source {
+            Some(ptx) => {
+                let (cubin, info_log) =
+                    session.compile_ptx_for_target_with_opts(ptx, target, None)?;
+                let stats = crate::parse_ptxas_log(&info_log);
+                let spills = stats
+                    .max_lmem_bytes
+                    .saturating_add(stats.total_spill_stores)
+                    .saturating_add(stats.total_spill_loads)
+                    .saturating_add(stats.max_stack_frame_bytes);
+                let loaded = if spills == 0 {
+                    Some(session.load_cubin(&cubin)?)
+                } else {
+                    None
+                };
+                (loaded, stats.max_registers, spills)
+            }
+            None => (None, 0, 0),
+        };
+        Ok((
+            Self {
+                plans,
+                ptx_source,
+                loaded,
+                funcs: RefCell::new(HashMap::new()),
+                tc_forced: false,
+            },
+            max_regs,
+            spills,
+        ))
+    }
+
     /// Plan arbitrary-DAG GPU fusion for `module` (`AutoBf16` TC policy), emit verified PTX, and JIT-load.
     pub fn compile(
         session: &CudaSession,

@@ -13,17 +13,17 @@
   },
   "strata": {
     "params_m": 131.82,
-    "step_ms": 218.35,
-    "images_per_sec": 36.64,
-    "crops_per_sec": 366.4,
+    "step_ms": 218.05,
+    "images_per_sec": 36.69,
+    "crops_per_sec": 366.9,
     "peak_vram_mib": 4115.0,
-    "last_loss": 22.9856
+    "last_loss": 22.9853
   },
   "pytorch": {
     "params_m": 131.82,
-    "step_ms": 439.18,
-    "images_per_sec": 18.22,
-    "crops_per_sec": 182.2,
+    "step_ms": 438.89,
+    "images_per_sec": 18.23,
+    "crops_per_sec": 182.3,
     "peak_vram_mib": 5985.7,
     "last_loss": 23.8414
   },
@@ -33,9 +33,9 @@
   "highres_512px_gram": {
     "batch": 16,
     "patches_per_img": 1024,
-    "strata_ms": 4.564,
-    "pytorch_ms": 21.536,
-    "speedup": 4.72,
+    "strata_ms": 4.594,
+    "pytorch_ms": 21.897,
+    "speedup": 4.77,
     "strata_vram_mib": 96.1,
     "pytorch_vram_mib": 432.1,
     "vram_reduction_x": 4.5

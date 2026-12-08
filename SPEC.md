@@ -1216,3 +1216,17 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **`Strata v1.1.0` Release Artifacts (`dist/`):**
   - Cleanly bumped all 15 workspace crates, `strata-torch`, VS Code extension (`strata-lang`), CLI (`strata`), and `strata-serve` to **`1.1.0`**.
   - Rebuilt, SHA-256 verified, and live-installed Windows `v1.1.0` artifacts in `dist/` (`strata.exe`, `strata-serve.exe`, `strata-lsp.exe`, `strata_py.dll`, `strata_torch-1.1.0-py3-none-win_amd64.whl` bundling all 18 Python modules including `solo_zero.py` and `bittune.py`, `strata-lang-1.1.0.vsix`, `SHA256SUMS.txt`).
+
+---
+
+## 11. Strata 2.0 (`v2.0.0`) — Project GENESIS
+
+### 11.1 `crates/strata-invent` Symbolic Mathematical Discovery & Millisecond GPU JIT Evaluator (Milestone 77)
+- **Pure-Safe Symbolic Math-AST Crate (`crates/strata-invent`, `#![forbid(unsafe_code)]`):**
+  - Defines typed `NodeId`/`ParamId`, exhaustive `UnaryMathOp`/`BinaryMathOp`/`StateMathOp`, `MathExpr`, and `InventGraph` (`ast.rs`) spanning `SequenceMixer`, `OptimizerRule`, and `TttPlasticity` domains.
+  - Implements bottom-up algebraic canonicalization (commutativity sorting, `x + 0`, `x * 1`, `x * 0`, `neg(neg(x))`, `fwht(fwht(x))` involution, constant folding, dead-node compaction), 128-bit structural FNV-1a hashing (`CanonicalHash`), and static stability contract verification (`verify_stability_contract`: rejecting `UnsafeExp`, `UnsafeDiv`, `declared_spectral_radius > 1.0`, out-of-domain params, depth `> 12`, ops `> 64`).
+  - Emits valid human-readable `.str` programs verified via `parse -> check_program -> lower_program -> strata_ir::verify` (`emit_str.rs`) and drives discovery with a 2D MAP-Elites `(step_us, memory_bytes)` archive and Thompson-Sampling Beta posterior over 5 AST mutation operators (`search.rs`).
+- **Millisecond 0-Spill GPU JIT Evaluator & `strata invent` CLI (`crates/strata-runtime/src/invent_jit.rs`, `crates/strata-cli/src/invent_cmd.rs`):**
+  - Reuses one `CudaSession` + one `GpuKernelLib` across candidates, running `.str -> TensorIR -> strata-autodiff VJP -> CompiledFusedModule::compile_audited (cuLink* 0-spill ELF64 CUBIN)` -> 3-step NaN/grad-health smoke -> hardware CUDA Graph micro-training on disjoint 75%/25% held-out real corpus tokens -> `Intelligence_Per_Joule = (baseline_val_loss - candidate_val_loss) / wall_clock_seconds`.
+  - Fixed `Op::Fwht` in `crates/strata-runtime/src/executor.rs` to allocate outputs through `BufferArena` (`self.alloc_buf`) for zero-alloc CUDA Graph capture.
+  - **Verified Live on RTX 2070 SUPER (`m77_strata_invent`, `strata invent --self-test`):** `64` distinct canonicalized mutated ASTs evaluated in **`5.58–5.61 s` (`87.1 ms/AST`)**, `63–64/64` 0-spill CUBINs, `4–5` MAP-Elites bins, held-out val loss improved **`4.76287 -> 4.22434`**, double-precision `f64` VJP parity **`4.68e-6 – 3.14e-5`** (`<= 1e-4`), GPU-vs-CPU parity **`2.38e-7 – 9.54e-7`**, **`0 B` VRAM delta**.

@@ -7,6 +7,7 @@ members = [
     "crates/strata-autodiff",
     "crates/strata-roofline",
     "crates/strata-opt",
+    "crates/strata-invent",
     "crates/strata-codegen-cpu",
     "crates/strata-codegen-metal",
     "crates/strata-codegen-ptx",
@@ -34,6 +35,7 @@ strata-ir = { path = "crates/strata-ir" }
 strata-autodiff = { path = "crates/strata-autodiff" }
 strata-roofline = { path = "crates/strata-roofline" }
 strata-opt = { path = "crates/strata-opt" }
+strata-invent = { path = "crates/strata-invent" }
 strata-codegen-cpu = { path = "crates/strata-codegen-cpu" }
 strata-codegen-metal = { path = "crates/strata-codegen-metal" }
 strata-codegen-ptx = { path = "crates/strata-codegen-ptx" }

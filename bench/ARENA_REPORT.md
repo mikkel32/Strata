@@ -318,3 +318,11 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 | **RTX 2070 SUPER (`sm_75`)** | `8 GiB` GDDR6 (`377 GB/s`), PCIe 3.0 x16 (`12.2 GB/s`) | Real `Qwen2.5-1.5B` **`239.4` raw / `480.6 tok/s` spec** (`KL=0.00327`); Distinct-40L `Qwen4-35B-A3B` **`51.9 / 163.0 / 197.7 tok/s`** (`0 B` aliased); 1M `FWHT`-KV (`0.0626 GiB`, 100% needle); **`1.63B` `SoloZeRO` (`1.197 GiB`)**, **`7.01B` `BitTune` (`1.999 GiB`)**, **`1.586B` `torch.compile` (`0.729 GiB`)** | **LIVE MEASURED (`137/137` gate green, `0 B` aliased)** |
 | **NVIDIA L4 (`sm_89`)** | `24 GiB` (`339 GB/s`), `48 MiB` L2 (`3,572 GB/s`), `242 TF/s` FP8 | `tools/strata_cloud_arena.py --profile l4 --suite singularity`: `manylinux` `v1.1.0` wheel + 7B–14B `SoloZeRO`/`BitTune` training + 70B `BitPlane`+`LayerPipe` inference + `Qwen4-35B-A3B` L2-persistent W4/W5 | **Turnkey Cloud Ready (`--local-check --dry-run` gated; `sm_89` 0-spill CUBINs verified)** |
 | **A100 / H100 / B200 / RTX 5090** | `32–192 GiB` (`1.79–8.0 TB/s`) | `tools/bench_qwen4_cloud.py --suite singularity`: Full resident `Qwen4-35B-A3B` + `BitPlane`/`DFlash 2` + `FWHT-KV` + `strata draft-fit` vs vLLM/`llama.cpp` | **Turnkey Cloud Ready (`sm_80/90/90a/100a` 0-spill CUBINs verified)** |
+
+---
+
+## Strata 2.0 (`v2.0.0-dev`) — Project GENESIS Live Silicon Progress (See [`bench/GENESIS_REPORT.md`](GENESIS_REPORT.md))
+
+| Milestone | Breakthrough | Live RTX 2070 SUPER Result | Integrity & Parity |
+|---|---|---|---|
+| **M77 `strata invent`** | `crates/strata-invent` + Millisecond 0-Spill GPU JIT Evaluator | **`64` distinct mutated ASTs in `5.58–5.61 s` (`87.1 ms/AST`)**, val loss **`4.76287 -> 4.22434`**, `4–5` MAP-Elites bins | **`#![forbid(unsafe_code)]`**, **`vjp_rel = 4.68e-6 – 3.14e-5`**, **`gpu_cpu = 2.38e-7 – 9.54e-7`**, **`0 B` VRAM delta** |

@@ -32,6 +32,7 @@ mod gpu_ops_vision;
 pub mod hetero_moe;
 pub mod hw_probe;
 pub mod integrity;
+pub mod invent_jit;
 pub mod json_mini;
 pub mod l2_persist;
 pub mod layer_pipe;

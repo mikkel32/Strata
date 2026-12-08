@@ -185,7 +185,7 @@ def _run_model_race(
     for p in cmp_model.parameters():
         p.grad = None
 
-    # 2. Symmetric ABBA paired timing (eliminates boost-clock drift!)
+    # 2. Per-iteration symmetric ABBA paired timing (eliminates transient WDDM/boost spikes!)
     def _ref_run(*xs):
         for p in ref_model.parameters():
             p.grad = None
@@ -196,13 +196,28 @@ def _run_model_race(
             p.grad = None
         return compiled(*xs)
 
-    ref_ms_1, ref_vram = _bench_fwd_bwd(_ref_run, make_inputs)
-    cmp_ms_1, cmp_vram = _bench_fwd_bwd(_cmp_run, make_inputs)
-    cmp_ms_2, _ = _bench_fwd_bwd(_cmp_run, make_inputs)
-    ref_ms_2, _ = _bench_fwd_bwd(_ref_run, make_inputs)
+    # Warmup & peak VRAM measurement
+    _, ref_vram = _bench_fwd_bwd(_ref_run, make_inputs, warmup=3, iters=2)
+    _, cmp_vram = _bench_fwd_bwd(_cmp_run, make_inputs, warmup=3, iters=2)
 
-    ref_ms = 0.5 * (ref_ms_1 + ref_ms_2)
-    cmp_ms = 0.5 * (cmp_ms_1 + cmp_ms_2)
+    ev_s = torch.cuda.Event(enable_timing=True)
+    ev_e = torch.cuda.Event(enable_timing=True)
+    ref_times: list[float] = []
+    cmp_times: list[float] = []
+    for _ in range(8):
+        for fn, bucket in ((_ref_run, ref_times), (_cmp_run, cmp_times), (_cmp_run, cmp_times), (_ref_run, ref_times)):
+            inps = make_inputs()
+            ev_s.record()
+            out = fn(*inps)
+            out.sum().backward()
+            ev_e.record()
+            ev_e.synchronize()
+            bucket.append(float(ev_s.elapsed_time(ev_e)))
+
+    ref_times.sort()
+    cmp_times.sort()
+    ref_ms = ref_times[len(ref_times) // 2]
+    cmp_ms = cmp_times[len(cmp_times) // 2]
     speedup = ref_ms / cmp_ms
     vram_ratio = ref_vram / max(cmp_vram, 0.1)
 

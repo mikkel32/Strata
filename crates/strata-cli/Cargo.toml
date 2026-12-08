@@ -15,6 +15,7 @@ strata-ir.workspace = true
 strata-autodiff.workspace = true
 strata-roofline.workspace = true
 strata-opt.workspace = true
+strata-invent.workspace = true
 strata-codegen-cpu.workspace = true
 strata-codegen-metal.workspace = true
 strata-codegen-ptx.workspace = true

@@ -31,6 +31,7 @@ dependencies = [
  "strata-codegen-metal",
  "strata-codegen-ptx",
  "strata-codegen-spirv",
+ "strata-invent",
  "strata-ir",
  "strata-opt",
  "strata-roofline",
@@ -75,6 +76,15 @@ version = "1.1.0"
 dependencies = [
  "strata-ir",
  "strata-opt",
+ "strata-types",
+]
+
+[[package]]
+name = "strata-invent"
+version = "1.1.0"
+dependencies = [
+ "strata-ir",
+ "strata-syntax",
  "strata-types",
 ]
 
@@ -135,6 +145,7 @@ dependencies = [
  "strata-autodiff",
  "strata-codegen-cpu",
  "strata-codegen-ptx",
+ "strata-invent",
  "strata-ir",
  "strata-opt",
  "strata-roofline",

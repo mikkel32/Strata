@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 137
+TOTAL_STEPS = 139
 
 
 def check_no_stubs() -> bool:
@@ -1273,6 +1273,24 @@ def main() -> int:
         (
             f"[131/{TOTAL_STEPS}] M76 Cloud Qwen4-35B/70B Singularity Runner (`tools/bench_qwen4_cloud.py --suite singularity --local-check --dry-run`)",
             [sys.executable, "tools/bench_qwen4_cloud.py", "--suite", "singularity", "--local-check", "--dry-run"],
+        ),
+        (
+            f"[132/{TOTAL_STEPS}] M77 Live RTX 2070 SUPER `strata-invent`: 64 Distinct Canonicalized ASTs <20s, 0-Spill CUBINs & Exact f64 VJP Parity",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m77_strata_invent",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[133/{TOTAL_STEPS}] M77 CLI `strata invent --self-test` (64-AST End-to-End MAP-Elites Discovery & 0 B VRAM Leak Check)",
+            ["cargo", "run", "--release", "-p", "strata-cli", "--", "invent", "--self-test"],
         ),
     ]
 

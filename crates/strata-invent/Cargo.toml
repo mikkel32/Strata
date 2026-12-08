@@ -1,0 +1,15 @@
+[package]
+name = "strata-invent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+strata-ir.workspace = true
+strata-syntax.workspace = true
+strata-types.workspace = true
+
+[lints]
+workspace = true

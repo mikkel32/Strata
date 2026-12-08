@@ -2293,14 +2293,14 @@ impl GpuFnCtx<'_, '_, '_> {
                     ));
                 };
                 let num_elems: usize = shape.iter().product();
-                let out_buf = k.session.alloc_bytes(num_elems * 4)?;
+                let out_buf = self.alloc_buf(num_elems * 4)?;
                 k.fwht_f32_async(&buf, &out_buf, num_elems as u32, *block_size)?;
                 *self.launches += 1;
                 Ok(GpuVal::F32 {
                     shape,
                     tier,
                     logical_dtype,
-                    buf: Rc::new(out_buf),
+                    buf: out_buf,
                 })
             }
             Op::MakeTuple { elements } => {
