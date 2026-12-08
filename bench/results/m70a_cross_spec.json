@@ -1,0 +1,9 @@
+{
+  "milestone": "M70-A",
+  "target_model": "Qwen2.5-1.5B-Instruct",
+  "draft_model": "Qwen2.5-0.5B-Instruct",
+  "parity_100pct": true,
+  "code_refactor": { "standalone_tps": 162.94, "cross_spec_tps": 436.35, "speedup": 2.678, "avg_al": 6.800, "prompt_lookup_steps": 12 },
+  "neural_rust": { "standalone_tps": 218.96, "cross_spec_tps": 204.41, "speedup": 0.934, "avg_al": 1.143 },
+  "creative_prose": { "standalone_tps": 226.86, "cross_spec_tps": 233.17, "ratio": 1.028, "raw_w1_steps": 63 }
+}

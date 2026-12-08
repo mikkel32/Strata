@@ -10,6 +10,7 @@ use strata_serve::http::serve_blocking;
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut model_path: Option<PathBuf> = None;
+    let mut draft_model_path: Option<PathBuf> = None;
     let mut host = "127.0.0.1".to_owned();
     let mut port: u16 = 8080;
     let mut spec_mode = ServeSpecMode::Auto;
@@ -38,6 +39,14 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 };
                 model_path = Some(PathBuf::from(val));
+                idx += 2;
+            }
+            "--draft-model" => {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("error: `--draft-model` requires a path to a `.stpk` draft bundle");
+                    return ExitCode::from(2);
+                };
+                draft_model_path = Some(PathBuf::from(val));
                 idx += 2;
             }
             "--host" => {
@@ -192,7 +201,12 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let engine = match StrataServeEngine::from_stpk_path(&model, spec_mode, max_batch) {
+    let engine = match StrataServeEngine::from_stpk_path_with_draft(
+        &model,
+        draft_model_path.as_deref(),
+        spec_mode,
+        max_batch,
+    ) {
         Ok(e) => Arc::new(e),
         Err(e) => {
             eprintln!("error loading `{}`: {e}", model.display());
@@ -272,7 +286,7 @@ fn print_usage() {
 strata-serve 1.0.1 (Strata 10.0 — Battle-Tested Universal Inference Server)
 
 USAGE:
-    strata-serve --model <model.stpk> [--host 127.0.0.1] [--port 8080]
+    strata-serve --model <model.stpk> [--draft-model <draft.stpk>] [--host 127.0.0.1] [--port 8080]
                  [--spec auto|dflash2|prompt-lookup|off] [--max-batch 64]
                  [--tp 1..8] [--ep 1..8] [--role monolithic|prefill|decode]
                  [--decode-worker <host:port>]

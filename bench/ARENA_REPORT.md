@@ -257,3 +257,11 @@ Initialized from **100% identical weights** (verified Step-0 parity: `kNN=21.9% 
 | **Distinct 4L × 14B FFN (`D=5120, I=13824`, `849.3M` params)** | Hot `4608` VRAM (`540 MiB`) + `strata-zip` `7680` (`1.447×` lossless) + AVX2 CPU `1536` | `7.27 tok/s` (`137.64 ms/tok`) | **`84.8 tok/s` (`11.79 ms/tok`, `AL=6.0`)** / **`226.3 tok/s` (`4.42 ms/tok`, `W=16`)** | **`1.811e-17`**, `0` rANS bit mismatches, **`0 B` aliased** | **`11.68×` (`AL=6.0`) / `31.14×` (`W=16`)** |
 | **Real `Qwen2.5-1.5B` Layer 0 FFN (`D=1536, I=8960`)** | Bijective Hot `3584` VRAM (`84.6%` energy) + AVX2 Cold `5376` | Unpermuted FP64 ref | Live GPU + AVX2 CPU Co-Exec | **`5.215e-8`**, `0` dropped neurons | Exact invariance |
 | **Async NVMe `.stpk` Streamer (`16 × 4 MiB = 64 MiB`)** | Win32 `FILE_FLAG_OVERLAPPED` -> 2-slot Pinned Ring -> Async GPU DMA | Sequential `File::read_exact` + H2D (`18.6–242.8 ms`) | **`19.1–21.5 ms`** (`3.13–3.55 GB/s`) | **`0` bitwise mismatches** | Up to **`12.72×`** cold overlap |
+
+### Milestone 70 — Real Cross-Model Speculative Engine (`0.5B -> 1.5B`) & On-Device `strata draft-fit` (Live RTX 2070 SUPER)
+
+| Workload / Engine | Configuration | Standalone Target | Strata Speculative | Parity / Acceptance | Live Speedup |
+| :--- | :--- | ---: | ---: | :--- | ---: |
+| **Cross-Model Spec (`Code Refactor`, 120 toks)** | Real `Qwen2.5-0.5B -> Qwen2.5-1.5B` + `SuffixTrie` + 4-Warp K-Split TC `verify_batch` | `165.0 tok/s` | **`435.2 tok/s`** (`AL = 6.32`) | **100% exact greedy** (`strata-serve --draft-model` verified) | **`2.64×`** |
+| **Cross-Model Spec (`Creative Prose`, 64 toks)** | Real `Qwen2.5-0.5B -> Qwen2.5-1.5B` (`AdaptiveSpecController` auto-`RawW1`) | `227.1 tok/s` | **`224.6 tok/s`** (`raw_w1_steps = 63`) | **100% exact greedy** (**0% prose regression!**) | **`0.99×`** |
+| **`strata draft-fit` Auto-Distiller (64 toks)** | `3.38 MiB` 1-layer Eagle-3/FR-Spec drafter (`rank=128, vs=192`) embedded in `.stpk` | `209.7 tok/s` | **`330.7 tok/s`** (`AL = 5.33`) | **100% exact greedy**, **`62.2%`** live accept (`51/82`) | **`1.58×`** |

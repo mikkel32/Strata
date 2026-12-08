@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 125
+TOTAL_STEPS = 126
 
 
 def check_no_stubs() -> bool:
@@ -1153,6 +1153,20 @@ def main() -> int:
                 "strata-cli",
                 "--test",
                 "m69_layerpipe_hotcold_nvme",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[120/{TOTAL_STEPS}] M70 Cross-Model Speculative Engine (0.5B->1.5B), strata-serve --draft-model & strata draft-fit (release GPU)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m70_cross_spec_and_draft_fit",
                 "--",
                 "--test-threads=1",
             ],

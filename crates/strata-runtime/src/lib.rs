@@ -16,6 +16,7 @@ pub mod cuda_graph;
 pub mod dataset;
 pub mod decode_graph;
 pub mod dist_serve;
+pub mod draft_fit;
 pub mod evolve_runner;
 pub mod executor;
 mod executor_fused;

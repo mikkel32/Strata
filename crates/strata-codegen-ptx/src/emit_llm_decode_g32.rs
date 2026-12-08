@@ -92,7 +92,7 @@ fn emit_llm_embed_row_w8_g32(out: &mut String, indirect: bool) {
          \t.reg .pred %p<2>;\n\
          \t.reg .b16 %h<2>;\n\
          \t.reg .u32 %r<16>;\n\
-         \t.reg .u64 %rd<10>;\n\
+         \t.reg .u64 %rd<12>;\n\
          \t.reg .f32 %f<6>;\n\
          \tld.param.u64 %rd0, [p_q];\n\
          \tld.param.u64 %rd1, [p_s];\n\
@@ -110,8 +110,14 @@ fn emit_llm_embed_row_w8_g32(out: &mut String, indirect: bool) {
              \tmad.lo.u32 %r6, %r3, %r4, %r5;\n\
              \tsetp.ge.u32 %p0, %r6, %r1;\n\
              \t@%p0 bra L_{pfx}_DONE;\n\
-             \tld.global.u32 %r0, [%rd3];\n\
-             \trem.u32 %r0, %r0, %r2;"
+             \tmov.u32 %r10, %ctaid.y;\n\
+             \tmul.wide.u32 %rd10, %r10, 4;\n\
+             \tadd.u64 %rd10, %rd3, %rd10;\n\
+             \tld.global.u32 %r0, [%rd10];\n\
+             \trem.u32 %r0, %r0, %r2;\n\
+             \tmul.wide.u32 %rd11, %r10, %r1;\n\
+             \tshl.b64 %rd11, %rd11, 2;\n\
+             \tadd.u64 %rd2, %rd2, %rd11;"
         );
     } else {
         let _ = writeln!(
@@ -413,7 +419,14 @@ fn emit_llm_matvec_w8_g32(out: &mut String, is_gate_up_swiglu: bool) {
     }
 }
 
-/// Batched Small-M (`M = 1..16`) Weight-Reuse `W8Group32` GEMM (1x HBM traffic across all `M` tokens!).
+/// Roofline 4-Warp K-Split Tensor-Core (`mma.sync.aligned.m16n8k8`) Small-M (`M = 1..16`,
+/// `cols % 32 == 0`) `W8Group32` GEMM (`K_STEP = 128`, ZERO `bar.sync` in K-loop)!
+///
+/// - `16` rows/CTA (`4` independent K-split warps = `128` threads/CTA) -> grid `(rows.div_ceil(16), 1, 1)`.
+///   Launches `96` CTAs (`384` warps = `9.6` warps/SM) on `o_proj`, `128` (`512` warps) on `q_fused`,
+///   `9,496` on `lm_head` (`10 KiB` SMEM -> `24` warps/SM!).
+/// - `100%` coalesced `ld.global.cs.v4.u32` (32 contiguous bytes/row = 1 exact HBM sector!),
+///   exact integer `(q-128)` in `f16` + exact FP32 group scale, `1` single `bar.sync 0` at epilogue!
 fn emit_llm_gemm_smallm_w8_g32(out: &mut String) {
     let _ = writeln!(
         out,
@@ -428,12 +441,18 @@ fn emit_llm_gemm_smallm_w8_g32(out: &mut String) {
          \t.param .u32 p_cols\n\
          )\n\
          {{\n\
-         \t.shared .align 4 .f32 sh_acc[64];\n\
+         \t.shared .align 16 .u32 sh_w[1280]; // 4 warps * (16 rows * 20 u32) = 5 KiB (reused for sh_red!)\n\
+         \t.shared .align 16 .u32 sh_x[1280]; // 4 warps * (16 toks * 20 u32) = 5 KiB (0 bank conflicts!)\n\
          \t.reg .pred %p<7>;\n\
-         \t.reg .b16 %h<2>;\n\
-         \t.reg .u32 %r<24>;\n\
-         \t.reg .u64 %rd<14>;\n\
-         \t.reg .f32 %f<16>;\n\
+         \t.reg .b16 %h<4>;\n\
+         \t.reg .b32 %rb<12>;\n\
+         \t.reg .u32 %r<32>;\n\
+         \t.reg .u64 %rd<16>;\n\
+         \t.reg .f32 %fc<4>;\n\
+         \t.reg .f32 %fd<4>;\n\
+         \t.reg .f32 %tc<4>;\n\
+         \t.reg .f32 %td<4>;\n\
+         \t.reg .f32 %ft<4>;\n\
          \tld.param.u64 %rd0, [p_x];\n\
          \tld.param.u64 %rd1, [p_q];\n\
          \tld.param.u64 %rd2, [p_s];\n\
@@ -442,133 +461,271 @@ fn emit_llm_gemm_smallm_w8_g32(out: &mut String) {
          \tld.param.u32 %r0, [p_m];\n\
          \tld.param.u32 %r1, [p_rows];\n\
          \tld.param.u32 %r2, [p_cols];\n\
-         \tmov.u32 %r3, %tid.x;\n\
-         \tand.b32 %r4, %r3, 31;\n\
-         \tshr.u32 %r5, %r3, 5;\n\
+         \tsetp.gt.u32 %p5, %r0, 8;  // hi_m active iff M > 8\n\
+         \tmov.u32 %r30, %tid.x;     // 0..127\n\
+         \tand.b32 %r3, %r30, 31;    // lane 0..31\n\
+         \tshr.u32 %r31, %r30, 5;    // warp 0..3 (K-split id!)\n\
+         \tshr.u32 %r4, %r3, 2;      // g 0..7\n\
+         \tand.b32 %r5, %r3, 3;      // t 0..3\n\
          \tmov.u32 %r6, %ctaid.x;\n\
-         \tshl.b32 %r7, %r6, 2;\n\
-         \tadd.u32 %r7, %r7, %r5;\n\
-         \tsetp.ge.u32 %p0, %r7, %r1;\n\
-         \t@%p0 bra L_SMW8_DONE;\n\
-         \tsetp.lt.u32 %p1, %r4, 16;\n\
-         \tshl.b32 %r8, %r5, 4;\n\
-         \tadd.u32 %r9, %r8, %r4;\n\
-         \tshl.b32 %r9, %r9, 2;\n\
-         \tmov.u32 %r10, sh_acc;\n\
-         \tadd.u32 %r10, %r10, %r9;\n\
-         \t@%p1 st.shared.f32 [%r10], 0f00000000;\n\
-         \tshr.u32 %r12, %r2, 4;\n\
-         \tmul.wide.u32 %rd5, %r7, %r2;\n\
-         \tadd.u64 %rd5, %rd1, %rd5;\n\
-         \tmul.wide.u32 %rd6, %r7, %r12;\n\
-         \tadd.u64 %rd6, %rd2, %rd6;\n\
-         \tmov.u32 %r13, 0;\n\
-         L_SMW8_K:\n\
-         \tsetp.ge.u32 %p2, %r13, %r2;\n\
-         \t@%p2 bra L_SMW8_EPI;\n\
-         \tshl.b32 %r14, %r4, 4;\n\
-         \tadd.u32 %r14, %r13, %r14;\n\
-         \tsetp.lt.u32 %p6, %r14, %r2;\n\
-         \tmov.u32 %r15, 0;\n\
-         \tmov.u32 %r16, 0;\n\
-         \tmov.u32 %r17, 0;\n\
-         \tmov.u32 %r18, 0;\n\
-         \tmov.f32 %f0, 0f00000000;\n\
-         \t@!%p6 bra L_SMW8_MLOOP_INIT;\n\
-         \tcvt.u64.u32 %rd7, %r14;\n\
-         \tadd.u64 %rd7, %rd5, %rd7;\n\
-         \tld.global.cs.v4.u32 {{%r15, %r16, %r17, %r18}}, [%rd7];\n\
-         \tshr.u32 %r20, %r14, 5;\n\
-         \tmul.wide.u32 %rd8, %r20, 2;\n\
-         \tadd.u64 %rd8, %rd6, %rd8;\n\
-         \tld.global.cs.b16 %h0, [%rd8];\n\
-         \tcvt.f32.f16 %f0, %h0;\n\
-         L_SMW8_MLOOP_INIT:\n\
-         \tmov.u32 %r21, 0;\n\
-         L_SMW8_M:\n\
-         \tsetp.ge.u32 %p3, %r21, %r0;\n\
-         \t@%p3 bra L_SMW8_NEXT_K;\n\
-         \tmov.f32 %f1, 0f00000000;\n\
-         \t@!%p6 bra L_SMW8_MRED;\n\
-         \tmad.lo.u32 %r22, %r21, %r2, %r14;\n\
-         \tmul.wide.u32 %rd9, %r22, 4;\n\
-         \tadd.u64 %rd9, %rd0, %rd9;"
+         \tshl.b32 %r6, %r6, 4;      // cta_row = cta * 16\n\
+         \tshr.u32 %r7, %r3, 1;      // ld_row 0..15\n\
+         \tand.b32 %r8, %r3, 1;      // ld_half 0..1\n\
+         \tadd.u32 %r9, %r6, %r7;    // global ld_row\n\
+         \tsetp.lt.u32 %p2, %r9, %r1;\n\
+         \tshl.b32 %r10, %r8, 4;     // ld_half * 16 byte offset\n\
+         \tmul.wide.u32 %rd5, %r9, %r2;\n\
+         \tcvt.u64.u32 %rd6, %r10;\n\
+         \tadd.u64 %rd5, %rd5, %rd6;\n\
+         \tadd.u64 %rd5, %rd1, %rd5; // q_ld_base\n\
+         \tadd.u32 %r11, %r6, %r4;   // row0\n\
+         \tadd.u32 %r12, %r11, 8;    // row1\n\
+         \tsetp.lt.u32 %p0, %r11, %r1;\n\
+         \tsetp.lt.u32 %p1, %r12, %r1;\n\
+         \tshr.u32 %r13, %r2, 4;     // s_row_bytes = (cols/32)*2\n\
+         \tmul.wide.u32 %rd7, %r11, %r13;\n\
+         \tadd.u64 %rd7, %rd2, %rd7; // s_row0\n\
+         \tmul.wide.u32 %rd8, %r12, %r13;\n\
+         \tadd.u64 %rd8, %rd2, %rd8; // s_row1\n\
+         \t// Per-warp SMEM slice offset = warp * 1280 bytes\n\
+         \tmul.lo.u32 %r29, %r31, 1280;\n\
+         \tshl.b32 %r14, %r8, 3;\n\
+         \tmad.lo.u32 %r14, %r7, 20, %r14;\n\
+         \tshl.b32 %r14, %r14, 2;\n\
+         \tmov.u32 %r15, sh_w;\n\
+         \tadd.u32 %r15, %r15, %r29;\n\
+         \tadd.u32 %r14, %r15, %r14; // sh_w_wr\n\
+         \tmad.lo.u32 %r16, %r4, 20, %r5;\n\
+         \tshl.b32 %r16, %r16, 2;\n\
+         \tadd.u32 %r17, %r15, %r16; // sh_w_rd_r0\n\
+         \tmov.u32 %r18, sh_x;\n\
+         \tadd.u32 %r18, %r18, %r29;\n\
+         \tadd.u32 %r19, %r18, %r16; // sh_x_rd_lo\n\
+         \tshr.u32 %r20, %r3, 4;     // lm 0..1\n\
+         \tand.b32 %r21, %r3, 15;    // lp 0..15\n\
+         \tshl.b32 %r22, %r21, 1;    // lp * 2\n\
+         \tmad.lo.u32 %r23, %r20, 20, %r21;\n\
+         \tshl.b32 %r23, %r23, 2;\n\
+         \tadd.u32 %r23, %r18, %r23; // sh_x_wr_base\n\
+         \tmov.b32 %rb11, 1686135936; // 0x64806480 = [1152.0_f16, 1152.0_f16]\n\
+         \tmov.f32 %fc0, 0f00000000;\n\
+         \tmov.f32 %fc1, 0f00000000;\n\
+         \tmov.f32 %fc2, 0f00000000;\n\
+         \tmov.f32 %fc3, 0f00000000;\n\
+         \tmov.f32 %fd0, 0f00000000;\n\
+         \tmov.f32 %fd1, 0f00000000;\n\
+         \tmov.f32 %fd2, 0f00000000;\n\
+         \tmov.f32 %fd3, 0f00000000;\n\
+         \tshl.b32 %r24, %r31, 5;    // k = warp * 32 (step 128!)\n\
+         L_CW8_K:\n\
+         \tsetp.ge.u32 %p3, %r24, %r2;\n\
+         \t@%p3 bra L_CW8_KRED;\n\
+         \tmov.u32 %r25, 0;\n\
+         \tmov.u32 %r26, 0;\n\
+         \tmov.u32 %r27, 0;\n\
+         \tmov.u32 %r28, 0;\n\
+         \t@!%p2 bra L_CW8_UNP;\n\
+         \tcvt.u64.u32 %rd9, %r24;\n\
+         \tadd.u64 %rd9, %rd5, %rd9;\n\
+         \tld.global.cs.v4.u32 {{%r25, %r26, %r27, %r28}}, [%rd9];\n\
+         L_CW8_UNP:"
     );
-    let w_regs = ["%r15", "%r16", "%r17", "%r18"];
-    for (w_idx, &w_r) in w_regs.iter().enumerate() {
-        let byte_off = w_idx * 16;
+    let qws = ["%r25", "%r26", "%r27", "%r28"];
+    for (wi, &qw) in qws.iter().enumerate() {
+        let p0 = wi * 2;
+        let p1 = wi * 2 + 1;
         let _ = writeln!(
             out,
-            "\tld.global.ca.v4.f32 {{%f2, %f3, %f4, %f5}}, [%rd9 + {byte_off}];"
+            "\tshl.b32 %r29, {qw}, 8;\n\
+             \tlop3.b32 %rb10, {qw}, 255, 1677747200, 234;\n\
+             \tlop3.b32 %rb{p0}, %r29, 16711680, %rb10, 234;\n\
+             \tsub.f16x2 %rb{p0}, %rb{p0}, %rb11;\n\
+             \tshr.u32 %rb10, {qw}, 16;\n\
+             \tshr.u32 %r29, {qw}, 8;\n\
+             \tlop3.b32 %rb10, %rb10, 255, 1677747200, 234;\n\
+             \tlop3.b32 %rb{p1}, %r29, 16711680, %rb10, 234;\n\
+             \tsub.f16x2 %rb{p1}, %rb{p1}, %rb11;"
         );
-        for (j, &x_reg) in ["%f2", "%f3", "%f4", "%f5"].iter().enumerate() {
-            match j {
-                0 => {
-                    let _ = writeln!(out, "\tshl.b32 %r23, {w_r}, 15;");
-                }
-                1 => {
-                    let _ = writeln!(out, "\tshl.b32 %r23, {w_r}, 7;");
-                }
-                2 => {
-                    let _ = writeln!(out, "\tshr.u32 %r23, {w_r}, 1;");
-                }
-                _ => {
-                    let _ = writeln!(out, "\tshr.u32 %r23, {w_r}, 9;");
-                }
-            }
-            let _ = writeln!(
-                out,
-                "\tlop3.b32 %r23, %r23, 8355840, 1132462080, 234;\n\
-                 \tmov.b32 %f6, %r23;\n\
-                 \tsub.f32 %f6, %f6, 0f43c00000;\n\
-                 \tfma.rn.f32 %f1, %f6, {x_reg}, %f1;"
-            );
-        }
     }
     let _ = writeln!(
         out,
-        "\tmul.f32 %f1, %f1, %f0;\n\
-         L_SMW8_MRED:"
+        "\tst.shared.v4.u32 [%r14], {{%rb0, %rb1, %rb2, %rb3}};\n\
+         \tst.shared.v4.u32 [%r14 + 16], {{%rb4, %rb5, %rb6, %rb7}};\n\
+         \tadd.u32 %r25, %r24, %r22; // k + lp*2\n\
+         \tmov.u32 %r26, %r20;       // cur_m = lm\n\
+         \tmov.u32 %r27, %r23;       // cur_sh_x_wr\n\
+         L_CW8_LX:\n\
+         \tsetp.ge.u32 %p3, %r26, %r0;\n\
+         \t@%p3 bra L_CW8_LX_DONE;\n\
+         \tmad.lo.u32 %r28, %r26, %r2, %r25;\n\
+         \tmul.wide.u32 %rd9, %r28, 4;\n\
+         \tadd.u64 %rd9, %rd0, %rd9;\n\
+         \tld.global.ca.v2.f32 {{%ft0, %ft1}}, [%rd9];\n\
+         \tcvt.rn.f16.f32 %h0, %ft0;\n\
+         \tcvt.rn.f16.f32 %h1, %ft1;\n\
+         \tmov.b32 %r29, {{%h0, %h1}};\n\
+         \tst.shared.u32 [%r27], %r29;\n\
+         \tadd.u32 %r26, %r26, 2;\n\
+         \tadd.u32 %r27, %r27, 160;\n\
+         \tbra L_CW8_LX;\n\
+         L_CW8_LX_DONE:\n\
+         \tshr.u32 %r25, %r24, 5;\n\
+         \tmul.wide.u32 %rd9, %r25, 2;\n\
+         \tmov.b16 %h0, 0;\n\
+         \tmov.b16 %h1, 0;\n\
+         \t@!%p0 bra L_CW8_S1;\n\
+         \tadd.u64 %rd10, %rd7, %rd9;\n\
+         \tld.global.cs.b16 %h0, [%rd10];\n\
+         L_CW8_S1:\n\
+         \t@!%p1 bra L_CW8_SCVT;\n\
+         \tadd.u64 %rd10, %rd8, %rd9;\n\
+         \tld.global.cs.b16 %h1, [%rd10];\n\
+         L_CW8_SCVT:\n\
+         \tcvt.f32.f16 %ft2, %h0;\n\
+         \tcvt.f32.f16 %ft3, %h1;\n\
+         \tbar.warp.sync 0xffffffff;\n\
+         \tmov.f32 %tc0, 0f00000000;\n\
+         \tmov.f32 %tc1, 0f00000000;\n\
+         \tmov.f32 %tc2, 0f00000000;\n\
+         \tmov.f32 %tc3, 0f00000000;\n\
+         \tmov.f32 %td0, 0f00000000;\n\
+         \tmov.f32 %td1, 0f00000000;\n\
+         \tmov.f32 %td2, 0f00000000;\n\
+         \tmov.f32 %td3, 0f00000000;"
     );
-    emit_warp_reduce_sum(out, "%f1", "%f7");
+    for k_sub in 0..4u32 {
+        let off = k_sub * 16;
+        let off_r1 = 640 + off;
+        let _ = writeln!(
+            out,
+            "\tld.shared.b32 %rb0, [%r17 + {off}];\n\
+             \tld.shared.b32 %rb1, [%r17 + {off_r1}];\n\
+             \tld.shared.b32 %rb2, [%r19 + {off}];\n\
+             \tmma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {{%tc0, %tc1, %tc2, %tc3}}, {{%rb0, %rb1}}, {{%rb2}}, {{%tc0, %tc1, %tc2, %tc3}};\n\
+             \t@!%p5 bra L_CW8_NOHI_{k_sub};\n\
+             \tld.shared.b32 %rb2, [%r19 + {off_r1}];\n\
+             \tmma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {{%td0, %td1, %td2, %td3}}, {{%rb0, %rb1}}, {{%rb2}}, {{%td0, %td1, %td2, %td3}};\n\
+             L_CW8_NOHI_{k_sub}:"
+        );
+    }
     let _ = writeln!(
         out,
-        "\tsetp.eq.u32 %p4, %r4, 0;\n\
-         \t@!%p4 bra L_SMW8_M_NEXT;\n\
-         \tadd.u32 %r22, %r8, %r21;\n\
-         \tshl.b32 %r22, %r22, 2;\n\
-         \tmov.u32 %r10, sh_acc;\n\
-         \tadd.u32 %r10, %r10, %r22;\n\
-         \tld.shared.f32 %f8, [%r10];\n\
-         \tadd.f32 %f8, %f8, %f1;\n\
-         \tst.shared.f32 [%r10], %f8;\n\
-         L_SMW8_M_NEXT:\n\
-         \tadd.u32 %r21, %r21, 1;\n\
-         \tbra L_SMW8_M;\n\
-         L_SMW8_NEXT_K:\n\
-         \tadd.u32 %r13, %r13, 512;\n\
-         \tbra L_SMW8_K;\n\
-         L_SMW8_EPI:\n\
+        "\tfma.rn.f32 %fc0, %tc0, %ft2, %fc0;\n\
+         \tfma.rn.f32 %fc1, %tc1, %ft2, %fc1;\n\
+         \tfma.rn.f32 %fc2, %tc2, %ft3, %fc2;\n\
+         \tfma.rn.f32 %fc3, %tc3, %ft3, %fc3;\n\
+         \t@%p5 fma.rn.f32 %fd0, %td0, %ft2, %fd0;\n\
+         \t@%p5 fma.rn.f32 %fd1, %td1, %ft2, %fd1;\n\
+         \t@%p5 fma.rn.f32 %fd2, %td2, %ft3, %fd2;\n\
+         \t@%p5 fma.rn.f32 %fd3, %td3, %ft3, %fd3;\n\
          \tbar.warp.sync 0xffffffff;\n\
-         \tsetp.ge.u32 %p5, %r4, %r0;\n\
-         \t@%p5 bra L_SMW8_DONE;\n\
-         \tadd.u32 %r9, %r8, %r4;\n\
-         \tshl.b32 %r9, %r9, 2;\n\
-         \tmov.u32 %r10, sh_acc;\n\
-         \tadd.u32 %r10, %r10, %r9;\n\
-         \tld.shared.f32 %f8, [%r10];\n\
-         \tsetp.eq.u64 %p4, %rd3, 0;\n\
-         \t@%p4 bra L_SMW8_ST;\n\
-         \tmul.wide.u32 %rd10, %r7, 4;\n\
-         \tadd.u64 %rd10, %rd3, %rd10;\n\
-         \tld.global.f32 %f9, [%rd10];\n\
-         \tadd.f32 %f8, %f8, %f9;\n\
-         L_SMW8_ST:\n\
-         \tmad.lo.u32 %r22, %r4, %r1, %r7;\n\
-         \tmul.wide.u32 %rd11, %r22, 4;\n\
-         \tadd.u64 %rd11, %rd4, %rd11;\n\
-         \tst.global.f32 [%rd11], %f8;\n\
-         L_SMW8_DONE:\n\
+         \tadd.u32 %r24, %r24, 128;\n\
+         \tbra L_CW8_K;\n\
+         L_CW8_KRED:\n\
+         \t// 1 single CTA barrier: reduce 4 K-split warps inside sh_w (4096 B <= 5120 B!)\n\
+         \tbar.sync 0;\n\
+         \tmov.u32 %r25, sh_w;\n\
+         \tshl.b32 %r26, %r30, 5; // tid * 32 bytes\n\
+         \tadd.u32 %r25, %r25, %r26;\n\
+         \tst.shared.v4.f32 [%r25], {{%fc0, %fc1, %fc2, %fc3}};\n\
+         \t@%p5 st.shared.v4.f32 [%r25 + 16], {{%fd0, %fd1, %fd2, %fd3}};\n\
+         \tbar.sync 0;\n\
+         \tsetp.ne.u32 %p6, %r31, 0;\n\
+         \t@%p6 bra L_CW8_DONE;\n\
+         \t// Warp 0 reduces warps 1, 2, 3 (+1024, +2048, +3072 B)\n\
+         \tld.shared.v4.f32 {{%tc0, %tc1, %tc2, %tc3}}, [%r25 + 1024];\n\
+         \tadd.f32 %fc0, %fc0, %tc0; add.f32 %fc1, %fc1, %tc1; add.f32 %fc2, %fc2, %tc2; add.f32 %fc3, %fc3, %tc3;\n\
+         \tld.shared.v4.f32 {{%tc0, %tc1, %tc2, %tc3}}, [%r25 + 2048];\n\
+         \tadd.f32 %fc0, %fc0, %tc0; add.f32 %fc1, %fc1, %tc1; add.f32 %fc2, %fc2, %tc2; add.f32 %fc3, %fc3, %tc3;\n\
+         \tld.shared.v4.f32 {{%tc0, %tc1, %tc2, %tc3}}, [%r25 + 3072];\n\
+         \tadd.f32 %fc0, %fc0, %tc0; add.f32 %fc1, %fc1, %tc1; add.f32 %fc2, %fc2, %tc2; add.f32 %fc3, %fc3, %tc3;\n\
+         \t@!%p5 bra L_CW8_EPI;\n\
+         \tld.shared.v4.f32 {{%td0, %td1, %td2, %td3}}, [%r25 + 1040];\n\
+         \tadd.f32 %fd0, %fd0, %td0; add.f32 %fd1, %fd1, %td1; add.f32 %fd2, %fd2, %td2; add.f32 %fd3, %fd3, %td3;\n\
+         \tld.shared.v4.f32 {{%td0, %td1, %td2, %td3}}, [%r25 + 2064];\n\
+         \tadd.f32 %fd0, %fd0, %td0; add.f32 %fd1, %fd1, %td1; add.f32 %fd2, %fd2, %td2; add.f32 %fd3, %fd3, %td3;\n\
+         \tld.shared.v4.f32 {{%td0, %td1, %td2, %td3}}, [%r25 + 3088];\n\
+         \tadd.f32 %fd0, %fd0, %td0; add.f32 %fd1, %fd1, %td1; add.f32 %fd2, %fd2, %td2; add.f32 %fd3, %fd3, %td3;\n\
+         L_CW8_EPI:\n\
+         \tmov.f32 %ft0, 0f00000000;\n\
+         \tmov.f32 %ft1, 0f00000000;\n\
+         \tsetp.ne.u64 %p4, %rd3, 0;\n\
+         \t@!%p4 bra L_CW8_ST;\n\
+         \t@!%p0 bra L_CW8_B1;\n\
+         \tmul.wide.u32 %rd9, %r11, 4;\n\
+         \tadd.u64 %rd9, %rd3, %rd9;\n\
+         \tld.global.f32 %ft0, [%rd9];\n\
+         L_CW8_B1:\n\
+         \t@!%p1 bra L_CW8_ST;\n\
+         \tmul.wide.u32 %rd9, %r12, 4;\n\
+         \tadd.u64 %rd9, %rd3, %rd9;\n\
+         \tld.global.f32 %ft1, [%rd9];\n\
+         L_CW8_ST:\n\
+         \tadd.f32 %fc0, %fc0, %ft0; add.f32 %fc1, %fc1, %ft0;\n\
+         \tadd.f32 %fc2, %fc2, %ft1; add.f32 %fc3, %fc3, %ft1;\n\
+         \tadd.f32 %fd0, %fd0, %ft0; add.f32 %fd1, %fd1, %ft0;\n\
+         \tadd.f32 %fd2, %fd2, %ft1; add.f32 %fd3, %fd3, %ft1;\n\
+         \tshl.b32 %r25, %r5, 1;\n\
+         \tadd.u32 %r26, %r25, 1;\n\
+         \tsetp.lt.u32 %p3, %r25, %r0;\n\
+         \tsetp.lt.u32 %p4, %r26, %r0;\n\
+         \t@!%p0 bra L_CW8_R1_LO;\n\
+         \t@!%p3 bra L_CW8_R0_T1;\n\
+         \tmad.lo.u32 %r27, %r25, %r1, %r11;\n\
+         \tmul.wide.u32 %rd12, %r27, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fc0;\n\
+         L_CW8_R0_T1:\n\
+         \t@!%p4 bra L_CW8_R1_LO;\n\
+         \tmad.lo.u32 %r27, %r26, %r1, %r11;\n\
+         \tmul.wide.u32 %rd12, %r27, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fc1;\n\
+         L_CW8_R1_LO:\n\
+         \t@!%p1 bra L_CW8_HI_ST;\n\
+         \t@!%p3 bra L_CW8_R1_T1;\n\
+         \tmad.lo.u32 %r27, %r25, %r1, %r12;\n\
+         \tmul.wide.u32 %rd12, %r27, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fc2;\n\
+         L_CW8_R1_T1:\n\
+         \t@!%p4 bra L_CW8_HI_ST;\n\
+         \tmad.lo.u32 %r27, %r26, %r1, %r12;\n\
+         \tmul.wide.u32 %rd12, %r27, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fc3;\n\
+         L_CW8_HI_ST:\n\
+         \t@!%p5 bra L_CW8_DONE;\n\
+         \tadd.u32 %r25, %r25, 8;\n\
+         \tadd.u32 %r26, %r26, 8;\n\
+         \tsetp.lt.u32 %p3, %r25, %r0;\n\
+         \tsetp.lt.u32 %p4, %r26, %r0;\n\
+         \t@!%p0 bra L_CW8_R1_HI;\n\
+         \t@!%p3 bra L_CW8_R0_HT1;\n\
+         \tmad.lo.u32 %r27, %r25, %r1, %r11;\n\
+         \tmul.wide.u32 %rd12, %r27, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fd0;\n\
+         L_CW8_R0_HT1:\n\
+         \t@!%p4 bra L_CW8_R1_HI;\n\
+         \tmad.lo.u32 %r27, %r26, %r1, %r11;\n\
+         \tmul.wide.u32 %rd12, %r27, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fd1;\n\
+         L_CW8_R1_HI:\n\
+         \t@!%p1 bra L_CW8_DONE;\n\
+         \t@!%p3 bra L_CW8_R1_HT1;\n\
+         \tmad.lo.u32 %r27, %r25, %r1, %r12;\n\
+         \tmul.wide.u32 %rd12, %r27, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fd2;\n\
+         L_CW8_R1_HT1:\n\
+         \t@!%p4 bra L_CW8_DONE;\n\
+         \tmad.lo.u32 %r27, %r26, %r1, %r12;\n\
+         \tmul.wide.u32 %rd12, %r27, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fd3;\n\
+         L_CW8_DONE:\n\
          \tret;\n\
          }}"
     );
@@ -931,7 +1088,14 @@ fn emit_llm_matvec_w5_g32_asym(out: &mut String, is_gate_up_swiglu: bool) {
     }
 }
 
-/// Batched Small-M (`M = 1..16`) Weight-Reuse `W5Group32Asym` GEMM (1x HBM traffic across all `M` tokens!).
+/// Roofline 4-Warp K-Split Lockstep Tensor-Core (`mma.sync.aligned.m16n8k8`) Small-M (`M = 1..16`,
+/// `cols % 32 == 0`) `W5Group32Asym` GEMM (`K_STEP = 128`, `10.5 KiB` SMEM -> `24` warps/SM)!
+///
+/// - `16` rows/CTA (`4` independent K-split warps = `128` threads/CTA) -> grid `(rows.div_ceil(16), 1, 1)`.
+/// - Lockstep `(w0, w1)` vs `(w3, w4)` 2-lane cooperative unpack (`ld_row=lane>>1`, `ld_half=lane&1`):
+///   each lane unpacks only `16` weights (`8` exact integer `f16x2` pairs, `2` 16B-aligned `st.shared.v4.u32`!),
+///   `2`-token/iter cooperative `X` load + simultaneous dual-half-warp `xsum` reduction!
+/// - ZERO `bar.sync 0` inside the K-loop (`bar.warp.sync` only!), `1` single `bar.sync 0` at epilogue!
 fn emit_llm_gemm_smallm_w5_g32_asym(out: &mut String) {
     let _ = writeln!(
         out,
@@ -946,12 +1110,21 @@ fn emit_llm_gemm_smallm_w5_g32_asym(out: &mut String) {
          \t.param .u32 p_cols\n\
          )\n\
          {{\n\
-         \t.shared .align 4 .f32 sh_acc[64];\n\
-         \t.reg .pred %p<7>;\n\
-         \t.reg .b16 %h<2>;\n\
-         \t.reg .u32 %r<29>;\n\
+         \t.shared .align 16 .u32 sh_w[1280];   // 4 warps * (16 rows * 20 u32) = 5 KiB (reused for sh_red!)\n\
+         \t.shared .align 16 .u32 sh_x[1280];   // 4 warps * (16 toks * 20 u32) = 5 KiB (0 bank conflicts!)\n\
+         \t.shared .align 16 .u32 sh_sm[64];    // 4 warps * 16 rows = 256 B\n\
+         \t.shared .align 16 .f32 sh_xsum[64];  // 4 warps * 16 toks = 256 B (total 10.5 KiB -> 24 warps/SM!)\n\
+         \t.reg .pred %p<9>;\n\
+         \t.reg .b16 %h<4>;\n\
+         \t.reg .b32 %rb<12>;\n\
+         \t.reg .u32 %r<42>;\n\
          \t.reg .u64 %rd<14>;\n\
-         \t.reg .f32 %f<18>;\n\
+         \t.reg .f32 %fc<4>;\n\
+         \t.reg .f32 %fd<4>;\n\
+         \t.reg .f32 %tc<4>;\n\
+         \t.reg .f32 %td<4>;\n\
+         \t.reg .f32 %fs<6>;\n\
+         \t.reg .f32 %ft<4>;\n\
          \tld.param.u64 %rd0, [p_x];\n\
          \tld.param.u64 %rd1, [p_q128];\n\
          \tld.param.u64 %rd2, [p_q64];\n\
@@ -960,170 +1133,364 @@ fn emit_llm_gemm_smallm_w5_g32_asym(out: &mut String) {
          \tld.param.u32 %r0, [p_m];\n\
          \tld.param.u32 %r1, [p_rows];\n\
          \tld.param.u32 %r2, [p_cols];\n\
-         \tmov.u32 %r3, %tid.x;\n\
-         \tand.b32 %r4, %r3, 31;\n\
-         \tshr.u32 %r5, %r3, 5;\n\
+         \tsetp.gt.u32 %p5, %r0, 8;  // hi_m active iff M > 8\n\
+         \tmov.u32 %r36, %tid.x;     // 0..127\n\
+         \tand.b32 %r3, %r36, 31;    // lane 0..31\n\
+         \tshr.u32 %r37, %r36, 5;    // warp 0..3\n\
+         \tshr.u32 %r4, %r3, 2;      // g 0..7\n\
+         \tand.b32 %r5, %r3, 3;      // t 0..3\n\
          \tmov.u32 %r6, %ctaid.x;\n\
-         \tshl.b32 %r7, %r6, 2;\n\
-         \tadd.u32 %r7, %r7, %r5;\n\
-         \tsetp.ge.u32 %p0, %r7, %r1;\n\
-         \t@%p0 bra L_SMW5A_DONE;\n\
-         \tsetp.lt.u32 %p1, %r4, 16;\n\
-         \tshl.b32 %r8, %r5, 4;\n\
-         \tadd.u32 %r9, %r8, %r4;\n\
-         \tshl.b32 %r9, %r9, 2;\n\
-         \tmov.u32 %r10, sh_acc;\n\
-         \tadd.u32 %r10, %r10, %r9;\n\
-         \t@%p1 st.shared.f32 [%r10], 0f00000000;\n\
-         \tshr.u32 %r11, %r2, 1;\n\
-         \tshr.u32 %r12, %r2, 2;\n\
-         \tmul.wide.u32 %rd5, %r7, %r11;\n\
-         \tadd.u64 %rd5, %rd1, %rd5;\n\
-         \tmul.wide.u32 %rd6, %r7, %r12;\n\
-         \tadd.u64 %rd6, %rd2, %rd6;\n\
-         \tmov.u32 %r13, 0;\n\
-         L_SMW5A_K:\n\
-         \tsetp.ge.u32 %p2, %r13, %r2;\n\
-         \t@%p2 bra L_SMW5A_EPI;\n\
-         \tshl.b32 %r14, %r4, 5;\n\
-         \tadd.u32 %r14, %r13, %r14;\n\
-         \tsetp.lt.u32 %p6, %r14, %r2;\n\
-         \tmov.u32 %r15, 0;\n\
-         \tmov.u32 %r16, 0;\n\
-         \tmov.u32 %r17, 0;\n\
-         \tmov.u32 %r18, 0;\n\
-         \tmov.u32 %r24, 0;\n\
-         \tmov.f32 %f0, 0f00000000;\n\
-         \tmov.f32 %f14, 0f00000000;\n\
-         \t@!%p6 bra L_SMW5A_MLOOP_INIT;\n\
-         \tshr.u32 %r19, %r14, 1;\n\
-         \tcvt.u64.u32 %rd7, %r19;\n\
+         \tshl.b32 %r6, %r6, 4;      // cta_row = cta * 16\n\
+         \t// Cooperative 2-lane loader: ld_row = lane>>1 (0..15), ld_half = lane&1 (0..1)\n\
+         \tshr.u32 %r7, %r3, 1;      // ld_row 0..15\n\
+         \tand.b32 %r8, %r3, 1;      // ld_half 0..1\n\
+         \tsetp.ne.u32 %p8, %r8, 0;  // odd lane (ld_half == 1)\n\
+         \tadd.u32 %r9, %r6, %r7;    // global ld_row\n\
+         \tsetp.lt.u32 %p2, %r9, %r1;\n\
+         \tshr.u32 %r10, %r2, 1;     // q128_row_bytes = cols / 2\n\
+         \tshr.u32 %r11, %r2, 2;     // q64_row_bytes  = cols / 4\n\
+         \tmul.wide.u32 %rd5, %r9, %r10;\n\
+         \tadd.u64 %rd5, %rd1, %rd5; // q128_ld_row\n\
+         \tmul.wide.u32 %rd6, %r9, %r11;\n\
+         \tadd.u64 %rd6, %rd2, %rd6; // q64_ld_row\n\
+         \tadd.u32 %r12, %r6, %r4;   // row0\n\
+         \tadd.u32 %r13, %r12, 8;    // row1\n\
+         \tsetp.lt.u32 %p0, %r12, %r1;\n\
+         \tsetp.lt.u32 %p1, %r13, %r1;\n\
+         \t// Per-warp SMEM offsets: sh_w/sh_x = warp*1280 B, sh_sm/sh_xsum = warp*64 B\n\
+         \tmul.lo.u32 %r38, %r37, 1280;\n\
+         \tshl.b32 %r14, %r8, 3;     // ld_half * 8 u32\n\
+         \tmad.lo.u32 %r14, %r7, 20, %r14;\n\
+         \tshl.b32 %r14, %r14, 2;\n\
+         \tmov.u32 %r15, sh_w;\n\
+         \tadd.u32 %r15, %r15, %r38;\n\
+         \tadd.u32 %r14, %r15, %r14; // sh_w_wr (16B aligned for BOTH halves!)\n\
+         \tshl.b32 %r39, %r37, 6;    // warp * 64 B\n\
+         \tmov.u32 %r17, sh_sm;\n\
+         \tadd.u32 %r17, %r17, %r39;\n\
+         \tshl.b32 %r16, %r7, 2;\n\
+         \tadd.u32 %r16, %r17, %r16; // sh_sm_wr = sh_sm[warp] + ld_row*4\n\
+         \tshl.b32 %r18, %r4, 2;\n\
+         \tadd.u32 %r18, %r17, %r18; // sh_sm_rd_r0 (row1 is +32 B!)\n\
+         \tmad.lo.u32 %r19, %r4, 20, %r5;\n\
+         \tshl.b32 %r19, %r19, 2;\n\
+         \tadd.u32 %r20, %r15, %r19; // sh_w_rd_r0 (row1 is +640 B!)\n\
+         \tmov.u32 %r21, sh_x;\n\
+         \tadd.u32 %r21, %r21, %r38;\n\
+         \tadd.u32 %r22, %r21, %r19; // sh_x_rd_lo (hi_m is +640 B!)\n\
+         \t// Cooperative 2-token/iter X loader: lm = lane>>4 (0..1), lp = lane&15 (0..15)\n\
+         \tshr.u32 %r40, %r3, 4;     // lm 0..1\n\
+         \tand.b32 %r41, %r3, 15;    // lp 0..15\n\
+         \tmad.lo.u32 %r23, %r40, 20, %r41;\n\
+         \tshl.b32 %r23, %r23, 2;\n\
+         \tadd.u32 %r23, %r21, %r23; // sh_x_wr_base\n\
+         \tmov.u32 %r24, sh_xsum;\n\
+         \tadd.u32 %r24, %r24, %r39;\n\
+         \tshl.b32 %r25, %r5, 3;\n\
+         \tadd.u32 %r25, %r24, %r25; // sh_xsum_rd_lo (hi_m is +32 B!)\n\
+         \tshl.b32 %r19, %r40, 2;\n\
+         \tadd.u32 %r24, %r24, %r19; // sh_xsum_wr_base for lm (step +8 B per iter!)\n\
+         \tsetp.eq.u32 %p6, %r40, 0;\n\
+         \tselp.u32 %r26, 65535, 4294901760, %p6;\n\
+         \tsetp.eq.u32 %p7, %r41, 0; // half-warp leader (lane 0 or 16)\n\
+         \tmov.b32 %rb11, 1677747200; // 0x64006400 = [1024.0_f16, 1024.0_f16]\n\
+         \tmov.f32 %fc0, 0f00000000;\n\
+         \tmov.f32 %fc1, 0f00000000;\n\
+         \tmov.f32 %fc2, 0f00000000;\n\
+         \tmov.f32 %fc3, 0f00000000;\n\
+         \tmov.f32 %fd0, 0f00000000;\n\
+         \tmov.f32 %fd1, 0f00000000;\n\
+         \tmov.f32 %fd2, 0f00000000;\n\
+         \tmov.f32 %fd3, 0f00000000;\n\
+         \tshl.b32 %r27, %r37, 5;    // k = warp * 32 (step 128!)\n\
+         L_CW5_K:\n\
+         \tsetp.ge.u32 %p3, %r27, %r2;\n\
+         \t@%p3 bra L_CW5_KRED;\n\
+         \t// 1. Even lanes load q128 (16B); odd lanes load q64 (8B) for the same 16 rows!\n\
+         \tmov.u32 %r29, 0; // w0\n\
+         \tmov.u32 %r30, 0; // w1\n\
+         \tmov.u32 %r31, 0; // w2\n\
+         \tmov.u32 %r32, 0; // w3\n\
+         \tmov.u32 %r33, 0; // w4\n\
+         \tmov.u32 %r34, 0; // sm\n\
+         \t@!%p2 bra L_CW5_SHFL;\n\
+         \t@%p8 bra L_CW5_LD_ODD;\n\
+         \tshr.u32 %r35, %r27, 1;\n\
+         \tcvt.u64.u32 %rd7, %r35;\n\
          \tadd.u64 %rd7, %rd5, %rd7;\n\
-         \tld.global.cs.v4.u32 {{%r15, %r16, %r17, %r18}}, [%rd7];\n\
-         \tshr.u32 %r19, %r14, 2;\n\
-         \tcvt.u64.u32 %rd8, %r19;\n\
-         \tadd.u64 %rd8, %rd6, %rd8;\n\
-         \tld.global.cs.v2.u32 {{%r24, %r25}}, [%rd8];\n\
-         \tmov.b32 {{%h0, %h1}}, %r25;\n\
-         \tcvt.f32.f16 %f0, %h0;\n\
-         \tcvt.f32.f16 %f14, %h1;\n\
-         \tfma.rn.f32 %f14, %f0, 0fc2000000, %f14; // m - 32*s\n\
-         L_SMW5A_MLOOP_INIT:\n\
-         \tmov.u32 %r21, 0;\n\
-         L_SMW5A_M:\n\
-         \tsetp.ge.u32 %p3, %r21, %r0;\n\
-         \t@%p3 bra L_SMW5A_NEXT_K;\n\
-         \tmov.f32 %f1, 0f00000000;\n\
-         \t@!%p6 bra L_SMW5A_MRED;\n\
-         \tmad.lo.u32 %r22, %r21, %r2, %r14;\n\
-         \tmul.wide.u32 %rd9, %r22, 4;\n\
-         \tadd.u64 %rd9, %rd0, %rd9;\n\
-         \tmov.f32 %f2, 0f00000000;"
+         \tld.global.cs.v4.u32 {{%r29, %r30, %r31, %r32}}, [%rd7];\n\
+         \tbra L_CW5_SHFL;\n\
+         L_CW5_LD_ODD:\n\
+         \tshr.u32 %r35, %r27, 2;\n\
+         \tcvt.u64.u32 %rd7, %r35;\n\
+         \tadd.u64 %rd7, %rd6, %rd7;\n\
+         \tld.global.cs.v2.u32 {{%r33, %r34}}, [%rd7];\n\
+         L_CW5_SHFL:\n\
+         \t@%p8 st.shared.u32 [%r16], %r34;\n\
+         \t// Even lane prepares top01=(w0>>30)|((w1>>28)&12); 3 xor-shfls pass (w2, w3, top01) to odd lane!\n\
+         \tshr.u32 %r28, %r29, 30;\n\
+         \tshr.u32 %r35, %r30, 28;\n\
+         \tand.b32 %r35, %r35, 12;\n\
+         \tor.b32 %r28, %r28, %r35;\n\
+         \tshfl.sync.bfly.b32 %r34, %r31, 1, 31, 0xffffffff; // odd gets w2\n\
+         \tselp.u32 %r31, %r34, %r31, %p8;\n\
+         \tshfl.sync.bfly.b32 %r34, %r32, 1, 31, 0xffffffff; // odd gets w3\n\
+         \tselp.u32 %r32, %r34, %r32, %p8;\n\
+         \tshfl.sync.bfly.b32 %r28, %r28, 1, 31, 0xffffffff; // odd gets top01\n\
+         \t// Lockstep pair selection: even=(w0, w1), odd=(w3, w4) -> 12 weights/lane ZERO divergence!\n\
+         \tselp.u32 %r29, %r32, %r29, %p8; // ua = odd ? w3 : w0\n\
+         \tselp.u32 %r30, %r33, %r30, %p8; // ub = odd ? w4 : w1"
     );
-    let ws = ["%r15", "%r16", "%r17", "%r18", "%r24"];
-    let x_regs = ["%f3", "%f4", "%f5", "%f6"];
-    for grp4 in 0..8usize {
-        let byte_off = grp4 * 16;
-        let _ = writeln!(
-            out,
-            "\tld.global.ca.v4.f32 {{%f3, %f4, %f5, %f6}}, [%rd9 + {byte_off}];\n\
-             \tadd.f32 %f7, %f3, %f4;\n\
-             \tadd.f32 %f8, %f5, %f6;\n\
-             \tadd.f32 %f7, %f7, %f8;\n\
-             \tadd.f32 %f2, %f2, %f7;"
-        );
-        for (j, &xr) in x_regs.iter().enumerate() {
-            let elem = grp4 * 4 + j;
-            if elem < 30 {
-                let wi = elem / 6;
-                let slot = (elem % 6) as u32;
-                let bit_pos = slot * 5;
-                if bit_pos < 18 {
-                    let sh = 18 - bit_pos;
-                    let _ = writeln!(out, "\tshl.b32 %r23, {}, {sh};", ws[wi]);
-                } else {
-                    let sh = bit_pos - 18;
-                    let _ = writeln!(out, "\tshr.u32 %r23, {}, {sh};", ws[wi]);
-                }
-                let _ = writeln!(
-                    out,
-                    "\tlop3.b32 %r23, %r23, 8126464, 1107296256, 234;\n\
-                     \tmov.b32 %f9, %r23;\n\
-                     \tfma.rn.f32 %f1, %f9, {xr}, %f1;"
-                );
-            }
-        }
-        if grp4 == 7 {
+    // Lockstep unpack of 6 pairs (12 weights) from (ua=%r29, ub=%r30) into %rb0..%rb5!
+    let emit_pair = |out: &mut String, w: &str, b0: u32, dst: &str| {
+        let b1 = b0 + 5;
+        if b0 == 0 {
+            let _ = writeln!(out, "\tlop3.b32 %rb8, {w}, 31, 1677747200, 234;");
+        } else {
             let _ = writeln!(
                 out,
-                "\tshr.u32 %r23, %r15, 12;\n\
-                 \tand.b32 %r23, %r23, 786432;\n\
-                 \tshr.u32 %r26, %r16, 10;\n\
-                 \tand.b32 %r26, %r26, 3145728;\n\
-                 \tshr.u32 %r27, %r17, 8;\n\
-                 \tand.b32 %r27, %r27, 4194304;\n\
-                 \tlop3.b32 %r23, %r23, %r26, %r27, 254;\n\
-                 \tor.b32 %r23, %r23, 1107296256;\n\
-                 \tmov.b32 %f9, %r23;\n\
-                 \tfma.rn.f32 %f1, %f9, %f5, %f1;\n\
-                 \tshr.u32 %r23, %r17, 13;\n\
-                 \tand.b32 %r23, %r23, 262144;\n\
-                 \tshr.u32 %r26, %r18, 11;\n\
-                 \tand.b32 %r26, %r26, 1572864;\n\
-                 \tshr.u32 %r27, %r24, 9;\n\
-                 \tand.b32 %r27, %r27, 6291456;\n\
-                 \tlop3.b32 %r23, %r23, %r26, %r27, 254;\n\
-                 \tor.b32 %r23, %r23, 1107296256;\n\
-                 \tmov.b32 %f9, %r23;\n\
-                 \tfma.rn.f32 %f1, %f9, %f6, %f1;"
+                "\tshr.u32 %r35, {w}, {b0};\n\
+                 \tlop3.b32 %rb8, %r35, 31, 1677747200, 234;"
             );
         }
+        if b1 < 16 {
+            let _ = writeln!(out, "\tshl.b32 %r35, {w}, {};", 16 - b1);
+            let _ = writeln!(out, "\tlop3.b32 {dst}, %r35, 2031616, %rb8, 234;");
+        } else if b1 == 16 {
+            let _ = writeln!(out, "\tlop3.b32 {dst}, {w}, 2031616, %rb8, 234;");
+        } else {
+            let _ = writeln!(out, "\tshr.u32 %r35, {w}, {};", b1 - 16);
+            let _ = writeln!(out, "\tlop3.b32 {dst}, %r35, 2031616, %rb8, 234;");
+        }
+        let _ = writeln!(out, "\tsub.f16x2 {dst}, {dst}, %rb11;");
+    };
+    emit_pair(out, "%r29", 0, "%rb0");
+    emit_pair(out, "%r29", 10, "%rb1");
+    emit_pair(out, "%r29", 20, "%rb2");
+    emit_pair(out, "%r30", 0, "%rb3");
+    emit_pair(out, "%r30", 10, "%rb4");
+    emit_pair(out, "%r30", 20, "%rb5");
+    // Pair 6 (lockstep!): even=w2[0..9] (elems 12,13), odd=w2[20..29] (elems 16,17)
+    let _ = writeln!(
+        out,
+        "\tshr.u32 %r34, %r31, 20;\n\
+         \tselp.u32 %r34, %r34, %r31, %p8;\n\
+         \tshl.b32 %r35, %r34, 11;\n\
+         \tlop3.b32 %rb8, %r34, 31, 1677747200, 234;\n\
+         \tlop3.b32 %rb6, %r35, 2031616, %rb8, 234;\n\
+         \tsub.f16x2 %rb6, %rb6, %rb11;\n\
+         \t// Pair 7: even=w2[10..19] (elems 14,15), odd=(q30, q31) from top01 & w2/w3/w4\n\
+         \tshr.u32 %r34, %r31, 10;\n\
+         \tshl.b32 %r35, %r34, 11;\n\
+         \tlop3.b32 %rb8, %r34, 31, 1677747200, 234;\n\
+         \tlop3.b32 %rb7, %r35, 2031616, %rb8, 234;\n\
+         \tshr.u32 %r35, %r31, 26;\n\
+         \tand.b32 %r35, %r35, 16;\n\
+         \tor.b32 %rb8, %r28, %r35; // q30 (0..31)\n\
+         \tshr.u32 %rb9, %r31, 31;\n\
+         \tshr.u32 %rb10, %r32, 29;\n\
+         \tand.b32 %rb10, %rb10, 6;\n\
+         \tor.b32 %rb9, %rb9, %rb10;\n\
+         \tshr.u32 %r35, %r33, 27;\n\
+         \tand.b32 %r35, %r35, 24;\n\
+         \tor.b32 %rb9, %rb9, %r35; // q31 (0..31)\n\
+         \tshl.b32 %rb9, %rb9, 16;\n\
+         \tlop3.b32 %rb8, %rb8, %rb9, 1677747200, 254;\n\
+         \tselp.b32 %rb7, %rb8, %rb7, %p8;\n\
+         \tsub.f16x2 %rb7, %rb7, %rb11;\n\
+         \t// 2x 16B-aligned st.shared.v4.u32! even->[0..7], odd->[8..15] (rb6,rb0,rb1,rb2 | rb3,rb4,rb5,rb7)\n\
+         \t@%p8 bra L_CW5_ST_ODD;\n\
+         \tst.shared.v4.u32 [%r14], {{%rb0, %rb1, %rb2, %rb3}};\n\
+         \tst.shared.v4.u32 [%r14 + 16], {{%rb4, %rb5, %rb6, %rb7}};\n\
+         \tbra L_CW5_LX_INIT;\n\
+         L_CW5_ST_ODD:\n\
+         \tst.shared.v4.u32 [%r14], {{%rb6, %rb0, %rb1, %rb2}};\n\
+         \tst.shared.v4.u32 [%r14 + 16], {{%rb3, %rb4, %rb5, %rb7}};\n\
+         L_CW5_LX_INIT:\n\
+         \t// 2. Cooperative 2-token/iter load X[0..M, k..k+32] + simultaneous dual-half-warp xsum!\n\
+         \tshl.b32 %r28, %r41, 1;\n\
+         \tadd.u32 %r28, %r27, %r28; // k + lp*2\n\
+         \tmov.u32 %r29, %r40;       // cur_m = lm (0 or 1)\n\
+         \tmov.u32 %r30, %r23;       // cur sh_x_wr\n\
+         \tmov.u32 %r31, %r24;       // cur sh_xsum_wr\n\
+         L_CW5_LX:\n\
+         \tsetp.ge.u32 %p3, %r29, %r0;\n\
+         \t@%p3 bra L_CW5_LX_DONE;\n\
+         \tmad.lo.u32 %r32, %r29, %r2, %r28;\n\
+         \tmul.wide.u32 %rd7, %r32, 4;\n\
+         \tadd.u64 %rd7, %rd0, %rd7;\n\
+         \tld.global.ca.v2.f32 {{%ft0, %ft1}}, [%rd7];\n\
+         \tcvt.rn.f16.f32 %h0, %ft0;\n\
+         \tcvt.rn.f16.f32 %h1, %ft1;\n\
+         \tmov.b32 %r33, {{%h0, %h1}};\n\
+         \tst.shared.u32 [%r30], %r33;\n\
+         \tadd.f32 %ft2, %ft0, %ft1;"
+    );
+    emit_half_warp_reduce_sum(out, "%ft2", "%ft3", "%r26");
+    let _ = writeln!(
+        out,
+        "\t@%p7 st.shared.f32 [%r31], %ft2;\n\
+         \tadd.u32 %r29, %r29, 2;\n\
+         \tadd.u32 %r30, %r30, 160; // 2 * 20 * 4 = 160 B\n\
+         \tadd.u32 %r31, %r31, 8;   // 2 * 4 = 8 B\n\
+         \tbra L_CW5_LX;\n\
+         L_CW5_LX_DONE:\n\
+         \tbar.warp.sync 0xffffffff;\n\
+         \tld.shared.u32 %r34, [%r18];\n\
+         \tld.shared.u32 %r35, [%r18 + 32];\n\
+         \tmov.b32 {{%h0, %h1}}, %r34;\n\
+         \tmov.b32 {{%h2, %h3}}, %r35;\n\
+         \tcvt.f32.f16 %fs0, %h0;\n\
+         \tcvt.f32.f16 %fs1, %h1;\n\
+         \tcvt.f32.f16 %fs2, %h2;\n\
+         \tcvt.f32.f16 %fs3, %h3;\n\
+         \tmov.f32 %tc0, 0f00000000;\n\
+         \tmov.f32 %tc1, 0f00000000;\n\
+         \tmov.f32 %tc2, 0f00000000;\n\
+         \tmov.f32 %tc3, 0f00000000;\n\
+         \tmov.f32 %td0, 0f00000000;\n\
+         \tmov.f32 %td1, 0f00000000;\n\
+         \tmov.f32 %td2, 0f00000000;\n\
+         \tmov.f32 %td3, 0f00000000;"
+    );
+    for k_sub in 0..4u32 {
+        let off = k_sub * 16;
+        let off_r1 = 640 + off;
+        let _ = writeln!(
+            out,
+            "\tld.shared.b32 %rb0, [%r20 + {off}];\n\
+             \tld.shared.b32 %rb1, [%r20 + {off_r1}];\n\
+             \tld.shared.b32 %rb2, [%r22 + {off}];\n\
+             \tmma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {{%tc0, %tc1, %tc2, %tc3}}, {{%rb0, %rb1}}, {{%rb2}}, {{%tc0, %tc1, %tc2, %tc3}};\n\
+             \t@!%p5 bra L_CW5_NH_{k_sub};\n\
+             \tld.shared.b32 %rb2, [%r22 + {off_r1}];\n\
+             \tmma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {{%td0, %td1, %td2, %td3}}, {{%rb0, %rb1}}, {{%rb2}}, {{%td0, %td1, %td2, %td3}};\n\
+             L_CW5_NH_{k_sub}:"
+        );
     }
     let _ = writeln!(
         out,
-        "\tmul.f32 %f1, %f1, %f0;\n\
-         \tfma.rn.f32 %f1, %f2, %f14, %f1;\n\
-         L_SMW5A_MRED:"
-    );
-    emit_warp_reduce_sum(out, "%f1", "%f10");
-    let _ = writeln!(
-        out,
-        "\tsetp.eq.u32 %p4, %r4, 0;\n\
-         \t@!%p4 bra L_SMW5A_M_NEXT;\n\
-         \tadd.u32 %r22, %r8, %r21;\n\
-         \tshl.b32 %r22, %r22, 2;\n\
-         \tmov.u32 %r10, sh_acc;\n\
-         \tadd.u32 %r10, %r10, %r22;\n\
-         \tld.shared.f32 %f11, [%r10];\n\
-         \tadd.f32 %f11, %f11, %f1;\n\
-         \tst.shared.f32 [%r10], %f11;\n\
-         L_SMW5A_M_NEXT:\n\
-         \tadd.u32 %r21, %r21, 1;\n\
-         \tbra L_SMW5A_M;\n\
-         L_SMW5A_NEXT_K:\n\
-         \tadd.u32 %r13, %r13, 1024;\n\
-         \tbra L_SMW5A_K;\n\
-         L_SMW5A_EPI:\n\
+        "\tld.shared.f32 %fs4, [%r25];\n\
+         \tld.shared.f32 %fs5, [%r25 + 4];\n\
+         \tfma.rn.f32 %fc0, %tc0, %fs0, %fc0; fma.rn.f32 %fc0, %fs4, %fs1, %fc0;\n\
+         \tfma.rn.f32 %fc1, %tc1, %fs0, %fc1; fma.rn.f32 %fc1, %fs5, %fs1, %fc1;\n\
+         \tfma.rn.f32 %fc2, %tc2, %fs2, %fc2; fma.rn.f32 %fc2, %fs4, %fs3, %fc2;\n\
+         \tfma.rn.f32 %fc3, %tc3, %fs2, %fc3; fma.rn.f32 %fc3, %fs5, %fs3, %fc3;\n\
+         \t@!%p5 bra L_CW5_NEXTK;\n\
+         \tld.shared.f32 %fs4, [%r25 + 32];\n\
+         \tld.shared.f32 %fs5, [%r25 + 36];\n\
+         \tfma.rn.f32 %fd0, %td0, %fs0, %fd0; fma.rn.f32 %fd0, %fs4, %fs1, %fd0;\n\
+         \tfma.rn.f32 %fd1, %td1, %fs0, %fd1; fma.rn.f32 %fd1, %fs5, %fs1, %fd1;\n\
+         \tfma.rn.f32 %fd2, %td2, %fs2, %fd2; fma.rn.f32 %fd2, %fs4, %fs3, %fd2;\n\
+         \tfma.rn.f32 %fd3, %td3, %fs2, %fd3; fma.rn.f32 %fd3, %fs5, %fs3, %fd3;\n\
+         L_CW5_NEXTK:\n\
          \tbar.warp.sync 0xffffffff;\n\
-         \tsetp.ge.u32 %p5, %r4, %r0;\n\
-         \t@%p5 bra L_SMW5A_DONE;\n\
-         \tadd.u32 %r9, %r8, %r4;\n\
-         \tshl.b32 %r9, %r9, 2;\n\
-         \tmov.u32 %r10, sh_acc;\n\
-         \tadd.u32 %r10, %r10, %r9;\n\
-         \tld.shared.f32 %f11, [%r10];\n\
-         \tsetp.eq.u64 %p4, %rd3, 0;\n\
-         \t@%p4 bra L_SMW5A_ST;\n\
-         \tmul.wide.u32 %rd10, %r7, 4;\n\
-         \tadd.u64 %rd10, %rd3, %rd10;\n\
-         \tld.global.f32 %f12, [%rd10];\n\
-         \tadd.f32 %f11, %f11, %f12;\n\
-         L_SMW5A_ST:\n\
-         \tmad.lo.u32 %r22, %r4, %r1, %r7;\n\
-         \tmul.wide.u32 %rd11, %r22, 4;\n\
-         \tadd.u64 %rd11, %rd4, %rd11;\n\
-         \tst.global.f32 [%rd11], %f11;\n\
-         L_SMW5A_DONE:\n\
+         \tadd.u32 %r27, %r27, 128;\n\
+         \tbra L_CW5_K;\n\
+         L_CW5_KRED:\n\
+         \t// 1 single CTA barrier: reduce 4 K-split warps inside sh_w (4096 B <= 5120 B!)\n\
+         \tbar.sync 0;\n\
+         \tmov.u32 %r28, sh_w;\n\
+         \tshl.b32 %r29, %r36, 5;\n\
+         \tadd.u32 %r28, %r28, %r29;\n\
+         \tst.shared.v4.f32 [%r28], {{%fc0, %fc1, %fc2, %fc3}};\n\
+         \t@%p5 st.shared.v4.f32 [%r28 + 16], {{%fd0, %fd1, %fd2, %fd3}};\n\
+         \tbar.sync 0;\n\
+         \tsetp.ne.u32 %p6, %r37, 0;\n\
+         \t@%p6 bra L_CW5_DONE;\n\
+         \tld.shared.v4.f32 {{%tc0, %tc1, %tc2, %tc3}}, [%r28 + 1024];\n\
+         \tadd.f32 %fc0, %fc0, %tc0; add.f32 %fc1, %fc1, %tc1; add.f32 %fc2, %fc2, %tc2; add.f32 %fc3, %fc3, %tc3;\n\
+         \tld.shared.v4.f32 {{%tc0, %tc1, %tc2, %tc3}}, [%r28 + 2048];\n\
+         \tadd.f32 %fc0, %fc0, %tc0; add.f32 %fc1, %fc1, %tc1; add.f32 %fc2, %fc2, %tc2; add.f32 %fc3, %fc3, %tc3;\n\
+         \tld.shared.v4.f32 {{%tc0, %tc1, %tc2, %tc3}}, [%r28 + 3072];\n\
+         \tadd.f32 %fc0, %fc0, %tc0; add.f32 %fc1, %fc1, %tc1; add.f32 %fc2, %fc2, %tc2; add.f32 %fc3, %fc3, %tc3;\n\
+         \t@!%p5 bra L_CW5_EPI;\n\
+         \tld.shared.v4.f32 {{%td0, %td1, %td2, %td3}}, [%r28 + 1040];\n\
+         \tadd.f32 %fd0, %fd0, %td0; add.f32 %fd1, %fd1, %td1; add.f32 %fd2, %fd2, %td2; add.f32 %fd3, %fd3, %td3;\n\
+         \tld.shared.v4.f32 {{%td0, %td1, %td2, %td3}}, [%r28 + 2064];\n\
+         \tadd.f32 %fd0, %fd0, %td0; add.f32 %fd1, %fd1, %td1; add.f32 %fd2, %fd2, %td2; add.f32 %fd3, %fd3, %td3;\n\
+         \tld.shared.v4.f32 {{%td0, %td1, %td2, %td3}}, [%r28 + 3088];\n\
+         \tadd.f32 %fd0, %fd0, %td0; add.f32 %fd1, %fd1, %td1; add.f32 %fd2, %fd2, %td2; add.f32 %fd3, %fd3, %td3;\n\
+         L_CW5_EPI:\n\
+         \tmov.f32 %ft0, 0f00000000;\n\
+         \tmov.f32 %ft1, 0f00000000;\n\
+         \tsetp.ne.u64 %p4, %rd3, 0;\n\
+         \t@!%p4 bra L_CW5_ST;\n\
+         \t@!%p0 bra L_CW5_B1;\n\
+         \tmul.wide.u32 %rd9, %r12, 4;\n\
+         \tadd.u64 %rd9, %rd3, %rd9;\n\
+         \tld.global.f32 %ft0, [%rd9];\n\
+         L_CW5_B1:\n\
+         \t@!%p1 bra L_CW5_ST;\n\
+         \tmul.wide.u32 %rd9, %r13, 4;\n\
+         \tadd.u64 %rd9, %rd3, %rd9;\n\
+         \tld.global.f32 %ft1, [%rd9];\n\
+         L_CW5_ST:\n\
+         \tadd.f32 %fc0, %fc0, %ft0; add.f32 %fc1, %fc1, %ft0;\n\
+         \tadd.f32 %fc2, %fc2, %ft1; add.f32 %fc3, %fc3, %ft1;\n\
+         \tadd.f32 %fd0, %fd0, %ft0; add.f32 %fd1, %fd1, %ft0;\n\
+         \tadd.f32 %fd2, %fd2, %ft1; add.f32 %fd3, %fd3, %ft1;\n\
+         \tshl.b32 %r28, %r5, 1;\n\
+         \tadd.u32 %r29, %r28, 1;\n\
+         \tsetp.lt.u32 %p3, %r28, %r0;\n\
+         \tsetp.lt.u32 %p4, %r29, %r0;\n\
+         \t@!%p0 bra L_CW5_R1_LO;\n\
+         \t@!%p3 bra L_CW5_R0_T1;\n\
+         \tmad.lo.u32 %r30, %r28, %r1, %r12;\n\
+         \tmul.wide.u32 %rd12, %r30, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fc0;\n\
+         L_CW5_R0_T1:\n\
+         \t@!%p4 bra L_CW5_R1_LO;\n\
+         \tmad.lo.u32 %r30, %r29, %r1, %r12;\n\
+         \tmul.wide.u32 %rd12, %r30, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fc1;\n\
+         L_CW5_R1_LO:\n\
+         \t@!%p1 bra L_CW5_HI_ST;\n\
+         \t@!%p3 bra L_CW5_R1_T1;\n\
+         \tmad.lo.u32 %r30, %r28, %r1, %r13;\n\
+         \tmul.wide.u32 %rd12, %r30, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fc2;\n\
+         L_CW5_R1_T1:\n\
+         \t@!%p4 bra L_CW5_HI_ST;\n\
+         \tmad.lo.u32 %r30, %r29, %r1, %r13;\n\
+         \tmul.wide.u32 %rd12, %r30, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fc3;\n\
+         L_CW5_HI_ST:\n\
+         \t@!%p5 bra L_CW5_DONE;\n\
+         \tadd.u32 %r28, %r28, 8;\n\
+         \tadd.u32 %r29, %r29, 8;\n\
+         \tsetp.lt.u32 %p3, %r28, %r0;\n\
+         \tsetp.lt.u32 %p4, %r29, %r0;\n\
+         \t@!%p0 bra L_CW5_R1_HI;\n\
+         \t@!%p3 bra L_CW5_R0_HT1;\n\
+         \tmad.lo.u32 %r30, %r28, %r1, %r12;\n\
+         \tmul.wide.u32 %rd12, %r30, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fd0;\n\
+         L_CW5_R0_HT1:\n\
+         \t@!%p4 bra L_CW5_R1_HI;\n\
+         \tmad.lo.u32 %r30, %r29, %r1, %r12;\n\
+         \tmul.wide.u32 %rd12, %r30, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fd1;\n\
+         L_CW5_R1_HI:\n\
+         \t@!%p1 bra L_CW5_DONE;\n\
+         \t@!%p3 bra L_CW5_R1_HT1;\n\
+         \tmad.lo.u32 %r30, %r28, %r1, %r13;\n\
+         \tmul.wide.u32 %rd12, %r30, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fd2;\n\
+         L_CW5_R1_HT1:\n\
+         \t@!%p4 bra L_CW5_DONE;\n\
+         \tmad.lo.u32 %r30, %r29, %r1, %r13;\n\
+         \tmul.wide.u32 %rd12, %r30, 4;\n\
+         \tadd.u64 %rd12, %rd4, %rd12;\n\
+         \tst.global.f32 [%rd12], %fd3;\n\
+         L_CW5_DONE:\n\
          \tret;\n\
          }}"
     );

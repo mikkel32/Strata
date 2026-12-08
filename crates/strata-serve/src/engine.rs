@@ -25,6 +25,7 @@ use strata_runtime::model_loader::{ModelArchConfig, StpkFile};
 use strata_runtime::spec_decode::SuffixTriePromptLookup;
 
 use crate::architectures::{FamilyState, LoadedFamilyModel, ModelFamily};
+use crate::cross_spec::CrossModelSpecEngine;
 use crate::lora::LoraRegistry;
 use crate::prefix_cache::{HybridRadixPrefixCache, HybridStateSnapshot, PrefixCacheStats};
 
@@ -177,6 +178,7 @@ pub struct StrataServeEngine {
     pub engram_shard: Option<String>,
     detected_family: ModelFamily,
     gpu_llm: Option<GpuDenseLlmHandle>,
+    cross_spec: Option<CrossModelSpecEngine>,
     family_model: Option<LoadedFamilyModel>,
     prefix_cache: Mutex<HybridRadixPrefixCache>,
     family_snapshots: Mutex<BTreeMap<Vec<u32>, FamilyState>>,
@@ -199,6 +201,33 @@ impl StrataServeEngine {
             .unwrap_or("strata-model")
             .to_owned();
         Self::from_stpk(model_id, &stpk, spec_mode, max_batch)
+    }
+
+    /// Load a `.stpk` target model AND an optional same-tokenizer `.stpk` draft model for
+    /// Milestone 70 live cross-model speculative decoding (`--draft-model`).
+    pub fn from_stpk_path_with_draft(
+        stpk_path: &Path,
+        draft_path: Option<&Path>,
+        spec_mode: ServeSpecMode,
+        max_batch: usize,
+    ) -> Result<Self, RuntimeError> {
+        let mut eng = Self::from_stpk_path(stpk_path, spec_mode, max_batch)?;
+        if let Some(dp) = draft_path
+            && spec_mode != ServeSpecMode::Off
+            && let Some(target) = eng.gpu_llm.take()
+        {
+            let draft_stpk = StpkFile::read_from_path(dp)?;
+            let eos_ids = eng.effective_eos_ids();
+            let cs = CrossModelSpecEngine::from_existing_target(
+                target,
+                &draft_stpk,
+                eng.tokenizer.clone(),
+                eos_ids,
+                2048,
+            )?;
+            eng.cross_spec = Some(cs);
+        }
+        Ok(eng)
     }
 
     /// Construct an engine from an already-loaded [`StpkFile`].
@@ -236,6 +265,7 @@ impl StrataServeEngine {
             engram_shard: stpk.engram_shard.clone(),
             detected_family,
             gpu_llm,
+            cross_spec: None,
             family_model,
             prefix_cache: Mutex::new(HybridRadixPrefixCache::new(512, 64 * 1024 * 1024)),
             family_snapshots: Mutex::new(BTreeMap::new()),
@@ -254,7 +284,15 @@ impl StrataServeEngine {
     /// Human-readable active execution backend (`CUDA GPU` or `Multi-Core CPU`).
     #[must_use]
     pub fn backend_summary(&self) -> String {
-        if let Some(gpu) = &self.gpu_llm {
+        if let Some(cs) = &self.cross_spec {
+            format!(
+                "CUDA GPU Cross-Spec ({}, target={:.1} MiB + draft={:.1} MiB VRAM, max_seq={})",
+                cs.target().device_name(),
+                cs.target().vram_bytes() as f64 / (1024.0 * 1024.0),
+                cs.draft().vram_bytes() as f64 / (1024.0 * 1024.0),
+                cs.target().max_seq_len(),
+            )
+        } else if let Some(gpu) = &self.gpu_llm {
             format!(
                 "CUDA GPU ({}, {:.1} MiB VRAM, max_seq={})",
                 gpu.device_name(),
@@ -269,9 +307,13 @@ impl StrataServeEngine {
     /// Active VRAM footprint in bytes (`0` when running on CPU).
     #[must_use]
     pub fn gpu_vram_bytes(&self) -> u64 {
-        self.gpu_llm
-            .as_ref()
-            .map_or(0, GpuDenseLlmHandle::vram_bytes)
+        if let Some(cs) = &self.cross_spec {
+            cs.target().vram_bytes() + cs.draft().vram_bytes()
+        } else {
+            self.gpu_llm
+                .as_ref()
+                .map_or(0, GpuDenseLlmHandle::vram_bytes)
+        }
     }
 
     /// Effective EOS stop-token IDs merged from `config.json` / `generation_config.json` / tokenizer.
@@ -294,7 +336,10 @@ impl StrataServeEngine {
         prompt_ids: &[u32],
         max_new_tokens: usize,
     ) -> (Vec<f32>, Vec<u32>) {
-        if let Some(gpu) = &self.gpu_llm
+        if let Some(gpu) = self
+            .gpu_llm
+            .as_ref()
+            .or_else(|| self.cross_spec.as_ref().map(CrossModelSpecEngine::target))
             && let Ok(res) = gpu.eval_greedy(prompt_ids, max_new_tokens)
         {
             return res;
@@ -529,8 +574,115 @@ impl StrataServeEngine {
             .max_reasoning_tokens()
             .min(max_tokens / 2);
 
+        // --- FASTEST PATH: Milestone 70 Live Cross-Model Speculative Engine (`--draft-model`) ---
+        if let Some(cs) = &self.cross_spec
+            && req.temperature <= 1e-5
+            && self.spec_mode != ServeSpecMode::Off
+        {
+            let mut reasoning_bytes: Vec<u8> = Vec::new();
+            let mut content_bytes: Vec<u8> = Vec::new();
+            let mut ttft_us: u64 = 0;
+            let mut emitted_steps = 0usize;
+            let mut hit_stop_seq = false;
+
+            let cs_res = cs.generate_greedy_stream(
+                &prompt_ids,
+                max_tokens,
+                Some(&eos_ids),
+                true,
+                |next_tok| {
+                    if hit_stop_seq {
+                        return;
+                    }
+                    if emitted_steps == 0 {
+                        ttft_us = t_start.elapsed().as_micros() as u64;
+                        self.metrics.last_ttft_us.store(ttft_us, Ordering::Relaxed);
+                    }
+                    let tok_bytes = if self.tokenizer.is_special_token(next_tok) {
+                        Vec::new()
+                    } else {
+                        self.tokenizer.decode_bytes(&[next_tok])
+                    };
+                    let tok_str = String::from_utf8_lossy(&tok_bytes).into_owned();
+                    let is_reasoning = emitted_steps < reasoning_budget;
+                    if is_reasoning {
+                        reasoning_bytes.extend_from_slice(&tok_bytes);
+                    } else {
+                        content_bytes.extend_from_slice(&tok_bytes);
+                    }
+                    if !stops.is_empty() {
+                        let cur_content = String::from_utf8_lossy(&content_bytes);
+                        if stops
+                            .iter()
+                            .any(|s| !s.is_empty() && cur_content.contains(s))
+                        {
+                            hit_stop_seq = true;
+                            return;
+                        }
+                    }
+                    if !tok_str.is_empty() {
+                        on_delta(&TokenDelta {
+                            token_id: next_tok,
+                            text: tok_str,
+                            is_reasoning,
+                        });
+                    }
+                    emitted_steps += 1;
+                },
+            )?;
+            if ttft_us == 0 {
+                ttft_us = t_start.elapsed().as_micros() as u64;
+                self.metrics.last_ttft_us.store(ttft_us, Ordering::Relaxed);
+            }
+            self.metrics
+                .tokens_generated_total
+                .fetch_add(cs_res.tokens.len() as u64, Ordering::Relaxed);
+            self.metrics
+                .spec_drafted_total
+                .fetch_add(cs_res.total_drafted as u64, Ordering::Relaxed);
+            self.metrics
+                .spec_accepted_total
+                .fetch_add(cs_res.total_accepted as u64, Ordering::Relaxed);
+
+            let mut content_text = String::from_utf8_lossy(&content_bytes).into_owned();
+            if hit_stop_seq {
+                for s in stops {
+                    if !s.is_empty()
+                        && let Some(idx) = content_text.find(s)
+                    {
+                        content_text.truncate(idx);
+                    }
+                }
+            }
+            let total_us = t_start.elapsed().as_micros() as u64;
+            let finish_reason = if !tool_calls.is_empty() {
+                "tool_calls".to_owned()
+            } else if cs_res.hit_eos || hit_stop_seq {
+                "stop".to_owned()
+            } else {
+                "length".to_owned()
+            };
+            return Ok(GenerateResponse {
+                prompt_tokens: prompt_len,
+                cached_prefix_tokens: 0,
+                generated_tokens: cs_res.tokens,
+                reasoning_text: String::from_utf8_lossy(&reasoning_bytes).into_owned(),
+                content_text,
+                tool_calls,
+                ttft_us,
+                total_us,
+                spec_drafted: cs_res.total_drafted,
+                spec_accepted: cs_res.total_accepted,
+                finish_reason,
+            });
+        }
+
         // --- FAST PATH: Live NVIDIA GPU Execution (`GpuDenseLlmHandle`) ---
-        if let Some(gpu) = &self.gpu_llm {
+        if let Some(gpu) = self
+            .gpu_llm
+            .as_ref()
+            .or_else(|| self.cross_spec.as_ref().map(CrossModelSpecEngine::target))
+        {
             let mut reasoning_bytes: Vec<u8> = Vec::new();
             let mut content_bytes: Vec<u8> = Vec::new();
             let mut ttft_us: u64 = 0;

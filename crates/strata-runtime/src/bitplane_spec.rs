@@ -971,7 +971,7 @@ impl BitPlaneSelfSpecEngine {
         self.launch(
             s,
             "strata_rt_llm_gemm_smallm_w8_g32",
-            (v.div_ceil(4), 1, 1),
+            (v.div_ceil(16), 1, 1),
             (128, 1, 1),
             &mut lm_args,
         )?;

@@ -157,6 +157,8 @@ pub(crate) fn emit_llm_decode_v2_kernels(out: &mut String) {
     out.push('\n');
     emit_llm_gqa_verify_causal(out);
     out.push('\n');
+    emit_llm_gqa_verify_causal_indirect(out);
+    out.push('\n');
     crate::emit_llm_decode_g32::emit_llm_decode_g32_kernels(out);
 }
 
@@ -177,8 +179,8 @@ fn emit_llm_embed_row_indirect(out: &mut String) {
          \t.reg .pred %p<5>;\n\
          \t.reg .u16 %hu<2>;\n\
          \t.reg .b16 %hf<2>;\n\
-         \t.reg .u32 %r<12>;\n\
-         \t.reg .u64 %rd<9>;\n\
+         \t.reg .u32 %r<14>;\n\
+         \t.reg .u64 %rd<10>;\n\
          \t.reg .f32 %f<4>;\n\
          \tld.param.u64 %rd0, [p_emb];\n\
          \tld.param.u64 %rd1, [p_out];\n\
@@ -193,8 +195,14 @@ fn emit_llm_embed_row_indirect(out: &mut String) {
          \tmad.lo.u32 %r6, %r3, %r4, %r5;\n\
          \tsetp.ge.u32 %p0, %r6, %r1;\n\
          \t@%p0 bra L_EMBI_DONE;\n\
-         \tld.global.u32 %r0, [%rd7];\n\
+         \tmov.u32 %r9, %ctaid.y;\n\
+         \tmul.wide.u32 %rd8, %r9, 4;\n\
+         \tadd.u64 %rd8, %rd7, %rd8;\n\
+         \tld.global.u32 %r0, [%rd8];\n\
          \trem.u32 %r0, %r0, %r8;\n\
+         \tmul.wide.u32 %rd9, %r9, %r1;\n\
+         \tshl.b64 %rd9, %rd9, 2;\n\
+         \tadd.u64 %rd1, %rd1, %rd9;\n\
          \tmul.wide.u32 %rd2, %r0, %r1;\n\
          \tcvt.u64.u32 %rd3, %r6;\n\
          \tadd.u64 %rd4, %rd2, %rd3;\n\
@@ -247,8 +255,8 @@ fn emit_llm_resid_rmsnorm(out: &mut String) {
          {{\n\
          \t.shared .align 4 .f32 sh_rms[8];\n\
          \t.reg .pred %p<6>;\n\
-         \t.reg .u32 %r<10>;\n\
-         \t.reg .u64 %rd<12>;\n\
+         \t.reg .u32 %r<12>;\n\
+         \t.reg .u64 %rd<13>;\n\
          \t.reg .f32 %f<24>;\n\
          \tld.param.u64 %rd0, [p_h];\n\
          \tld.param.u64 %rd1, [p_delta];\n\
@@ -258,6 +266,12 @@ fn emit_llm_resid_rmsnorm(out: &mut String) {
          \tld.param.f32 %f0, [p_eps];\n\
          \tld.param.f32 %f1, [p_add_one];\n\
          \tsetp.ne.u64 %p4, %rd1, 0;\n\
+         \tmov.u32 %r9, %ctaid.y;\n\
+         \tmul.wide.u32 %rd12, %r9, %r0;\n\
+         \tshl.b64 %rd12, %rd12, 2;\n\
+         \tadd.u64 %rd0, %rd0, %rd12;\n\
+         \t@%p4 add.u64 %rd1, %rd1, %rd12;\n\
+         \tadd.u64 %rd3, %rd3, %rd12;\n\
          \tmov.u32 %r1, %tid.x;\n\
          \tand.b32 %r2, %r1, 31;\n\
          \tshr.u32 %r3, %r1, 5;\n\
@@ -1313,8 +1327,8 @@ fn emit_llm_rope_kv_append_indirect(out: &mut String) {
          )\n\
          {{\n\
          \t.reg .pred %p<5>;\n\
-         \t.reg .u32 %r<14>;\n\
-         \t.reg .u64 %rd<17>;\n\
+         \t.reg .u32 %r<16>;\n\
+         \t.reg .u64 %rd<18>;\n\
          \t.reg .f32 %f<12>;\n\
          \tld.param.u64 %rd0, [p_q];\n\
          \tld.param.u64 %rd1, [p_k];\n\
@@ -1332,8 +1346,19 @@ fn emit_llm_rope_kv_append_indirect(out: &mut String) {
          \tmov.u32 %r6, %tid.x;\n\
          \tsetp.ge.u32 %p0, %r6, %r4;\n\
          \t@%p0 bra L_ROPEI_DONE;\n\
-         \tld.global.u32 %r0, [%rd15 + 4]; // step_meta[1] = pos\n\
+         \tmov.u32 %r12, %ctaid.y; // batch token idx (0 for M=1, 0..M-1 for verify batch)\n\
+         \tld.global.u32 %r0, [%rd15 + 4]; // step_meta[1] = start_pos\n\
+         \tadd.u32 %r0, %r0, %r12;\n\
          \trem.u32 %r0, %r0, %r11;\n\
+         \tmul.lo.u32 %r13, %r1, %r3;\n\
+         \tmul.wide.u32 %rd16, %r12, %r13;\n\
+         \tshl.b64 %rd16, %rd16, 2;\n\
+         \tadd.u64 %rd0, %rd0, %rd16;\n\
+         \tmul.lo.u32 %r14, %r2, %r3;\n\
+         \tmul.wide.u32 %rd17, %r12, %r14;\n\
+         \tshl.b64 %rd17, %rd17, 2;\n\
+         \tadd.u64 %rd1, %rd1, %rd17;\n\
+         \tadd.u64 %rd2, %rd2, %rd17;\n\
          \tmul.wide.u32 %rd6, %r6, 4;\n\
          \tadd.u64 %rd6, %rd3, %rd6;\n\
          \tld.global.f32 %f0, [%rd6];\n\
@@ -2785,6 +2810,168 @@ fn emit_llm_gqa_verify_causal(out: &mut String) {
          \tadd.u64 %rd10, %rd3, %rd10;\n\
          \tst.global.f32 [%rd10], %f6;\n\
          L_GQAV_DONE:\n\
+         \tret;\n\
+         }}"
+    );
+}
+
+/// Indirect-start_pos causal multi-token GQA verify kernel for zero-recapture CUDA-Graphed
+/// speculative verification (`start_pos = *(u32*)(p_vmeta + 64)`).
+fn emit_llm_gqa_verify_causal_indirect(out: &mut String) {
+    let _ = writeln!(
+        out,
+        ".visible .entry strata_rt_llm_gqa_verify_causal_indirect_f32(\n\
+         \t.param .u64 p_q,\n\
+         \t.param .u64 p_kv_k,\n\
+         \t.param .u64 p_kv_v,\n\
+         \t.param .u64 p_out,\n\
+         \t.param .u64 p_vmeta,\n\
+         \t.param .u32 p_nq,\n\
+         \t.param .u32 p_nkv,\n\
+         \t.param .u32 p_hd,\n\
+         \t.param .f32 p_scale\n\
+         )\n\
+         {{\n\
+         \t.shared .align 4 .f32 sh_gqa[4];\n\
+         \t.reg .pred %p<6>;\n\
+         \t.reg .u32 %r<18>;\n\
+         \t.reg .u64 %rd<16>;\n\
+         \t.reg .f32 %f<20>;\n\
+         \tld.param.u64 %rd0, [p_q];\n\
+         \tld.param.u64 %rd1, [p_kv_k];\n\
+         \tld.param.u64 %rd2, [p_kv_v];\n\
+         \tld.param.u64 %rd3, [p_out];\n\
+         \tld.param.u64 %rd15, [p_vmeta];\n\
+         \tld.global.u32 %r0, [%rd15 + 64]; // verify_meta[16] = start_pos\n\
+         \tld.param.u32 %r1, [p_nq];\n\
+         \tld.param.u32 %r2, [p_nkv];\n\
+         \tld.param.u32 %r3, [p_hd];\n\
+         \tld.param.f32 %f0, [p_scale];\n\
+         \tmov.u32 %r5, %ctaid.x;\n\
+         \tmov.u32 %r16, %ctaid.y;\n\
+         \tadd.u32 %r0, %r0, %r16;\n\
+         \tadd.u32 %r0, %r0, 1;\n\
+         \tmul.lo.u32 %r17, %r1, %r3;\n\
+         \tmul.wide.u32 %rd14, %r16, %r17;\n\
+         \tshl.b64 %rd14, %rd14, 2;\n\
+         \tadd.u64 %rd0, %rd0, %rd14;\n\
+         \tadd.u64 %rd3, %rd3, %rd14;\n\
+         \tmov.u32 %r4, 0;\n\
+         \tmov.u32 %r6, %tid.x;\n\
+         \tand.b32 %r7, %r6, 31;\n\
+         \tshr.u32 %r8, %r6, 5;\n\
+         \tadd.u32 %r9, %r6, 128;\n\
+         \tdiv.u32 %r10, %r1, %r2;\n\
+         \tdiv.u32 %r11, %r5, %r10;\n\
+         \tmul.lo.u32 %r12, %r2, %r3;\n\
+         \tmul.lo.u32 %r13, %r11, %r3;\n\
+         \tmul.lo.u32 %r14, %r5, %r3;\n\
+         \tmov.f32 %f1, 0f00000000;\n\
+         \tmov.f32 %f2, 0f00000000;\n\
+         \tsetp.lt.u32 %p0, %r6, %r3;\n\
+         \t@!%p0 bra L_GQAVI_Q1;\n\
+         \tadd.u32 %r15, %r14, %r6;\n\
+         \tmul.wide.u32 %rd4, %r15, 4;\n\
+         \tadd.u64 %rd4, %rd0, %rd4;\n\
+         \tld.global.f32 %f1, [%rd4];\n\
+         L_GQAVI_Q1:\n\
+         \tsetp.lt.u32 %p1, %r9, %r3;\n\
+         \t@!%p1 bra L_GQAVI_INIT;\n\
+         \tadd.u32 %r15, %r14, %r9;\n\
+         \tmul.wide.u32 %rd4, %r15, 4;\n\
+         \tadd.u64 %rd4, %rd0, %rd4;\n\
+         \tld.global.f32 %f2, [%rd4];\n\
+         L_GQAVI_INIT:\n\
+         \tmov.f32 %f3, 0fff7fffff;\n\
+         \tmov.f32 %f4, 0f00000000;\n\
+         \tmov.f32 %f5, 0f00000000;\n\
+         \tmov.f32 %f6, 0f00000000;\n\
+         L_GQAVI_T:\n\
+         \tsetp.ge.u32 %p2, %r4, %r0;\n\
+         \t@%p2 bra L_GQAVI_WRITE;\n\
+         \tmul.wide.u32 %rd5, %r4, %r12;\n\
+         \tcvt.u64.u32 %rd6, %r13;\n\
+         \tadd.u64 %rd5, %rd5, %rd6;\n\
+         \tshl.b64 %rd5, %rd5, 2;\n\
+         \tmov.f32 %f7, 0f00000000;\n\
+         \t@!%p0 bra L_GQAVI_K1;\n\
+         \tmul.wide.u32 %rd7, %r6, 4;\n\
+         \tadd.u64 %rd8, %rd1, %rd5;\n\
+         \tadd.u64 %rd8, %rd8, %rd7;\n\
+         \tld.global.f32 %f8, [%rd8];\n\
+         \tfma.rn.f32 %f7, %f1, %f8, %f7;\n\
+         L_GQAVI_K1:\n\
+         \t@!%p1 bra L_GQAVI_RED;\n\
+         \tmul.wide.u32 %rd7, %r9, 4;\n\
+         \tadd.u64 %rd8, %rd1, %rd5;\n\
+         \tadd.u64 %rd8, %rd8, %rd7;\n\
+         \tld.global.f32 %f8, [%rd8];\n\
+         \tfma.rn.f32 %f7, %f2, %f8, %f7;\n\
+         L_GQAVI_RED:"
+    );
+    emit_warp_reduce_sum(out, "%f7", "%f9");
+    let _ = writeln!(
+        out,
+        "\tsetp.eq.u32 %p3, %r7, 0;\n\
+         \t@!%p3 bra L_GQAVI_S1;\n\
+         \tshl.b32 %r15, %r8, 2;\n\
+         \tmov.u32 %r10, sh_gqa;\n\
+         \tadd.u32 %r10, %r10, %r15;\n\
+         \tst.shared.f32 [%r10], %f7;\n\
+         L_GQAVI_S1:\n\
+         \tbar.sync 0;\n\
+         \tld.shared.f32 %f10, [sh_gqa];\n\
+         \tld.shared.f32 %f11, [sh_gqa+4];\n\
+         \tld.shared.f32 %f12, [sh_gqa+8];\n\
+         \tld.shared.f32 %f13, [sh_gqa+12];\n\
+         \tadd.f32 %f10, %f10, %f11;\n\
+         \tadd.f32 %f12, %f12, %f13;\n\
+         \tadd.f32 %f10, %f10, %f12;\n\
+         \tmul.f32 %f10, %f10, %f0;\n\
+         \tmax.f32 %f11, %f3, %f10;\n\
+         \tsub.f32 %f12, %f3, %f11;\n\
+         \tmul.f32 %f12, %f12, 0f3fb8aa3b;\n\
+         \tex2.approx.f32 %f12, %f12;\n\
+         \tsub.f32 %f13, %f10, %f11;\n\
+         \tmul.f32 %f13, %f13, 0f3fb8aa3b;\n\
+         \tex2.approx.f32 %f13, %f13;\n\
+         \tfma.rn.f32 %f4, %f4, %f12, %f13;\n\
+         \tmov.f32 %f3, %f11;\n\
+         \t@!%p0 bra L_GQAVI_V1;\n\
+         \tmul.wide.u32 %rd7, %r6, 4;\n\
+         \tadd.u64 %rd9, %rd2, %rd5;\n\
+         \tadd.u64 %rd9, %rd9, %rd7;\n\
+         \tld.global.f32 %f14, [%rd9];\n\
+         \tmul.f32 %f5, %f5, %f12;\n\
+         \tfma.rn.f32 %f5, %f13, %f14, %f5;\n\
+         L_GQAVI_V1:\n\
+         \t@!%p1 bra L_GQAVI_NEXT;\n\
+         \tmul.wide.u32 %rd7, %r9, 4;\n\
+         \tadd.u64 %rd9, %rd2, %rd5;\n\
+         \tadd.u64 %rd9, %rd9, %rd7;\n\
+         \tld.global.f32 %f14, [%rd9];\n\
+         \tmul.f32 %f6, %f6, %f12;\n\
+         \tfma.rn.f32 %f6, %f13, %f14, %f6;\n\
+         L_GQAVI_NEXT:\n\
+         \tbar.sync 0;\n\
+         \tadd.u32 %r4, %r4, 1;\n\
+         \tbra L_GQAVI_T;\n\
+         L_GQAVI_WRITE:\n\
+         \tdiv.rn.f32 %f15, 0f3f800000, %f4;\n\
+         \t@!%p0 bra L_GQAVI_W1;\n\
+         \tmul.f32 %f5, %f5, %f15;\n\
+         \tadd.u32 %r15, %r14, %r6;\n\
+         \tmul.wide.u32 %rd10, %r15, 4;\n\
+         \tadd.u64 %rd10, %rd3, %rd10;\n\
+         \tst.global.f32 [%rd10], %f5;\n\
+         L_GQAVI_W1:\n\
+         \t@!%p1 bra L_GQAVI_DONE;\n\
+         \tmul.f32 %f6, %f6, %f15;\n\
+         \tadd.u32 %r15, %r14, %r9;\n\
+         \tmul.wide.u32 %rd10, %r15, 4;\n\
+         \tadd.u64 %rd10, %rd3, %rd10;\n\
+         \tst.global.f32 [%rd10], %f6;\n\
+         L_GQAVI_DONE:\n\
          \tret;\n\
          }}"
     );
