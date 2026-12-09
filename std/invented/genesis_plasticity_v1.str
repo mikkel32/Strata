@@ -1,0 +1,74 @@
+// Auto-synthesized by `strata invent --mode ttt-plasticity` (Milestone 86)
+// Formula: ttt_mlp_silu | tanh_clip + surprise_lr + hybrid_spectral + dual_synapse_anchor (mu=0.80, c=1.00, g=0.50, b=3.50, rho=0.50, kap=0.50)
+// CanonicalHash: fcdf225ac919e5ddbe917f88200e4b7d
+fn genesis_plasticity_step(
+    k_hbm: Tensor<f32, [1, 32], HBM>,
+    v_hbm: Tensor<f32, [1, 32], HBM>,
+    q_hbm: Tensor<f32, [1, 32], HBM>,
+    w1_hbm: Tensor<f32, [32, 32], HBM>,
+    w2_hbm: Tensor<f32, [32, 32], HBM>,
+    m1_hbm: Tensor<f32, [32, 32], HBM>,
+    m2_hbm: Tensor<f32, [32, 32], HBM>,
+    w1_0_hbm: Tensor<f32, [32, 32], HBM>,
+    w2_0_hbm: Tensor<f32, [32, 32], HBM>,
+    eta_hbm: Tensor<f32, [1, 1], HBM>,
+    lam_hbm: Tensor<f32, [1, 1], HBM>,
+) -> (Tensor<f32, [1, 32], HBM>, Tensor<f32, [32, 32], HBM>, Tensor<f32, [32, 32], HBM>) {
+    let k = load_reg(load_sram(k_hbm));
+    let v = load_reg(load_sram(v_hbm));
+    let q = load_reg(load_sram(q_hbm));
+    let w1 = load_reg(load_sram(w1_hbm));
+    let w2 = load_reg(load_sram(w2_hbm));
+    let m1 = load_reg(load_sram(m1_hbm));
+    let m2 = load_reg(load_sram(m2_hbm));
+    let w1_0 = load_reg(load_sram(w1_0_hbm));
+    let w2_0 = load_reg(load_sram(w2_0_hbm));
+    let eta_raw = load_reg(load_sram(eta_hbm));
+    let lam_raw = load_reg(load_sram(lam_hbm));
+    let eps = fill<f32, [1, 1], REG>(0.000001);
+    let one_s = fill<f32, [1, 1], REG>(1.000000);
+    let one_m = fill<f32, [32, 32], REG>(1.000000);
+    let z1 = matmul(k, transpose(w1, 0, 1));
+    let h = silu(z1);
+    let pred = add(k, matmul(h, transpose(w2, 0, 1)));
+    let err = sub(pred, v);
+    let clip_c = fill<f32, [1, 32], REG>(1.000000);
+    let clip_inv = fill<f32, [1, 32], REG>(1.000000);
+    let d2 = mul(clip_inv, tanh(mul(clip_c, err)));
+    let e2_mean = reduce_mean(mul(err, err), 1);
+    let rms_e = mul(add(e2_mean, eps), rsqrt(add(e2_mean, eps)));
+    let surp_b = fill<f32, [1, 1], REG>(3.500000);
+    let surp_g = fill<f32, [1, 1], REG>(0.500000);
+    let half_s = fill<f32, [1, 1], REG>(0.500000);
+    let surp_fac = add(one_s, mul(surp_g, sub(tanh(mul(surp_b, rms_e)), half_s)));
+    let eta_eff = broadcast<[32, 32]>(mul(eta_raw, surp_fac));
+    let g2 = matmul(transpose(d2, 0, 1), h);
+    let dh = matmul(d2, w2);
+    let half_r = fill<f32, [1, 32], REG>(0.500000);
+    let one_r = fill<f32, [1, 32], REG>(1.000000);
+    let sig_z1 = add(half_r, mul(half_r, tanh(mul(half_r, z1))));
+    let silu_p = mul(sig_z1, add(one_r, mul(z1, sub(one_r, sig_z1))));
+    let d1 = mul(dh, silu_p);
+    let g1 = matmul(transpose(d1, 0, 1), k);
+    let mu_m = fill<f32, [32, 32], REG>(0.800000);
+    let m1_new = add(mul(mu_m, m1), g1);
+    let m2_new = add(mul(mu_m, m2), g2);
+    let rho_m = fill<f32, [32, 32], REG>(0.500000);
+    let om_rho = fill<f32, [32, 32], REG>(0.500000);
+    let ns_a = fill<f32, [32, 32], REG>(3.444500);
+    let ns_b = fill<f32, [32, 32], REG>(-4.775000);
+    let a1 = matmul(transpose(m1_new, 0, 1), m1_new);
+    let ns1 = add(mul(ns_a, m1_new), matmul(m1_new, mul(ns_b, a1)));
+    let a2 = matmul(transpose(m2_new, 0, 1), m2_new);
+    let ns2 = add(mul(ns_a, m2_new), matmul(m2_new, mul(ns_b, a2)));
+    let upd1 = add(mul(om_rho, m1_new), mul(rho_m, ns1));
+    let upd2 = add(mul(om_rho, m2_new), mul(rho_m, ns2));
+    let lam_m = broadcast<[32, 32]>(lam_raw);
+    let kap_m = fill<f32, [32, 32], REG>(0.500000);
+    let anc_w = mul(kap_m, sub(one_m, lam_m));
+    let w1_new = sub(add(mul(lam_m, w1), mul(anc_w, w1_0)), mul(eta_eff, upd1));
+    let w2_new = sub(add(mul(lam_m, w2), mul(anc_w, w2_0)), mul(eta_eff, upd2));
+    let zq = matmul(q, transpose(w1_new, 0, 1));
+    let y_out = add(q, matmul(silu(zq), transpose(w2_new, 0, 1)));
+    return (store_hbm(store_sram(y_out)), store_hbm(store_sram(w1_new)), store_hbm(store_sram(w2_new)));
+}

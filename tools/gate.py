@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 155
+TOTAL_STEPS = 158
 
 
 def check_no_stubs() -> bool:
@@ -1421,6 +1421,28 @@ def main() -> int:
         (
             f"[149/{TOTAL_STEPS}] M85 Living-Weights Adaptation Crucible (L1 8K Ciphers, L2 Unseen Code Q1->Q4 PPL & L3 128K Muon 100% Recall)",
             [torch_python, "bench/m85_living_weights_crucible.py", "--gate"],
+        ),
+        (
+            f"[150/{TOTAL_STEPS}] M86 Meta-Invention Generalized Plasticity PTX (6-Arch 0-Spill CUBINs & Canonicalized .str TensorIR)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m86_invent_ttt_plasticity",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[151/{TOTAL_STEPS}] M86 strata check std/invented/genesis_plasticity_v1.str",
+            [strata_bin, "check", "std/invented/genesis_plasticity_v1.str"],
+        ),
+        (
+            f"[152/{TOTAL_STEPS}] M86 Live CUDA 6-Input Gradcheck & 3-Seed Meta-Invented Plasticity Gate (1.91x Better Adaptation + Lower LM PPL)",
+            [torch_python, "bench/m86_invent_ttt_plasticity_arena.py", "--gate"],
         ),
     ]
 

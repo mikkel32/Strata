@@ -1348,6 +1348,39 @@ class StrataLib:
         ]
         c.strata_py_audit_ttt_bwd_6arch.restype = _C_I32
 
+        # Milestone 86: Generalized Meta-Invented Plasticity Fwd/Bwd & Discovery FFI
+        c.strata_py_ttt_plastic_fwd_d32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32,
+            _C_F32, _C_F32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_ttt_plastic_fwd_d32.restype = _C_I32
+
+        c.strata_py_ttt_plastic_bwd_d32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32,
+            _C_F32, _C_F32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_ttt_plastic_bwd_d32.restype = _C_I32
+
+        c.strata_py_generate_ttt_plastic_candidates.argtypes = [
+            _C_U64, _C_U32,
+            ctypes.POINTER(_C_U32), ctypes.POINTER(_C_F32),
+            ctypes.POINTER(_C_U64), ctypes.POINTER(_C_U32),
+        ]
+        c.strata_py_generate_ttt_plastic_candidates.restype = _C_I32
+
+        c.strata_py_export_ttt_plastic_str.argtypes = [
+            _C_U32, ctypes.POINTER(_C_F32), ctypes.c_char_p,
+        ]
+        c.strata_py_export_ttt_plastic_str.restype = _C_I32
+
+        c.strata_py_audit_ttt_plastic_6arch.argtypes = [
+            ctypes.POINTER(_C_U32), ctypes.POINTER(_C_U32),
+        ]
+        c.strata_py_audit_ttt_plastic_6arch.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

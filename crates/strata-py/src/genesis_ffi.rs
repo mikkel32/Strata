@@ -8,13 +8,14 @@ use std::slice;
 use strata_codegen_ptx::{
     InventedOptPtxSpec, PtxTarget, emit_invented_mixer_only_ptx, emit_invented_opt_only_ptx,
     emit_lut_vq_only_ptx, emit_procedural_gemm_only_ptx, emit_specialized_invented_opt_ptx,
-    emit_ttt_bwd_only_ptx, emit_ttt_sram_only_ptx,
+    emit_ttt_bwd_only_ptx, emit_ttt_plastic_only_ptx, emit_ttt_sram_only_ptx,
 };
 use strata_invent::{
     CautionRule, KeyNormRule, LocalMixRule, MixerEquation, MixerEquationGenerator,
     MixerReadoutRule, MixerStateRule, MomentumRule, OptEquation, OptEquationGenerator,
-    OptStateMode, PrecondRule, TrustRule, WeightDecayMode, compile_mixer_equation_str,
-    compile_opt_equation_str,
+    OptStateMode, PrecondRule, TrustRule, TttPlasticityEquation, TttPlasticityGenerator,
+    WeightDecayMode, compile_mixer_equation_str, compile_opt_equation_str,
+    compile_ttt_plasticity_str,
 };
 use strata_opt::{pack_lut_codes_u6_coalesced, pack_lut_codes_u8_coalesced};
 use strata_runtime::parse_ptxas_log;
@@ -1132,6 +1133,281 @@ pub unsafe extern "C" fn strata_py_audit_ttt_bwd_6arch(
                 .map_err(|e| e.to_string())?;
             if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
                 return Err(format!("non-ELF TTT Bwd CUBIN for {}", target.sm_str()));
+            }
+            let st_l = parse_ptxas_log(&log);
+            max_regs = max_regs.max(st_l.max_registers);
+            total_spills = total_spills
+                .saturating_add(st_l.max_lmem_bytes)
+                .saturating_add(st_l.total_spill_stores)
+                .saturating_add(st_l.total_spill_loads)
+                .saturating_add(st_l.max_stack_frame_bytes);
+        }
+        unsafe {
+            *out_regs = max_regs;
+            *out_spills = total_spills;
+        }
+        Ok(())
+    })
+}
+
+// =============================================================================
+// Milestone 86 — Generalized Meta-Invented Plasticity Fwd/Bwd & Discovery FFI
+// =============================================================================
+
+/// M86 Generalized Invented-Plasticity `30.5 KiB` SRAM Forward (`D = 32`).
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_ttt_plastic_fwd_d32(
+    q: u64,
+    k: u64,
+    v: u64,
+    eta: u64,
+    lambda: u64,
+    state_in: u64,
+    out: u64,
+    state_out: u64,
+    ckpt: u64,
+    bh: u32,
+    seq_len: u32,
+    b_ttt: u32,
+    act_mode: u32,
+    ckpt_stride: u32,
+    mu: f32,
+    err_clip_c: f32,
+    surp_gamma: f32,
+    surp_beta: f32,
+    spec_rho: f32,
+    anchor_kappa: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q, 1) };
+        let bk = unsafe { s.borrow_device_ptr(k, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v, 1) };
+        let be = unsafe { s.borrow_device_ptr(eta, 1) };
+        let bl = unsafe { s.borrow_device_ptr(lambda, 1) };
+        let bsi = unsafe { s.borrow_device_ptr(state_in, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.ttt_plastic_fwd_d32_async(
+            &bq,
+            &bk,
+            &bv,
+            &be,
+            &bl,
+            &bsi,
+            &bo,
+            state_out,
+            ckpt,
+            bh,
+            seq_len,
+            b_ttt,
+            act_mode,
+            ckpt_stride,
+            mu,
+            err_clip_c,
+            surp_gamma,
+            surp_beta,
+            spec_rho,
+            anchor_kappa,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M86 Generalized Invented-Plasticity `46.5 KiB` SRAM Exact Second-Order Bilevel Backward.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_ttt_plastic_bwd_d32(
+    q: u64,
+    k: u64,
+    v: u64,
+    eta: u64,
+    lambda: u64,
+    state_in: u64,
+    ckpt: u64,
+    dout: u64,
+    dstate_out: u64,
+    dq: u64,
+    dk: u64,
+    dv: u64,
+    deta: u64,
+    dlambda: u64,
+    dstate_in: u64,
+    w_scratch: u64,
+    bh: u32,
+    seq_len: u32,
+    b_ttt: u32,
+    act_mode: u32,
+    ckpt_stride: u32,
+    mu: f32,
+    err_clip_c: f32,
+    surp_gamma: f32,
+    surp_beta: f32,
+    spec_rho: f32,
+    anchor_kappa: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q, 1) };
+        let bk = unsafe { s.borrow_device_ptr(k, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v, 1) };
+        let be = unsafe { s.borrow_device_ptr(eta, 1) };
+        let bl = unsafe { s.borrow_device_ptr(lambda, 1) };
+        let bsi = unsafe { s.borrow_device_ptr(state_in, 1) };
+        let bck = unsafe { s.borrow_device_ptr(ckpt, 1) };
+        let bdo = unsafe { s.borrow_device_ptr(dout, 1) };
+        let bdq = unsafe { s.borrow_device_ptr(dq, 1) };
+        let bdk = unsafe { s.borrow_device_ptr(dk, 1) };
+        let bdv = unsafe { s.borrow_device_ptr(dv, 1) };
+        let bde = unsafe { s.borrow_device_ptr(deta, 1) };
+        let bdl = unsafe { s.borrow_device_ptr(dlambda, 1) };
+        let bws = unsafe { s.borrow_device_ptr(w_scratch, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.ttt_plastic_bwd_d32_async(
+            &bq,
+            &bk,
+            &bv,
+            &be,
+            &bl,
+            &bsi,
+            &bck,
+            &bdo,
+            dstate_out,
+            &bdq,
+            &bdk,
+            &bdv,
+            &bde,
+            &bdl,
+            dstate_in,
+            &bws,
+            bh,
+            seq_len,
+            b_ttt,
+            act_mode,
+            ckpt_stride,
+            mu,
+            err_clip_c,
+            surp_gamma,
+            surp_beta,
+            spec_rho,
+            anchor_kappa,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M86 Generate `count` algebraically canonicalized, stability-verified unique plasticity rules.
+///
+/// # Safety
+/// Output buffers must have capacity `count` (`out_act`), `count * 6` (`out_params`), `count * 2` (`out_hashes`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_generate_ttt_plastic_candidates(
+    seed: u64,
+    count: u32,
+    out_act: *mut u32,
+    out_params: *mut f32,
+    out_hashes: *mut u64,
+    out_written: *mut u32,
+) -> i32 {
+    if out_act.is_null() || out_params.is_null() || out_hashes.is_null() || out_written.is_null() {
+        return -1;
+    }
+    let mut generator = TttPlasticityGenerator::new(seed);
+    let cands = generator.generate_unique(count as usize);
+    let n = cands.len();
+    let act_sl = unsafe { slice::from_raw_parts_mut(out_act, n) };
+    let par_sl = unsafe { slice::from_raw_parts_mut(out_params, n * 6) };
+    let h_sl = unsafe { slice::from_raw_parts_mut(out_hashes, n * 2) };
+    for (i, eq) in cands.iter().enumerate() {
+        act_sl[i] = eq.act_rule as u32;
+        par_sl[i * 6..i * 6 + 6].copy_from_slice(&eq.to_param_array());
+        let h = eq.canonical_hash().0;
+        h_sl[i * 2] = h as u64;
+        h_sl[i * 2 + 1] = (h >> 64) as u64;
+    }
+    unsafe {
+        *out_written = n as u32;
+    }
+    0
+}
+
+/// M86 Compile, IR-verify, and export a winning plasticity equation to a `.str` file!
+///
+/// # Safety
+/// `params_ptr` must point to 6 `f32`s and `out_path` must be a valid NUL-terminated UTF-8 path.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_export_ttt_plastic_str(
+    act_mode: u32,
+    params_ptr: *const f32,
+    out_path: *const c_char,
+) -> i32 {
+    if params_ptr.is_null() || out_path.is_null() {
+        return -1;
+    }
+    let p_sl = unsafe { slice::from_raw_parts(params_ptr, 6) };
+    let params = [p_sl[0], p_sl[1], p_sl[2], p_sl[3], p_sl[4], p_sl[5]];
+    let eq = TttPlasticityEquation::from_raw(act_mode, params);
+    let Ok((src, _module)) = compile_ttt_plasticity_str(&eq) else {
+        return -2;
+    };
+    let Ok(path_str) = unsafe { CStr::from_ptr(out_path) }.to_str() else {
+        return -3;
+    };
+    if let Some(parent) = std::path::Path::new(path_str).parent()
+        && let Err(_e) = std::fs::create_dir_all(parent)
+    {
+        return -4;
+    }
+    if std::fs::write(path_str, src).is_err() {
+        return -5;
+    }
+    0
+}
+
+/// M86 6-Arch (`sm_75..sm_100a`) real NVIDIA `cuLink*` ELF64 CUBIN spill audit for Plasticity Fwd+Bwd.
+///
+/// # Safety
+/// `out_regs` and `out_spills` must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_audit_ttt_plastic_6arch(
+    out_regs: *mut u32,
+    out_spills: *mut u32,
+) -> i32 {
+    if out_regs.is_null() || out_spills.is_null() {
+        return -1;
+    }
+    with_state(|st| {
+        let s = st.session();
+        let targets = [
+            PtxTarget::Sm75,
+            PtxTarget::Sm80,
+            PtxTarget::Sm89,
+            PtxTarget::Sm90,
+            PtxTarget::Sm90a,
+            PtxTarget::Sm100a,
+        ];
+        let mut max_regs = 0u32;
+        let mut total_spills = 0u32;
+        for &target in &targets {
+            let ptx = emit_ttt_plastic_only_ptx(target).map_err(|e| e.to_string())?;
+            let (cubin, log) = s
+                .compile_ptx_for_target_with_opts(&ptx, target, None)
+                .map_err(|e| e.to_string())?;
+            if cubin.len() < 4 || &cubin[..4] != b"\x7fELF" {
+                return Err(format!("non-ELF TTT Plastic CUBIN for {}", target.sm_str()));
             }
             let st_l = parse_ptxas_log(&log);
             max_regs = max_regs.max(st_l.max_registers);

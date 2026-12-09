@@ -12,6 +12,7 @@ pub mod canonical;
 pub mod emit_str;
 pub mod opt_space;
 pub mod search;
+pub mod ttt_space;
 
 pub use ast::{
     BinaryMathOp, ExprRank, InputSpec, InventDomain, InventGraph, MathExpr, NodeId, ParamDomain,
@@ -35,6 +36,11 @@ pub use opt_space::{
 };
 pub use search::{
     CandidateEval, DeterministicRng, MapElitesBin, MapElitesConfig, MapElitesSearch, MutationKind,
+};
+pub use ttt_space::{
+    ErrorClipRule, SpectralRule, SurpriseLrRule, SynapseAnchorRule, TttActRule,
+    TttPlasticityEquation, TttPlasticityGenerator, compile_ttt_plasticity_str,
+    emit_ttt_plasticity_str_source,
 };
 
 #[cfg(test)]

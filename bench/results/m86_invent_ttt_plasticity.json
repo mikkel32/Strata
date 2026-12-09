@@ -1,0 +1,251 @@
+{
+  "milestone": "M86",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "candidates_evaluated": 64,
+  "unique_canonical_hashes": 64,
+  "valid_candidates": 59,
+  "tournament_secs": 73.58,
+  "audit_6arch": {
+    "max_regs": 121,
+    "total_spills": 0,
+    "targets": 6
+  },
+  "gradcheck": {
+    "silu_4axis": {
+      "pass": true,
+      "ref_max_err": 1.1920928955078125e-06,
+      "per_input": {
+        "dQ": 2.384185791015625e-07,
+        "dK": 6.258487701416016e-07,
+        "dV": 2.384185791015625e-07,
+        "dEta": 1.1920928955078125e-06,
+        "dLam": 4.76837158203125e-07,
+        "dW0": 9.5367431640625e-07
+      }
+    },
+    "swiglu_4axis": {
+      "pass": true,
+      "ref_max_err": 2.1457672119140625e-06,
+      "per_input": {
+        "dQ": 5.960464477539063e-08,
+        "dK": 2.980232238769531e-07,
+        "dV": 1.043081283569336e-07,
+        "dEta": 2.1457672119140625e-06,
+        "dLam": 4.172325134277344e-07,
+        "dW0": 7.152557373046875e-07
+      }
+    },
+    "winner": {
+      "pass": true,
+      "ref_max_err": 1.430511474609375e-06,
+      "per_input": {
+        "dQ": 2.384185791015625e-07,
+        "dK": 7.152557373046875e-07,
+        "dV": 2.980232238769531e-07,
+        "dEta": 1.430511474609375e-06,
+        "dLam": 1.430511474609375e-06,
+        "dW0": 1.1920928955078125e-06
+      }
+    }
+  },
+  "exported_str": "std/invented/genesis_plasticity_v1.str",
+  "winner": {
+    "idx": 19,
+    "act_mode": 0,
+    "params": [
+      0.8,
+      1.0,
+      0.5,
+      3.5,
+      0.5,
+      0.5
+    ],
+    "hash": "fcdf225ac919e5ddbe917f88200e4b7d",
+    "valid": true,
+    "cipher_mse": 0.2585,
+    "lm_val_nll": 4.342,
+    "lm_ms_step": 19.49,
+    "score": 5.78
+  },
+  "top5": [
+    {
+      "idx": 19,
+      "act_mode": 0,
+      "params": [
+        0.8,
+        1.0,
+        0.5,
+        3.5,
+        0.5,
+        0.5
+      ],
+      "hash": "fcdf225ac919e5ddbe917f88200e4b7d",
+      "valid": true,
+      "cipher_mse": 0.2585,
+      "lm_val_nll": 4.342,
+      "lm_ms_step": 19.49,
+      "score": 5.78
+    },
+    {
+      "idx": 26,
+      "act_mode": 0,
+      "params": [
+        0.7,
+        0.6,
+        0.0,
+        1.0,
+        0.3,
+        0.75
+      ],
+      "hash": "91e3030ce37dd5d0499faae2400e4b7d",
+      "valid": true,
+      "cipher_mse": 0.2643,
+      "lm_val_nll": 4.3555,
+      "lm_ms_step": 19.93,
+      "score": 5.809
+    },
+    {
+      "idx": 53,
+      "act_mode": 0,
+      "params": [
+        0.8,
+        2.0,
+        1.5,
+        2.5,
+        0.3,
+        1.0
+      ],
+      "hash": "2132fdf69b4e0d67541550f6600e4b7d",
+      "valid": true,
+      "cipher_mse": 0.2693,
+      "lm_val_nll": 4.3601,
+      "lm_ms_step": 19.96,
+      "score": 5.8227
+    },
+    {
+      "idx": 30,
+      "act_mode": 1,
+      "params": [
+        0.8,
+        0.6,
+        1.75,
+        1.25,
+        0.5,
+        0.75
+      ],
+      "hash": "a9ffbaecba10f600d7d2b9a6000e4b7d",
+      "valid": true,
+      "cipher_mse": 0.2148,
+      "lm_val_nll": 4.4305,
+      "lm_ms_step": 21.05,
+      "score": 5.8288
+    },
+    {
+      "idx": 23,
+      "act_mode": 0,
+      "params": [
+        0.8,
+        2.0,
+        0.5,
+        1.75,
+        0.5,
+        0.25
+      ],
+      "hash": "01a19f10f599e5dde2217f88200e4b7d",
+      "valid": true,
+      "cipher_mse": 0.2705,
+      "lm_val_nll": 4.3631,
+      "lm_ms_step": 20.15,
+      "score": 5.8296
+    }
+  ],
+  "confirm_3seed": {
+    "seeds": [
+      101,
+      202,
+      303
+    ],
+    "winner_cipher_mse": 0.2523,
+    "sgd_cipher_mse": 0.4823,
+    "muon_cipher_mse": 0.4838,
+    "winner_lm_nll": 3.9776,
+    "sgd_lm_nll": 4.0282,
+    "muon_lm_nll": 4.1442,
+    "winner_lm_ms_step": 20.07,
+    "sgd_lm_ms_step": 18.24,
+    "muon_lm_ms_step": 20.58,
+    "winner_beats_ttt_sgd_adaptation": true,
+    "winner_beats_ttt_sgd_lm": true,
+    "per_seed": {
+      "winner": [
+        {
+          "valid": true,
+          "cipher_mse": 0.2532,
+          "lm_val_nll": 3.8635,
+          "lm_ms_step": 20.18,
+          "score": 5.2027
+        },
+        {
+          "valid": true,
+          "cipher_mse": 0.2523,
+          "lm_val_nll": 4.0502,
+          "lm_ms_step": 20.15,
+          "score": 5.425
+        },
+        {
+          "valid": true,
+          "cipher_mse": 0.2514,
+          "lm_val_nll": 4.0191,
+          "lm_ms_step": 19.88,
+          "score": 5.3842
+        }
+      ],
+      "ttt_sgd": [
+        {
+          "valid": true,
+          "cipher_mse": 0.4866,
+          "lm_val_nll": 3.9251,
+          "lm_ms_step": 18.1,
+          "score": 5.6334
+        },
+        {
+          "valid": true,
+          "cipher_mse": 0.484,
+          "lm_val_nll": 4.0906,
+          "lm_ms_step": 18.24,
+          "score": 5.8292
+        },
+        {
+          "valid": true,
+          "cipher_mse": 0.4764,
+          "lm_val_nll": 4.069,
+          "lm_ms_step": 18.37,
+          "score": 5.792
+        }
+      ],
+      "ttt_muon": [
+        {
+          "valid": true,
+          "cipher_mse": 0.4818,
+          "lm_val_nll": 4.0358,
+          "lm_ms_step": 20.29,
+          "score": 5.7762
+        },
+        {
+          "valid": true,
+          "cipher_mse": 0.4824,
+          "lm_val_nll": 4.2095,
+          "lm_ms_step": 20.69,
+          "score": 5.9887
+        },
+        {
+          "valid": true,
+          "cipher_mse": 0.4873,
+          "lm_val_nll": 4.1873,
+          "lm_ms_step": 20.76,
+          "score": 5.9706
+        }
+      ]
+    }
+  }
+}

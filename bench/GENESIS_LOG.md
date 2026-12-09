@@ -190,3 +190,20 @@ Every scientific discovery, null result, failure diagnosis, bug caught on live R
 - **Iteration 6 Breakthrough (Strictly Causal Next-Token Embedding Inner Target `k = ctx[t-b-1] -> v = norm(emb[t-b])`, ZERO Intra-Chunk Leakage, Cyclic Quartile-Balanced Eval on 9 Strictly Unseen Rust Files):**
   - **`L2` (`384 KiB` $O(1)$ SRAM State, `19.36 MiB` Peak):** **`Plasticity-ON`** dropped **strictly monotonically `Q1 86.78 -> Q2 78.63 -> Q3 78.10 -> Q4 77.89`** vs **`Plasticity-OFF 154.88`** on the **EXACT SAME weights** (`Delta = -0.5793 -> -0.6779 -> -0.6846 -> -0.6874` nats — **`1.99×` lower perplexity** on unseen Rust source files!).
   - **`L3` (`64K & 128K` 12-Needle Bursty Recall at Strict `16.0 KiB/head` $O(1)$ Memory):** **`TTT-MLP+MuonNS2`** achieved **`100.0%` Top-1 Recall at BOTH `65,536` (`Cos=+0.7349`, `359.1 ms`) AND `131,072` (`Cos=+0.7157`, `681.5 ms`, `max|W|=0.595`)**, beating `TTT-MLP+SGD-Mom` (`91.7%` / `Cos=+0.4863` at `64K`, `93.8%` / `Cos=+0.5076` at `128K`) by `+0.21..+0.25` cosine fidelity!
+
+---
+
+## Milestone 86 — Meta-Invention (`strata invent --mode ttt-plasticity`)
+
+### Iteration 1 — 4-Axis Generalized Plasticity SRAM Kernels (`emit_ttt_plastic.rs`) & Embedding-Init Calibration Catch
+- **Engineering:** Created `crates/strata-invent/src/ttt_space.rs` (`#![forbid(unsafe_code)]`, 128-bit algebraic canonicalization, stability verifier, `.str` exporter) and `crates/strata-codegen-ptx/src/emit_ttt_plastic.rs` (`30.5 KiB` fwd / `46.5 KiB` bwd, **`0 B` spills across all 6 SM targets `sm_75..sm_100a`**) unifying smooth Huber-tanh error clipping (`sech^2`), surprise-modulated LR (`1 + gamma*(tanh(beta*rms(e)) - 0.5)`), momentum-coupled spectral blending (`(1-rho)*M' + rho*NS_2(M')`), and dual fast/slow synaptic consolidation (`lam*W + kappa*(1-lam)*W_0 - eta_eff*U`). Passed live CUDA 6-input `torch.autograd.gradcheck` on FIRST TRY (`max_err = 1.19e-6 .. 2.15e-6`).
+- **Iteration 1 Falsification Finding:** While Elite #1 (`idx=30`) crushed both `TTT-SGD` and `TTT-Muon` on 3-seed bursty nonlinear adaptation by **`3.25×` (`0.1482` vs `0.4823`)**, its BPE LM NLL lagged `TTT-SGD` (`5.88` vs `5.78`) because `PlasticityMiniLM` initialized tied `nn.Embedding` with PyTorch's default `std=1.0`, making `22`-step tournament NLL (`10.5..11.3`) pure embedding-norm shrinkage noise!
+
+### Iteration 2 — Calibrated `std=0.06` LM Init & 38-Step Tournament -> 3/3-Seed Clean Sweep!
+- **Refinement:** Calibrated `PlasticityMiniLM` embedding init (`std=0.06`, starting cleanly near `ln(1024)=6.93` and converging to `~4.34` during the 64-rule tournament) and ran 3-seed confirmation (`seeds = 101, 202, 303`, `cipher=75, lm=70` steps) over the Top-3 novel Pareto elites.
+- **Live RTX 2070 SUPER Measured Outcome (`bench/results/m86_invent_ttt_plasticity.json`):**
+  - **Autonomous Champion (`std/invented/genesis_plasticity_v1.str`, `idx=19`, `ttt_mlp_silu`, `mu=0.80, clip=1.00, surp_gamma=0.50, surp_beta=3.50, spec_rho=0.50, anchor_kappa=0.50` — ALL 4 new axes active!):**
+    - **3-Seed Unseen Bursty Nonlinear Adaptation MSE:** **`0.2523`** vs `TTT-SGD 0.4823` (**`1.91×` better!**) & `TTT-Muon 0.4838` (**`1.92×` better!**), winning **3/3 seeds**!
+    - **3-Seed Real BPE LM Held-Out NLL:** **`3.9776` (PPL `53.39`, `20.1 ms/st`)** vs `TTT-SGD 4.0282` (PPL `56.16`) & `TTT-Muon 4.1442` (PPL `63.07`, `20.6 ms/st`), winning **3/3 seeds**!
+    - **Live CUDA 6-Input `gradcheck` on Winner (`S=2`):** **PASS (`ref max_err = 1.43e-6`)**!
+    - **`strata check std/invented/genesis_plasticity_v1.str`:** **PASS (`1 function, 11 interned types`)**!

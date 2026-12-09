@@ -677,5 +677,6 @@ from .living_weights import (  # noqa: E402
     TTT_HEAD_DIM,
     StrataLivingWeights,
     ttt_living_weights,
+    ttt_plastic_living_weights,
     ttt_state_copy,
 )

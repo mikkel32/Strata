@@ -150,4 +150,16 @@ Live empirical proof on RTX 2070 SUPER (`bench/results/m85_living_weights_crucib
 | **`L2` Unseen Rust Code Absorption (`9` Files)** | `Q1 -> Q2 -> Q3 -> Q4` PPL (`384 KiB` $O(1)$) | `Plasticity-OFF` (Same Weights): `154.88` flat | **`86.78 -> 78.63 -> 78.10 -> 77.89`** | **Strictly monotonic `Q1>Q2>Q3>Q4`**, **`-0.6874` nats (`1.99×` lower PPL!)** |
 | **`L3` `64K` & `128K` 12-Needle Recall (`16 KiB/H`)** | Top-1 Recall & Cosine Fidelity under `18×` Bursts | `TTT-SGD-Mom`: `91.7%` (`+0.486`) / `93.8%` (`+0.508`) | **`TTT-MuonNS2`: `100.0%` (`+0.735`) / `100.0%` (`+0.716`)** | **`100.0%` recall at `131,072` tokens (`681.5 ms`), `max|W|=0.595`** |
 
-*(Milestones 86–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
+### Milestone 86 — Meta-Invention (`strata invent --mode ttt-plasticity` -> `std/invented/genesis_plasticity_v1.str`)
+
+Fusing Pillar 1 (`strata-invent`) with Pillar 3 (`StrataLivingWeights`), Strata evaluated **64 algebraically canonicalized unique 4-axis plasticity equations** live on RTX 2070 SUPER (`73.6s`) inside generalized **`30.5 KiB` / `46.5 KiB` 0-spill SRAM PTX kernels** (`crates/strata-codegen-ptx/src/emit_ttt_plastic.rs`), autonomously discovering **`genesis_plasticity_v1`** (`ttt_mlp_silu`, `mu=0.80, err_clip_c=1.00, surp_gamma=0.50, surp_beta=3.50, spec_rho=0.50, anchor_kappa=0.50` — combining ALL four mechanisms: smooth Huber-tanh error clipping, surprise-modulated LR, 50/50 momentum-spectral hybrid preconditioning, and dual fast/slow synaptic consolidation!):
+
+| 3-Seed Confirmed Plasticity Law (`seeds=101,202,303`, `bench/results/m86_invent_ttt_plasticity.json`) | Unseen Bursty Cipher MSE | Real BPE LM Held-Out NLL (PPL) | Step Latency | Live 6-Input CUDA `gradcheck` | 6-Arch CUBIN Spills |
+|---|---:|---:|---:|:---:|---:|
+| Baseline `TTT-SGD-Mom` (`mu=0.70`) | `0.4823` | `4.0282` (`56.16`) | `18.2 ms` | PASS | `0 B` |
+| Baseline `TTT-SwiGLU + MuonNS2` (`mu=0.70`) | `0.4838` | `4.1442` (`63.07`) | `20.6 ms` | PASS | `0 B` |
+| **`genesis_plasticity_v1` (Autonomously Invented!)** | **`0.2523` (`1.91×` better!)** | **`3.9776` (`53.39` — 3/3 seeds!)** | **`20.1 ms`** | **PASS (`1.43e-6`)** | **`0 B` (`max_regs=121`)** |
+
+- Exported & compiler-verified artifact: `std/invented/genesis_plasticity_v1.str` (`strata check` PASS: 1 function, 11 interned types).
+
+*(Milestones 87–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*

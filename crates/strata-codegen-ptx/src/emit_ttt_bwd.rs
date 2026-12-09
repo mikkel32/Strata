@@ -23,21 +23,21 @@ use crate::target::{PtxError, PtxTarget};
 use crate::verify::verify_ptx;
 
 // Byte offsets inside `s_vec[640]` (2,560 bytes total; `s_red` ends at byte 2,304).
-const OFF_K: u32 = 0; // s_k (or s_q in B2)
-const OFF_V: u32 = 128; // s_v (or s_dy in B2)
-const OFF_Z1: u32 = 256;
-const OFF_H: u32 = 384;
-const OFF_D2: u32 = 512;
-const OFF_DH: u32 = 640;
-const OFF_D1: u32 = 768;
-const OFF_BD1: u32 = 896;
-const OFF_BKT: u32 = 1024;
-const OFF_BDH: u32 = 1152;
-const OFF_BZ1: u32 = 1280;
-const OFF_BD2: u32 = 1408;
-const OFF_BHV: u32 = 1536;
-const OFF_TMPV: u32 = 1664;
-const OFF_RED: u32 = 1792; // 4 warps × 32 lanes × 4 B = 512 B (ends at 2,304 <= 2,560)
+pub(crate) const OFF_K: u32 = 0; // s_k (or s_q in B2)
+pub(crate) const OFF_V: u32 = 128; // s_v (or s_dy in B2)
+pub(crate) const OFF_Z1: u32 = 256;
+pub(crate) const OFF_H: u32 = 384;
+pub(crate) const OFF_D2: u32 = 512;
+pub(crate) const OFF_DH: u32 = 640;
+pub(crate) const OFF_D1: u32 = 768;
+pub(crate) const OFF_BD1: u32 = 896;
+pub(crate) const OFF_BKT: u32 = 1024;
+pub(crate) const OFF_BDH: u32 = 1152;
+pub(crate) const OFF_BZ1: u32 = 1280;
+pub(crate) const OFF_BD2: u32 = 1408;
+pub(crate) const OFF_BHV: u32 = 1536;
+pub(crate) const OFF_TMPV: u32 = 1664;
+pub(crate) const OFF_RED: u32 = 1792; // 4 warps × 32 lanes × 4 B = 512 B (ends at 2,304 <= 2,560)
 
 /// Emit standalone verified PTX containing the M84 SRAM-resident Bilevel TTT Backward kernel.
 pub fn emit_ttt_bwd_only_ptx(target: PtxTarget) -> Result<String, PtxError> {
@@ -54,7 +54,7 @@ pub(crate) fn emit_ttt_bwd_kernels(target: PtxTarget, out: &mut String) {
 
 /// Emit `4`-warp `32×32` SRAM transposed matvec `out_vec[32] = mat^T @ in_vec[32] (+ add_vec)`.
 /// Uses `s_red` (`%r32`) as `[4][32]` reduction buffer. Clobbers `%r12..%r14`, `%f0..%f3`, `%p4`.
-fn emit_sram_matvec_t_32(
+pub(crate) fn emit_sram_matvec_t_32(
     out: &mut String,
     r_mat: &str,
     r_in: &str,
@@ -103,7 +103,7 @@ fn emit_sram_matvec_t_32(
 
 /// Emit `4`-warp `32×32` SRAM outer-product accumulation `mat += u @ v^T`.
 /// Clobbers `%r12..%r14`, `%f0..%f2`.
-fn emit_sram_outer_acc_32(out: &mut String, r_mat: &str, r_u: &str, r_v: &str) {
+pub(crate) fn emit_sram_outer_acc_32(out: &mut String, r_mat: &str, r_u: &str, r_v: &str) {
     let _ = writeln!(out, "\tshl.b32 %r12, %r5, 2;");
     let _ = writeln!(out, "\tadd.u32 %r12, {r_v}, %r12;");
     let _ = writeln!(out, "\tld.shared.f32 %f2, [%r12];");
@@ -121,7 +121,7 @@ fn emit_sram_outer_acc_32(out: &mut String, r_mat: &str, r_u: &str, r_v: &str) {
 }
 
 /// Emit activation `s_h = act(s_z1)` (`act_mode == 0` SiLU, `1` SwiGLU).
-fn emit_sram_act_fwd(out: &mut String, tag: &str) {
+pub(crate) fn emit_sram_act_fwd(out: &mut String, tag: &str) {
     let zero_hex = ptx_f32_hex(0.0);
     let _ = writeln!(out, "\tsetp.ge.u32 %p4, %r10, 32;");
     let _ = writeln!(out, "\t@%p4 bra L_BACT_{tag}_DN;");
@@ -150,7 +150,13 @@ fn emit_sram_act_fwd(out: &mut String, tag: &str) {
 }
 
 /// Emit first-order activation backward: `s_dst = act'(s_z1) * s_dh_src` (or `+=` when `acc=true`).
-fn emit_sram_act_bwd1(out: &mut String, off_dh: u32, off_dst: u32, acc: bool, tag: &str) {
+pub(crate) fn emit_sram_act_bwd1(
+    out: &mut String,
+    off_dh: u32,
+    off_dst: u32,
+    acc: bool,
+    tag: &str,
+) {
     let one_hex = ptx_f32_hex(1.0);
     let _ = writeln!(out, "\tsetp.ge.u32 %p4, %r10, 32;");
     let _ = writeln!(out, "\t@%p4 bra L_BA1_{tag}_DN;");
@@ -250,7 +256,14 @@ fn emit_ns_ab(out: &mut String, r_x: &str, r_a: &str, r_b: &str, tag: &str) {
 }
 
 /// Emit 2-step Muon NS forward `U = NS_2(r_m) -> r_x`, using scratch `r_a, r_b`.
-fn emit_muon_ns2_fwd_only(out: &mut String, r_m: &str, r_x: &str, r_a: &str, r_b: &str, tag: &str) {
+pub(crate) fn emit_muon_ns2_fwd_only(
+    out: &mut String,
+    r_m: &str,
+    r_x: &str,
+    r_a: &str,
+    r_b: &str,
+    tag: &str,
+) {
     let ns_a_hex = ptx_f32_hex(MUON_NS_A);
     emit_frob_norm(out, r_m, &format!("{tag}_fn"));
     let _ = writeln!(out, "\tadd.u32 %r12, {r_m}, %r7;");
@@ -387,7 +400,7 @@ fn emit_ns_step_bwd(out: &mut String, r_x: &str, r_a: &str, r_b: &str, r_du: &st
 
 /// Emit exact full 2-step Muon NS reverse `dM_ns = ns2_bwd(r_m, r_du) -> overwrites r_du`,
 /// using scratch `r_s0 = s_w1`, `r_s1 = s_w2`, `r_s2 = s_tmp`. Preserves `r_m`!
-fn emit_muon_ns2_bwd_inplace(
+pub(crate) fn emit_muon_ns2_bwd_inplace(
     out: &mut String,
     r_m: &str,
     r_du: &str,

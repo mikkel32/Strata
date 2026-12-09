@@ -96,6 +96,7 @@ if TORCH_OPS_REGISTERED:
         lut_vq_linear,
         procedural_linear,
         ttt_living_weights,
+        ttt_plastic_living_weights,
         ttt_state_copy,
     )
     from .basis_moe import (
@@ -422,6 +423,7 @@ if TORCH_OPS_REGISTERED:
         "t158_linear_cached",
         "StrataLivingWeights",
         "ttt_living_weights",
+        "ttt_plastic_living_weights",
         "ttt_state_copy",
         "varlen_vit_attention_rope",
         "varlen_vit_qkv_attention_rope",
