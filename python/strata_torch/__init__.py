@@ -123,7 +123,13 @@ if TORCH_OPS_REGISTERED:
         pack_w4_group32,
         unpack_w4_group32,
     )
-    from . import compiler_backend, diffusion
+    from . import compiler_backend, diffusion, genesis
+    from .genesis import (
+        Genesis1Block,
+        Genesis1Config,
+        Genesis1LutVqLinear,
+        Genesis1Model,
+    )
     from .compiler_backend import (
         StrataCompileReport,
         compile_model,
@@ -421,7 +427,12 @@ if TORCH_OPS_REGISTERED:
         "strata_zip_gemv",
         "t158_linear",
         "t158_linear_cached",
+        "Genesis1Block",
+        "Genesis1Config",
+        "Genesis1LutVqLinear",
+        "Genesis1Model",
         "StrataLivingWeights",
+        "genesis",
         "ttt_living_weights",
         "ttt_plastic_living_weights",
         "ttt_state_copy",

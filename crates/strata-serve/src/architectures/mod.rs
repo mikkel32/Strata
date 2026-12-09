@@ -13,6 +13,7 @@
 
 pub mod deepseek_mla;
 pub mod gemma;
+pub mod genesis;
 pub mod llama;
 pub mod mamba2;
 pub mod qwen_family;
@@ -20,7 +21,7 @@ pub mod qwen_family;
 use strata_runtime::RuntimeError;
 use strata_runtime::model_loader::{ModelArchConfig, StpkFile, normalize_tensor_name};
 
-/// Exhaustive 5-family model architecture discriminant.
+/// Exhaustive 6-family model architecture discriminant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModelFamily {
     DeepSeekMla,
@@ -28,6 +29,7 @@ pub enum ModelFamily {
     QwenFamily,
     Gemma,
     Mamba2,
+    Genesis1,
 }
 
 impl ModelFamily {
@@ -35,7 +37,9 @@ impl ModelFamily {
     #[must_use]
     pub fn detect(cfg: &ModelArchConfig) -> Self {
         let mt = cfg.model_type.to_ascii_lowercase();
-        if mt.contains("deepseek") || cfg.kv_lora_rank > 0 {
+        if mt.contains("genesis") {
+            Self::Genesis1
+        } else if mt.contains("deepseek") || cfg.kv_lora_rank > 0 {
             Self::DeepSeekMla
         } else if mt.contains("gemma") {
             Self::Gemma
@@ -56,6 +60,7 @@ impl ModelFamily {
             Self::QwenFamily => "qwen_family",
             Self::Gemma => "gemma",
             Self::Mamba2 => "mamba2",
+            Self::Genesis1 => "genesis1",
         }
     }
 }
@@ -112,7 +117,7 @@ impl FamilyState {
     }
 }
 
-/// Loaded executable model dispatched across all 5 frontier architecture families.
+/// Loaded executable model dispatched across all 6 frontier architecture families.
 #[derive(Debug)]
 pub enum LoadedFamilyModel {
     DeepSeekMla(deepseek_mla::DeepSeekMlaModel),
@@ -120,10 +125,11 @@ pub enum LoadedFamilyModel {
     QwenFamily(qwen_family::QwenFamilyModel),
     Gemma(gemma::GemmaModel),
     Mamba2(mamba2::Mamba2Model),
+    Genesis1(genesis::Genesis1Model),
 }
 
 impl LoadedFamilyModel {
-    /// Load and validate ANY of the 5 supported architecture families directly from `.stpk`.
+    /// Load and validate ANY of the 6 supported architecture families directly from `.stpk`.
     pub fn from_stpk(stpk: &StpkFile) -> Result<Self, RuntimeError> {
         stpk.config.validate()?;
         let family = ModelFamily::detect(&stpk.config);
@@ -137,6 +143,7 @@ impl LoadedFamilyModel {
             )),
             ModelFamily::Gemma => Ok(Self::Gemma(gemma::GemmaModel::from_stpk(stpk)?)),
             ModelFamily::Mamba2 => Ok(Self::Mamba2(mamba2::Mamba2Model::from_stpk(stpk)?)),
+            ModelFamily::Genesis1 => Ok(Self::Genesis1(genesis::Genesis1Model::from_stpk(stpk)?)),
         }
     }
 
@@ -148,6 +155,7 @@ impl LoadedFamilyModel {
             Self::QwenFamily(_) => ModelFamily::QwenFamily,
             Self::Gemma(_) => ModelFamily::Gemma,
             Self::Mamba2(_) => ModelFamily::Mamba2,
+            Self::Genesis1(_) => ModelFamily::Genesis1,
         }
     }
 
@@ -160,6 +168,7 @@ impl LoadedFamilyModel {
             Self::QwenFamily(m) => m.new_state(),
             Self::Gemma(m) => m.new_state(),
             Self::Mamba2(m) => m.new_state(),
+            Self::Genesis1(m) => m.new_state(),
         }
     }
 
@@ -171,6 +180,7 @@ impl LoadedFamilyModel {
             Self::QwenFamily(m) => m.forward_token(tok, pos, state),
             Self::Gemma(m) => m.forward_token(tok, pos, state),
             Self::Mamba2(m) => m.forward_token(tok, pos, state),
+            Self::Genesis1(m) => m.forward_token(tok, pos, state),
         }
     }
 

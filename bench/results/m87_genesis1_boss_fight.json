@@ -1,0 +1,162 @@
+{
+  "milestone": "M87",
+  "gpu": "NVIDIA GeForce RTX 2070 SUPER",
+  "wall_budget_s": 28.0,
+  "axis1_iso_byte_lm": {
+    "genesis1": {
+      "name": "GENESIS-1 (All 3 Pillars)",
+      "trainable_params": 3176672,
+      "weight_bytes": 2077120,
+      "weight_mib": 1.981,
+      "optimizer_state_bytes": 12571520,
+      "optimizer_state_mib": 11.989,
+      "optimizer_bytes_per_param": 3.96,
+      "aliased_bytes": 0,
+      "steps": 175,
+      "wall_s": 28.1,
+      "train_loss_final": 3.289,
+      "val_nll": 3.6976,
+      "val_ppl": 40.35,
+      "val_ppl_plasticity_off": 55.3
+    },
+    "dense_transformer": {
+      "name": "Strata Dense Transformer",
+      "trainable_params": 1189280,
+      "weight_bytes": 2378560,
+      "weight_mib": 2.268,
+      "optimizer_state_bytes": 9514240,
+      "optimizer_state_mib": 9.073,
+      "optimizer_bytes_per_param": 8.0,
+      "aliased_bytes": 0,
+      "steps": 420,
+      "wall_s": 4.76,
+      "train_loss_final": 2.7305,
+      "val_nll": 3.7664,
+      "val_ppl": 43.22,
+      "val_ppl_plasticity_off": null
+    },
+    "deltanet_bitcos": {
+      "name": "DeltaNet + BitcosSparse",
+      "trainable_params": 2209800,
+      "weight_bytes": 2039856,
+      "weight_mib": 1.945,
+      "optimizer_state_bytes": 17678400,
+      "optimizer_state_mib": 16.859,
+      "optimizer_bytes_per_param": 8.0,
+      "aliased_bytes": 0,
+      "steps": 260,
+      "wall_s": 28.05,
+      "train_loss_final": 4.3443,
+      "val_nll": 4.0972,
+      "val_ppl": 60.17,
+      "val_ppl_plasticity_off": null
+    }
+  },
+  "axis2_unseen_doc_absorption": {
+    "n_unseen_docs": 9,
+    "doc_len": 2048,
+    "genesis_plasticity_on": {
+      "q_nll": [
+        4.5385,
+        4.4694,
+        4.4619,
+        4.458
+      ],
+      "q_ppl": [
+        93.55,
+        87.3,
+        86.65,
+        86.32
+      ],
+      "q1_to_q4_nll_drop": 0.0804,
+      "monotonic_drop": true
+    },
+    "genesis_plasticity_off": {
+      "q_nll": [
+        4.7783,
+        4.7782,
+        4.7782,
+        4.7782
+      ],
+      "q_ppl": [
+        118.9,
+        118.89,
+        118.89,
+        118.89
+      ],
+      "q1_to_q4_nll_drop": 0.0001,
+      "monotonic_drop": false
+    },
+    "dense_transformer": {
+      "q_nll": [
+        4.7452,
+        4.7452,
+        4.7452,
+        4.7452
+      ],
+      "q_ppl": [
+        115.03,
+        115.03,
+        115.03,
+        115.03
+      ],
+      "q1_to_q4_nll_drop": 0.0,
+      "monotonic_drop": false
+    },
+    "deltanet_bitcos": {
+      "q_nll": [
+        4.9314,
+        4.9845,
+        4.987,
+        4.9791
+      ],
+      "q_ppl": [
+        138.57,
+        146.13,
+        146.5,
+        145.35
+      ],
+      "q1_to_q4_nll_drop": -0.0478,
+      "monotonic_drop": false
+    },
+    "genesis_on_vs_off_q4_ratio": 1.377
+  },
+  "axis3_64k_needle_recall": {
+    "seq_len": 65536,
+    "n_needles": 12,
+    "genesis_top1_recall": 0.9896,
+    "genesis_mean_cos": 0.6183,
+    "genesis_ms": 434.64,
+    "genesis_max_abs_w": 0.7882,
+    "genesis_64k_state_bytes": 786432,
+    "deltanet_top1_recall": 1.0,
+    "deltanet_mean_cos": 1.0,
+    "deltanet_ms": 1385.49,
+    "deltanet_64k_state_bytes": 147456,
+    "dense_64k_kv_bytes": 167772160,
+    "dense_vs_genesis_64k_mem_ratio": 213.33
+  },
+  "axis4_resident_decode": {
+    "genesis_tok_s": 181.5,
+    "genesis_step_ms": 5.509,
+    "genesis_eager_tok_s": 40.7,
+    "genesis_rollback_us": 47.97,
+    "genesis_persist_state_diff": 0.0,
+    "genesis_persist_logit_diff": 0.0,
+    "genesis_persist_blob_bytes": 786460,
+    "genesis_persist_sha256": "98fe0f9e1b48b542",
+    "dense_4k_tok_s": 499.0,
+    "dense_4k_step_ms": 2.004,
+    "deltanet_tok_s": 1052.4,
+    "deltanet_step_ms": 0.95
+  },
+  "axis5_total_footprint": {
+    "genesis1_total_64k_infer_mib": 2.731,
+    "dense_total_64k_infer_mib": 162.268,
+    "deltanet_total_64k_infer_mib": 2.086,
+    "genesis_opt_bytes_per_param": 3.96,
+    "dense_opt_bytes_per_param": 8.0,
+    "opt_vram_savings_per_param": 2.02,
+    "dense_vs_genesis_64k_total_ratio": 59.42
+  }
+}

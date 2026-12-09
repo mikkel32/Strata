@@ -231,6 +231,9 @@ fn handle_connection(mut stream: TcpStream, engine: &StrataServeEngine) {
         ("POST", "/v1/lora/load") => handle_lora_load(&mut stream, engine, &body_str),
         ("POST", "/v1/lora/unload") => handle_lora_unload(&mut stream, engine, &body_str),
         ("GET", "/v1/lora/list") => handle_lora_list(&mut stream, engine),
+        ("POST", p) if p.starts_with("/v1/sessions/") => {
+            handle_living_session(&mut stream, engine, p, &body_str);
+        }
         _ => {
             let _ = write_json_response(
                 &mut stream,
@@ -948,6 +951,149 @@ fn handle_lora_list(stream: &mut TcpStream, engine: &StrataServeEngine) {
     root.insert("count".to_owned(), JsonValue::Int(arr.len() as i64));
     root.insert("adapters".to_owned(), JsonValue::Array(arr));
     let _ = write_json_response(stream, 200, "OK", &JsonValue::Object(root).to_json_string());
+}
+
+fn handle_living_session(
+    stream: &mut TcpStream,
+    engine: &StrataServeEngine,
+    path: &str,
+    body: &str,
+) {
+    let Some(rest) = path.strip_prefix("/v1/sessions/") else {
+        let _ = write_json_response(
+            stream,
+            404,
+            "Not Found",
+            r#"{"error":"invalid session route"}"#,
+        );
+        return;
+    };
+    let Some((session_id, action)) = rest.split_once('/') else {
+        let _ = write_json_response(
+            stream,
+            404,
+            "Not Found",
+            r#"{"error":"expected /v1/sessions/{id}/{save_plastic_state|load_plastic_state|step|reset}"}"#,
+        );
+        return;
+    };
+
+    let json = if body.trim().is_empty() {
+        JsonValue::Object(BTreeMap::new())
+    } else {
+        match parse_json(body) {
+            Ok(v) => v,
+            Err(_) => {
+                let _ =
+                    write_json_response(stream, 400, "Bad Request", r#"{"error":"invalid JSON"}"#);
+                return;
+            }
+        }
+    };
+    let opt_path = json
+        .get("path")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+
+    match action {
+        "save_plastic_state" => match engine.save_plastic_state(session_id, opt_path.as_deref()) {
+            Ok(info) => write_plastic_summary(stream, &info),
+            Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+        },
+        "load_plastic_state" => match engine.load_plastic_state(session_id, opt_path.as_deref()) {
+            Ok(info) => write_plastic_summary(stream, &info),
+            Err(e) => write_session_error(stream, 404, "Not Found", &e.to_string()),
+        },
+        "reset" => match engine.reset_plastic_session(session_id) {
+            Ok(info) => write_plastic_summary(stream, &info),
+            Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+        },
+        "step" => {
+            let mut tokens: Vec<u32> = Vec::new();
+            if let Some(arr) = json.get("tokens").and_then(JsonValue::as_array) {
+                for item in arr {
+                    if let Some(v) = item.as_i64()
+                        && v >= 0
+                    {
+                        tokens.push(v as u32);
+                    }
+                }
+            } else if let Some(prompt) = json.get("prompt").and_then(JsonValue::as_str) {
+                tokens = engine.tokenizer.encode(prompt);
+            }
+            match engine.session_step_tokens(session_id, &tokens) {
+                Ok(res) => {
+                    let mut m = BTreeMap::new();
+                    m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
+                    m.insert("session_id".to_owned(), JsonValue::Str(res.session_id));
+                    m.insert("seq_len".to_owned(), JsonValue::Int(res.seq_len as i64));
+                    m.insert(
+                        "next_token".to_owned(),
+                        JsonValue::Int(i64::from(res.next_token)),
+                    );
+                    m.insert(
+                        "state_bytes".to_owned(),
+                        JsonValue::Int(res.state_bytes as i64),
+                    );
+                    m.insert("sha256".to_owned(), JsonValue::Str(res.sha256));
+                    let logit_vals: Vec<JsonValue> = res
+                        .logits
+                        .iter()
+                        .take(32)
+                        .map(|&v| JsonValue::Float(f64::from(v)))
+                        .collect();
+                    m.insert("logits_head".to_owned(), JsonValue::Array(logit_vals));
+                    let _ = write_json_response(
+                        stream,
+                        200,
+                        "OK",
+                        &JsonValue::Object(m).to_json_string(),
+                    );
+                }
+                Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+            }
+        }
+        _ => {
+            let _ = write_json_response(
+                stream,
+                404,
+                "Not Found",
+                r#"{"error":"unknown session action"}"#,
+            );
+        }
+    }
+}
+
+fn write_plastic_summary(
+    stream: &mut TcpStream,
+    info: &crate::architectures::genesis::PlasticStateSummary,
+) {
+    let mut m = BTreeMap::new();
+    m.insert("status".to_owned(), JsonValue::Str(info.status.clone()));
+    m.insert(
+        "session_id".to_owned(),
+        JsonValue::Str(info.session_id.clone()),
+    );
+    m.insert(
+        "state_bytes".to_owned(),
+        JsonValue::Int(info.state_bytes as i64),
+    );
+    m.insert("seq_len".to_owned(), JsonValue::Int(info.seq_len as i64));
+    m.insert("n_layers".to_owned(), JsonValue::Int(info.n_layers as i64));
+    m.insert("sha256".to_owned(), JsonValue::Str(info.sha256.clone()));
+    let _ = write_json_response(stream, 200, "OK", &JsonValue::Object(m).to_json_string());
+}
+
+fn write_session_error(stream: &mut TcpStream, code: u16, reason: &str, msg: &str) {
+    let mut err = BTreeMap::new();
+    err.insert("error".to_owned(), JsonValue::Str(msg.to_owned()));
+    let _ = write_json_response(
+        stream,
+        code,
+        reason,
+        &JsonValue::Object(err).to_json_string(),
+    );
 }
 
 fn write_sse_headers(stream: &mut TcpStream) -> std::io::Result<()> {

@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 158
+TOTAL_STEPS = 161
 
 
 def check_no_stubs() -> bool:
@@ -1443,6 +1443,28 @@ def main() -> int:
         (
             f"[152/{TOTAL_STEPS}] M86 Live CUDA 6-Input Gradcheck & 3-Seed Meta-Invented Plasticity Gate (1.91x Better Adaptation + Lower LM PPL)",
             [torch_python, "bench/m86_invent_ttt_plasticity_arena.py", "--gate"],
+        ),
+        (
+            f"[153/{TOTAL_STEPS}] M87 strata check examples/genesis1_native.str (Unified 3-Pillar GENESIS-1 Native .str)",
+            [strata_bin, "check", "examples/genesis1_native.str"],
+        ),
+        (
+            f"[154/{TOTAL_STEPS}] M87 GENESIS-1 Living-Session strata-serve HTTP Persistence (save/load_plastic_state 0.00e0 Parity)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m87_genesis_living_session",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[155/{TOTAL_STEPS}] M87 GENESIS-1 5-Axis Boss Fight Gate (Iso-Byte #1 Val PPL, Monotonic Unseen Q1->Q4, 99% 64K Recall, 0.00e0 Persist)",
+            [torch_python, "bench/m87_genesis1_boss_fight.py", "--gate"],
         ),
     ]
 

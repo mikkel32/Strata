@@ -24,6 +24,10 @@ use strata_runtime::gpu_llm::{GpuDenseLlmHandle, GpuGenParams};
 use strata_runtime::model_loader::{ModelArchConfig, StpkFile};
 use strata_runtime::spec_decode::SuffixTriePromptLookup;
 
+use crate::architectures::genesis::{
+    PlasticSessionStore, PlasticStateSummary, PlasticStepResult, encode_plastic_state_bytes,
+    sha256_hex,
+};
 use crate::architectures::{FamilyState, LoadedFamilyModel, ModelFamily};
 use crate::cross_spec::CrossModelSpecEngine;
 use crate::lora::LoraRegistry;
@@ -183,6 +187,7 @@ pub struct StrataServeEngine {
     prefix_cache: Mutex<HybridRadixPrefixCache>,
     family_snapshots: Mutex<BTreeMap<Vec<u32>, FamilyState>>,
     slots: Mutex<Vec<Option<BatchSlot>>>,
+    pub plastic_sessions: PlasticSessionStore,
     pub lora_registry: LoraRegistry,
     pub metrics: ServerMetrics,
 }
@@ -241,8 +246,12 @@ impl StrataServeEngine {
         let detected_family = ModelFamily::detect(&cfg);
 
         // Prefer live CUDA GPU execution for real dense open-weight models (`hidden_size >= 128`);
-        // fall back cleanly to multi-core CPU `LoadedFamilyModel` for synthetic/MoE/Gemma/Mamba2/CPU-only hosts.
-        let gpu_llm = GpuDenseLlmHandle::try_load(stpk, 2048).ok().flatten();
+        // fall back cleanly to multi-core CPU `LoadedFamilyModel` for GENESIS-1 / MoE / Gemma / Mamba2.
+        let gpu_llm = if detected_family == ModelFamily::Genesis1 {
+            None
+        } else {
+            GpuDenseLlmHandle::try_load(stpk, 2048).ok().flatten()
+        };
         let family_model = if gpu_llm.is_some() {
             None
         } else {
@@ -270,6 +279,7 @@ impl StrataServeEngine {
             prefix_cache: Mutex::new(HybridRadixPrefixCache::new(512, 64 * 1024 * 1024)),
             family_snapshots: Mutex::new(BTreeMap::new()),
             slots: Mutex::new(slots),
+            plastic_sessions: PlasticSessionStore::new(),
             lora_registry: LoraRegistry::new(),
             metrics: ServerMetrics::default(),
         })
@@ -417,6 +427,84 @@ impl StrataServeEngine {
             generated.push(cur_tok);
         }
         Ok(generated)
+    }
+
+    /// Milestone 87: Advance a persistent living session (`session_id`) by one or more tokens,
+    /// updating its nonlinear fast-weight state in place and returning exact post-step logits + SHA-256.
+    pub fn session_step_tokens(
+        &self,
+        session_id: &str,
+        tokens: &[u32],
+    ) -> Result<PlasticStepResult, RuntimeError> {
+        let fm = self.family_model.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidArgument(
+                "living-session plastic steps require a LoadedFamilyModel worker".to_owned(),
+            )
+        })?;
+        self.plastic_sessions.with_session_mut(
+            session_id,
+            || fm.new_state(),
+            |st| {
+                for &tok in tokens {
+                    let pos = st.seq_len;
+                    fm.forward_token(tok, pos, st);
+                }
+                let next_token = sample_token(&st.logits, 0.0, 1.0, st.seq_len as u64);
+                let blob = encode_plastic_state_bytes(st);
+                PlasticStepResult {
+                    session_id: session_id.to_owned(),
+                    seq_len: st.seq_len,
+                    next_token,
+                    logits: st.logits.clone(),
+                    state_bytes: blob.len(),
+                    sha256: sha256_hex(&blob),
+                }
+            },
+        )
+    }
+
+    /// Milestone 87: Persist a living session's nonlinear fast-weight brain (`0.00e0` IEEE-754 exact).
+    pub fn save_plastic_state(
+        &self,
+        session_id: &str,
+        file_path: Option<&Path>,
+    ) -> Result<PlasticStateSummary, RuntimeError> {
+        let fm = self.family_model.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidArgument(
+                "save_plastic_state requires a LoadedFamilyModel worker".to_owned(),
+            )
+        })?;
+        self.plastic_sessions
+            .save_session(session_id, || fm.new_state(), file_path)
+    }
+
+    /// Milestone 87: Restore a saved nonlinear fast-weight brain into the live session (`0.00e0` exact).
+    pub fn load_plastic_state(
+        &self,
+        session_id: &str,
+        file_path: Option<&Path>,
+    ) -> Result<PlasticStateSummary, RuntimeError> {
+        let fm = self.family_model.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidArgument(
+                "load_plastic_state requires a LoadedFamilyModel worker".to_owned(),
+            )
+        })?;
+        self.plastic_sessions
+            .load_session(session_id, || fm.new_state(), file_path)
+    }
+
+    /// Milestone 87: Reset a living session back to its meta-learned initial fast weights `(W1_0, W2_0)`.
+    pub fn reset_plastic_session(
+        &self,
+        session_id: &str,
+    ) -> Result<PlasticStateSummary, RuntimeError> {
+        let fm = self.family_model.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidArgument(
+                "reset_plastic_session requires a LoadedFamilyModel worker".to_owned(),
+            )
+        })?;
+        self.plastic_sessions
+            .reset_session(session_id, fm.new_state())
     }
 
     /// Snapshot current prefix cache statistics.
