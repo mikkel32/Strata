@@ -60,7 +60,7 @@ jobs:
               if "workspace = true" not in toml:
                   print(f"FAIL: crate {crate_dir.name} does not inherit workspace lints")
                   sys.exit(1)
-          print("OK: zero stubs & #![forbid(unsafe_code)] inheritance verified across all 13 compiler/CLI/LSP/serve crates.")
+          print("OK: zero stubs & #![forbid(unsafe_code)] inheritance verified across all 14 compiler/discovery/CLI/LSP/serve crates.")
           PY
 
       - name: Check Rust formatting
@@ -148,8 +148,10 @@ jobs:
           --test m61_metal4_codegen
           --test v101_reality_contact
           --test m67_roofline_llm_and_pack
+          --test m87_genesis_living_session
+          --test m88_genesis_4backend_export
 
-      - name: Run CPU-compatible M62-M72 SPIR-V, PipeLink, Language 2.0 & SoloZeRO CPU Optim tests
+      - name: Run CPU-compatible M62-M79 SPIR-V, PipeLink, Language 2.0, SoloZeRO & strata-invent tests
         shell: bash
         run: |
           set -euo pipefail
@@ -157,6 +159,9 @@ jobs:
           cargo test -p strata-cli --test m63_evolve_pipelink_fences m63_pipelink_
           cargo test -p strata-cli --test m64_lang2_and_doctor m64_lang2_
           cargo test -p strata-cli --test m72_solo_zero_training m72_cpu_async_optim_avx2_fp32_and_int8_philox_sr_parity
+          cargo test -p strata-cli --test m77_strata_invent m77_canonicalizer_
+          cargo test -p strata-cli --test m78_invented_optimizer m78_optimizer_space_
+          cargo test -p strata-cli --test m79_invented_mixer m79_mixer_space_
 
       - name: Build CLI, LSP, Serving Engine & C-ABI cdylib
         run: cargo build -p strata-cli -p strata-lsp -p strata-serve -p strata-py
@@ -178,6 +183,10 @@ jobs:
           "$STRATA" check examples/qwen4_decode_native.str
           "$STRATA" check examples/oversized_virtualized.str
           "$STRATA" ir examples/oversized_virtualized.str > /dev/null
+          "$STRATA" check std/invented/optimizer_v1.str
+          "$STRATA" check std/invented/mixer_v1.str
+          "$STRATA" check std/invented/genesis_plasticity_v1.str
+          "$STRATA" check examples/genesis1_native.str
           "$STRATA" ir examples/matmul.str > /dev/null
           "$STRATA" run examples/matmul.str --device cpu > /dev/null
           "$STRATA" grad examples/autodiff_mlp.str --fn mlp_loss --vram-cap 300 > /dev/null
@@ -231,3 +240,4 @@ jobs:
           python tools/bench_qwen4_cloud.py --suite singularity --local-check --dry-run
           python tools/bench_macos_metal4.py --local-check --dry-run
           python tools/strata_cloud_arena.py --suite singularity --local-check --dry-run
+          python tools/strata_cloud_arena.py --suite genesis --local-check --dry-run

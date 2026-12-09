@@ -8,7 +8,7 @@ Thank you for your interest in contributing to **Strata**! Strata is a pure-Rust
 Lower layers must **never** import higher layers or CUDA FFI:
 
 ```text
-strata-syntax -> strata-types -> strata-ir -> { strata-autodiff, strata-roofline, strata-opt, strata-codegen-cpu, strata-codegen-metal, strata-codegen-spirv, strata-codegen-ptx } -> strata-runtime -> { strata-py, strata-serve, strata-cli }
+strata-syntax -> strata-types -> strata-ir -> { strata-autodiff, strata-roofline, strata-opt, strata-invent, strata-codegen-cpu, strata-codegen-metal, strata-codegen-spirv, strata-codegen-ptx } -> strata-runtime -> { strata-py, strata-serve, strata-cli }
 ```
 
 `strata-lsp` depends only on compiler analysis crates and never invokes CUDA.
@@ -31,12 +31,12 @@ cargo test --workspace --exclude strata-cli
 cargo test -p strata-cli --lib --test suite --test m5_stdlib_sched --test m6_fmt_bench --test m7_tiny_lm
 ```
 
-### On an NVIDIA CUDA Host (Full 137-Step Silicon Gate)
+### On an NVIDIA CUDA Host (Full 163-Step Silicon Gate)
 ```bash
 python tools/gate.py
 ```
 
-`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full 15-crate workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_90a`, `sm_100a`), Apple Metal 4 MSL & Binary Vulkan SPIR-V 1.6 verifiers, `strata evolve`, `strata doctor`, oversized `torch.compile(backend="strata")`, `strata_torch` PyTorch `torch.autograd.gradcheck`, 300-seed TC differential fuzzing, Universal & Project SINGULARITY S1–S5 Crucibles (`global_aliased_bytes == 0 B`), real HF/GGUF `v101_reality_contact` & M67–M76 proofs (`BitPlane`, `LayerPipe`, `CrossSpec`, `strata draft-fit`, `FWHT-KV` 256K–1M, `SoloZeRO`, `BitTune`, `@vram_budget`), `strata-serve` E2E serving tests, Python AST checks, VS Code extension integrity, and release packaging.
+`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full 16-crate workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_90a`, `sm_100a`), Apple Metal 4 MSL & Binary Vulkan SPIR-V 1.6 verifiers, `strata invent` autonomous discovery, Sub-1-Bit LUT-VQ & Procedural Weights, SRAM Living Weights & Bilevel AD, `GENESIS-1` 5-Axis Boss Fight & 4-Backend Export, `strata evolve`, `strata doctor`, oversized `torch.compile(backend="strata")`, `strata_torch` PyTorch `torch.autograd.gradcheck`, 300-seed TC differential fuzzing, Universal & Project SINGULARITY S1–S5 Crucibles (`global_aliased_bytes == 0 B`), real HF/GGUF `v101_reality_contact` & M67–M88 proofs, `strata-serve` E2E & living-session serving tests, Python AST checks, VS Code extension integrity, and release packaging.
 
 ### Building Release Artifacts
 ```bash
