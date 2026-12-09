@@ -7,10 +7,10 @@
     "alloc_calls_during_step": 0
   },
   "async_prefetch": {
-    "compute_only_ms": 54.20600017532706,
-    "sync_total_ms": 69.56390012055635,
-    "overlapped_total_ms": 54.353600135073066,
-    "h2d_hidden_pct": 99.03893136254054
+    "compute_only_ms": 50.507400184869766,
+    "sync_total_ms": 61.72900018282235,
+    "overlapped_total_ms": 50.52760010585189,
+    "h2d_hidden_pct": 99.8199907233745
   },
   "offload_24l": {
     "out_diff": 0.0,

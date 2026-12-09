@@ -41,6 +41,10 @@ mod tests {
             assert!(msl.contains("strata_metal_decode_moe_256e_top8_f16"));
             assert!(msl.contains("strata_metal_rmsnorm_swiglu_f16"));
             assert!(msl.contains("strata_metal_dit_adaln_zero_f16"));
+            assert!(msl.contains("strata_metal_lut_vq_linear_f16"));
+            assert!(msl.contains("strata_metal_procedural_gemm_f16"));
+            assert!(msl.contains("strata_metal_ttt_living_step_f32"));
+            assert!(msl.contains("strata_metal_invented_opt_step_f32"));
         }
         let plan = emit_mtl4_dflash2_command_plan(MetalTarget::AppleM6Metal4, 8, 40);
         assert!(plan.contains("\"api\": \"MTL4CommandBuffer\""));

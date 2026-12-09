@@ -27,6 +27,7 @@ pub fn emit_metal4_runtime_msl(target: MetalTarget) -> Result<String, MetalError
     emit_fwht_and_strata_zip(&mut out);
     emit_flash_attn4_and_deltanet(&mut out);
     emit_decode_moe_and_epilogues(&mut out);
+    emit_genesis_metal4_kernels(&mut out);
     verify_msl(&out, target).map_err(MetalError::VerificationFailed)?;
     Ok(out)
 }
@@ -548,6 +549,165 @@ fn emit_decode_moe_and_epilogues(out: &mut String) {
                  float sf = float(Shift[bi * D + c]);\n\
                  Y[tgid * D + c] = half(fma(xh, sc, sf));\n\
              }}\n\
+         }}\n"
+    );
+}
+
+fn emit_genesis_metal4_kernels(out: &mut String) {
+    let _ = writeln!(
+        out,
+        "// [12] Milestone 88 — Project GENESIS Apple Silicon Metal 4 Kernels (<= 32 KiB SRAM)\n\
+         // (a) M80 Sub-1-Bit LUT-Native Vector-Quantized Linear (`0.75 bpw` / `0.50 bpw` SRAM LUT gather-add)\n\
+         kernel void strata_metal_lut_vq_linear_f16(\n\
+             device const half* X [[buffer(0)]],\n\
+             device const uchar* Codes [[buffer(1)]],\n\
+             device const half* Codebook [[buffer(2)]],\n\
+             device const half* RowScales [[buffer(3)]],\n\
+             device half* Y [[buffer(4)]],\n\
+             constant uint4& dims [[buffer(5)]],\n\
+             uint2 tgid [[threadgroup_position_in_grid]],\n\
+             uint tid [[thread_index_in_threadgroup]],\n\
+             uint lane [[thread_index_in_simdgroup]]\n\
+         ) {{\n\
+             // dims = (M, N, K_blocks, g_dim), K_cb <= 256 -> max 256*8*2 = 4096 B SRAM (<< 32 KiB)\n\
+             threadgroup half sh_cb[256 * 8];\n\
+             const uint M = dims.x, N = dims.y, K_blk = dims.z, g_dim = dims.w;\n\
+             const uint cb_elems = min(256u * g_dim, 2048u);\n\
+             for (uint i = tid; i < cb_elems; i += 32) {{ sh_cb[i] = Codebook[i]; }}\n\
+             threadgroup_barrier(mem_flags::mem_threadgroup);\n\
+             const uint row = tgid.y, col = tgid.x;\n\
+             if (row >= M || col >= N) return;\n\
+             const uint K = K_blk * g_dim;\n\
+             float acc = 0.0f;\n\
+             for (uint b = lane; b < K_blk; b += 32) {{\n\
+                 uint cid = uint(Codes[col * K_blk + b]);\n\
+                 uint x_base = row * K + b * g_dim;\n\
+                 uint c_base = (cid & 255u) * g_dim;\n\
+                 for (uint j = 0; j < g_dim; ++j) {{\n\
+                     acc = fma(float(X[x_base + j]), float(sh_cb[c_base + j]), acc);\n\
+                 }}\n\
+             }}\n\
+             acc = simd_sum(acc) * float(RowScales[col]);\n\
+             if (lane == 0) {{ Y[row * N + col] = half(acc); }}\n\
+         }}\n\
+         \n\
+         // (b) M81 On-the-Fly Procedural Weight Synthesis GEMM (Sum-of-Kronecker + Low-Rank + Micro-Hash)\n\
+         kernel void strata_metal_procedural_gemm_f16(\n\
+             device const half* X [[buffer(0)]],\n\
+             device const half* KronA [[buffer(1)]],\n\
+             device const half* KronB [[buffer(2)]],\n\
+             device const half* LowU [[buffer(3)]],\n\
+             device const half* LowV [[buffer(4)]],\n\
+             device const half* HashTbl [[buffer(5)]],\n\
+             device half* Y [[buffer(6)]],\n\
+             constant uint4& dims [[buffer(7)]],\n\
+             constant uint4& pcfg [[buffer(8)]],\n\
+             uint2 tgid [[threadgroup_position_in_grid]],\n\
+             uint lane [[thread_index_in_simdgroup]]\n\
+         ) {{\n\
+             // dims = (M, N, K, n1), pcfg = (P_terms, rank, hash_mask, k1)\n\
+             const uint M = dims.x, N = dims.y, K = dims.z, n1 = dims.w;\n\
+             const uint P = pcfg.x, R = pcfg.y, hmask = pcfg.z, k1 = pcfg.w;\n\
+             const uint row = tgid.y, col = tgid.x;\n\
+             if (row >= M || col >= N) return;\n\
+             const uint n0 = col / n1, n1_i = col % n1;\n\
+             const uint n0_sz = N / n1, k0_sz = K / k1;\n\
+             float acc = 0.0f;\n\
+             for (uint k = lane; k < K; k += 32) {{\n\
+                 uint k0 = k / k1, k1_i = k % k1;\n\
+                 float w = 0.0f;\n\
+                 for (uint p = 0; p < P; ++p) {{\n\
+                     float a = float(KronA[(p * n0_sz + n0) * k0_sz + k0]);\n\
+                     float b = float(KronB[(p * n1 + n1_i) * k1 + k1_i]);\n\
+                     w = fma(a, b, w);\n\
+                 }}\n\
+                 for (uint r = 0; r < R; ++r) {{\n\
+                     w = fma(float(LowU[col * R + r]), float(LowV[r * K + k]), w);\n\
+                 }}\n\
+                 uint h = ((col * 2654435761u) ^ (k * 2246822519u));\n\
+                 h ^= (h >> 15); h *= 0x85ebca6bu; h ^= (h >> 13);\n\
+                 w += float(HashTbl[h & hmask]) * 0.25f;\n\
+                 acc = fma(float(X[row * K + k]), w, acc);\n\
+             }}\n\
+             acc = simd_sum(acc);\n\
+             if (lane == 0) {{ Y[row * N + col] = half(acc); }}\n\
+         }}\n\
+         \n\
+         // (c) M83/M86 SRAM-Resident `genesis_plasticity_v1` Nonlinear Living Weights Step (16 KiB SRAM)\n\
+         kernel void strata_metal_ttt_living_step_f32(\n\
+             device const float* Q [[buffer(0)]],\n\
+             device const float* K [[buffer(1)]],\n\
+             device const float* V [[buffer(2)]],\n\
+             device const float* Eta [[buffer(3)]],\n\
+             device const float* Lam [[buffer(4)]],\n\
+             device float* State [[buffer(5)]],\n\
+             device float* Out [[buffer(6)]],\n\
+             constant uint2& cfg [[buffer(7)]],\n\
+             uint tgid [[threadgroup_position_in_grid]],\n\
+             uint tid [[thread_index_in_threadgroup]]\n\
+         ) {{\n\
+             // 4 * 32 * 32 * 4 B = 16,384 B SRAM (half of Apple Silicon 32 KiB limit!)\n\
+             threadgroup float sh_w1[1024];\n\
+             threadgroup float sh_w2[1024];\n\
+             threadgroup float sh_m1[1024];\n\
+             threadgroup float sh_m2[1024];\n\
+             const uint BH = cfg.x;\n\
+             if (tgid >= BH || tid >= 32) return;\n\
+             device float* st = State + tgid * 4096;\n\
+             for (uint c = 0; c < 32; ++c) {{\n\
+                 uint idx = tid * 32 + c;\n\
+                 sh_w1[idx] = st[idx];\n\
+                 sh_w2[idx] = st[1024 + idx];\n\
+                 sh_m1[idx] = st[2048 + idx];\n\
+                 sh_m2[idx] = st[3072 + idx];\n\
+             }}\n\
+             threadgroup_barrier(mem_flags::mem_threadgroup);\n\
+             float z1 = 0.0f;\n\
+             for (uint c = 0; c < 32; ++c) {{ z1 = fma(sh_w1[tid * 32 + c], K[tgid * 32 + c], z1); }}\n\
+             float sig = 1.0f / (1.0f + exp(-clamp(z1, -20.0f, 20.0f)));\n\
+             float h_i = z1 * sig;\n\
+             float pred = K[tgid * 32 + tid];\n\
+             for (uint c = 0; c < 32; ++c) {{ pred = fma(sh_w2[tid * 32 + c], h_i, pred); }}\n\
+             float err = pred - V[tgid * 32 + tid];\n\
+             float d2 = tanh(err);\n\
+             float rms_e = sqrt(simd_sum(err * err) / 32.0f + 1e-6f);\n\
+             float eta_eff = Eta[tgid] * (1.0f + 0.5f * (tanh(3.5f * rms_e) - 0.5f));\n\
+             float lam = Lam[tgid];\n\
+             for (uint c = 0; c < 32; ++c) {{\n\
+                 uint idx = tid * 32 + c;\n\
+                 float m2n = 0.80f * sh_m2[idx] + d2 * h_i;\n\
+                 sh_m2[idx] = m2n;\n\
+                 sh_w2[idx] = lam * sh_w2[idx] + 0.5f * (1.0f - lam) * st[1024 + idx] - eta_eff * m2n;\n\
+                 st[1024 + idx] = sh_w2[idx];\n\
+                 st[3072 + idx] = m2n;\n\
+             }}\n\
+             threadgroup_barrier(mem_flags::mem_threadgroup);\n\
+             float y_i = Q[tgid * 32 + tid];\n\
+             for (uint c = 0; c < 32; ++c) {{ y_i = fma(sh_w2[tid * 32 + c], Q[tgid * 32 + c], y_i); }}\n\
+             Out[tgid * 32 + tid] = y_i;\n\
+         }}\n\
+         \n\
+         // (d) M78 Autonomously Invented 1-State Optimizer Step (`std/invented/optimizer_v1.str`)\n\
+         kernel void strata_metal_invented_opt_step_f32(\n\
+             device float* W [[buffer(0)]],\n\
+             device const float* G [[buffer(1)]],\n\
+             device float* M [[buffer(2)]],\n\
+             constant uint& n_elems [[buffer(3)]],\n\
+             constant float2& hparams [[buffer(4)]],\n\
+             uint gid [[thread_position_in_grid]]\n\
+         ) {{\n\
+             if (gid >= n_elems) return;\n\
+             const float lr = hparams.x, wd = hparams.y;\n\
+             float w = W[gid], g = G[gid], m = M[gid];\n\
+             float m_new = fma(0.88f, m, 0.12f * g);\n\
+             float u_raw = fma(0.88f, m_new, 0.12f * g);\n\
+             float u_pre = u_raw * rsqrt(fma(u_raw, u_raw, fma(0.35f, g * g, 1e-8f)));\n\
+             float c_align = 0.5f * (1.0f + tanh(u_pre * g));\n\
+             float u_caut = u_pre * fma(1.361f, c_align, 0.101f);\n\
+             float u_fin = 3.29f * tanh(u_caut * 0.30395137f);\n\
+             float wd_align = 0.5f * (1.0f + tanh(u_fin * w));\n\
+             W[gid] = w - lr * (u_fin + wd * wd_align * w);\n\
+             M[gid] = m_new;\n\
          }}\n"
     );
 }

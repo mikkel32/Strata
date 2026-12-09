@@ -30,7 +30,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--version" => {
-                println!("strata-serve 1.1.0 (Strata 11.0 — Project SINGULARITY)");
+                println!("strata-serve 2.0.0 (Strata 2.0 — Project GENESIS)");
                 return ExitCode::SUCCESS;
             }
             "--model" => {
@@ -283,7 +283,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata-serve 1.1.0 (Strata 11.0 — Project SINGULARITY Universal Inference Server)
+strata-serve 2.0.0 (Strata 2.0 — Project GENESIS Universal Inference Server)
 
 USAGE:
     strata-serve --model <model.stpk> [--draft-model <draft.stpk>] [--host 127.0.0.1] [--port 8080]

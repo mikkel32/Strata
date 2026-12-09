@@ -1,5 +1,6 @@
 pub mod error;
 pub mod f64_oracle;
+pub mod genesis_ops;
 pub mod interp;
 mod layout_ops;
 pub mod moe_ops;
@@ -10,6 +11,10 @@ pub mod value;
 
 pub use error::CpuExecError;
 pub use f64_oracle::{run_function_f64, run_function_f64_inputs};
+pub use genesis_ops::{
+    TttLivingStepOutput, eval_invented_opt_step_cpu, eval_lut_vq_matmul_cpu,
+    eval_procedural_gemm_cpu, eval_ttt_living_step_cpu,
+};
 pub use interp::{run_function, run_function_value, run_main};
 pub use tile_interp::run_tile_kernel;
 pub use value::{JaggedValue, RuntimeValue, TensorData, TensorValue};

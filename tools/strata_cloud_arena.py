@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Milestone 66 & 76 — Unified Cloud GPU & Apple Silicon Metal 4 Arena Runner (`tools/strata_cloud_arena.py`).
+"""Milestone 66 / 76 / 88 — Unified Cloud GPU & Apple Silicon Metal 4 Arena Runner (`tools/strata_cloud_arena.py`).
 
-Single turnkey multi-hardware arena driver for Strata v1.1.0 (Project SINGULARITY):
+Single turnkey multi-hardware arena driver for Strata v2.0.0 (Project GENESIS):
   - Auto-detects hardware profile (NVIDIA RTX 2070 SUPER / L4 / A100 / H100 / B200 / RTX 5090
     or Apple Silicon M4/M5/M6 macOS Metal 4 or CPU-only cross-compile host).
   - Runs `strata doctor --json` verifying all 4 compiler backends (PTX, Metal 4, SPIR-V 1.6,
     Multi-Core SIMD CPU) and 6-arch zero-spill ELF64 CUBIN assembly.
+  - `--suite genesis`:
+      * Builds `strata_torch-2.0.0` wheel for the cloud OS/arch, runs M88 4-backend GENESIS export,
+        M78-M79 `strata invent` optimizer/mixer arenas, M80-M82 LUT-VQ & Procedural Iso-Byte Alchemy
+        + 21.9B-equiv Native Brain, M83-M86 Living Weights SRAM TTT & Meta-Invention, and M87
+        `GENESIS-1` 5-Axis Boss Fight across L4 / A100 / H100 / B200 / RTX 5090!
   - `--suite singularity`:
-      * NVIDIA L4 (24 GB, `sm_89`): Builds `strata_torch-1.1.0-py3-none-manylinux_2_17_x86_64.whl`,
+      * NVIDIA L4 (24 GB, `sm_89`): Builds `strata_torch-2.0.0-py3-none-manylinux_2_17_x86_64.whl`,
         runs M45-M75 arena (48 MiB L2 persistence + 242 TF/s block-scaled FP8 + M46 FA4 & ConvNeXt-V2),
         proves 7B-14B parameter training on a SINGLE 24 GB L4 via `Strata-SoloZeRO` + Reversible AD
         + Async CPU Optimizer, and runs `BitPlane` + `LayerPipe` oversized 70B inference on a single L4!
@@ -17,9 +22,9 @@ Single turnkey multi-hardware arena driver for Strata v1.1.0 (Project SINGULARIT
   - Supports `--local-check --dry-run` for deterministic CI/gate verification on every OS!
 
 Usage:
+  python tools/strata_cloud_arena.py --suite genesis --local-check --dry-run
   python tools/strata_cloud_arena.py --suite singularity --local-check --dry-run
-  python tools/strata_cloud_arena.py --profile l4 --suite singularity
-  python tools/strata_cloud_arena.py --profile h100 --suite singularity --tp 8
+  python tools/strata_cloud_arena.py --profile h100 --suite genesis
   python tools/strata_cloud_arena.py --profile m6-metal4
 """
 
@@ -145,13 +150,53 @@ def build_execution_plan(
         )
         return plan
 
-    if suite in ("all", "wheel", "l4", "singularity"):
+    if suite in ("all", "wheel", "l4", "singularity", "genesis"):
         plan.append(
             {
                 "stage": "package_release_wheel",
                 "cmd": [sys.executable, "tools/package_release.py"],
-                "description": "Build v1.1.0 release binaries & PEP 427 strata_torch-1.1.0 wheel for this OS/arch",
+                "description": "Build v2.0.0 release binaries & PEP 427 strata_torch-2.0.0 wheel for this OS/arch",
             }
+        )
+    if suite in ("all", "genesis"):
+        plan.extend(
+            [
+                {
+                    "stage": "m88_genesis_4backend_export",
+                    "cmd": [
+                        "cargo",
+                        "test",
+                        "--release",
+                        "-p",
+                        "strata-cli",
+                        "--test",
+                        "m88_genesis_4backend_export",
+                        "--",
+                        "--nocapture",
+                    ],
+                    "description": "Verify M88 4-backend GENESIS export (CUDA PTX 6-arch, Metal 4, SPIR-V 1.6, CPU Oracle)",
+                },
+                {
+                    "stage": "m78_m79_strata_invent",
+                    "cmd": [sys.executable, "bench/invent_optimizer_arena.py", "--gate"],
+                    "description": "Verify Pillar 1 autonomously invented 1-state optimizer & mixer on cloud silicon",
+                },
+                {
+                    "stage": "m80_m82_post_weight_alchemy",
+                    "cmd": [sys.executable, "bench/m82_isobyte_alchemy_crucible.py", "--gate"],
+                    "description": "Verify Pillar 2 sub-1-bit LUT-VQ + Procedural Iso-Byte Alchemy & 21.9B-equiv Native Brain",
+                },
+                {
+                    "stage": "m83_m86_living_weights",
+                    "cmd": [sys.executable, "bench/m85_living_weights_crucible.py", "--gate"],
+                    "description": "Verify Pillar 3 SRAM Living Weights (8K ciphers, unseen Rust Q1->Q4, 128K Muon recall)",
+                },
+                {
+                    "stage": "m87_genesis1_boss_fight",
+                    "cmd": [sys.executable, "bench/m87_genesis1_boss_fight.py"],
+                    "description": "Run M87 GENESIS-1 Unified Post-Transformer 5-Axis Boss Fight on cloud silicon",
+                },
+            ]
         )
     if suite in ("all", "l4", "singularity") and profile in ("l4", "a100", "h100", "b200", "rtx5090"):
         plan.extend(
@@ -214,7 +259,7 @@ def build_execution_plan(
                 {
                     "stage": "singularity_crucible_v11",
                     "cmd": [sys.executable, "bench/singularity_crucible_v11.py"],
-                    "description": "Run all 5 Strata v1.1.0 Project SINGULARITY live pillars (S1-S5, aliased_bytes == 0)",
+                    "description": "Run all 5 Strata v2.0.0 / v1.1.0 Project SINGULARITY live pillars (S1-S5, aliased_bytes == 0)",
                 },
             ]
         )
@@ -241,7 +286,7 @@ def build_execution_plan(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Strata v1.1.0 Project SINGULARITY Cloud & Metal 4 Arena Runner")
+    ap = argparse.ArgumentParser(description="Strata v2.0.0 Project GENESIS Cloud & Metal 4 Arena Runner")
     ap.add_argument(
         "--profile",
         "--gpu",
@@ -253,7 +298,7 @@ def main() -> int:
     ap.add_argument(
         "--suite",
         default="all",
-        choices=["all", "singularity", "crucible", "qwen4", "l4", "wheel"],
+        choices=["all", "genesis", "singularity", "crucible", "qwen4", "l4", "wheel"],
         help="Benchmark suite selection",
     )
     ap.add_argument("--tp", type=int, default=1, help="Tensor-parallel world size for multi-GPU cloud runs")
@@ -266,7 +311,7 @@ def main() -> int:
     strata_bin = find_strata_bin()
     plan = build_execution_plan(profile, max(1, args.tp), strata_bin, suite=args.suite)
 
-    print(f"=== Strata v1.1.0 Project SINGULARITY Unified Cloud & Metal 4 Arena ===")
+    print(f"=== Strata v2.0.0 Project GENESIS Unified Cloud & Metal 4 Arena ===")
     print(f"  Host OS        : {platform.system()} {platform.machine()}")
     print(f"  Profile        : {profile} ({spec['arch']}, {spec['vram_gib']} GiB) — {spec['notes']}")
     print(f"  Suite          : {args.suite}")
@@ -286,12 +331,16 @@ def main() -> int:
 
         l4_plan = build_execution_plan("l4", 1, strata_bin, suite="singularity")
         h100_plan = build_execution_plan("h100", 8, strata_bin, suite="singularity")
+        gen_plan = build_execution_plan("h100", 1, strata_bin, suite="genesis")
         l4_stages = {str(s["stage"]) for s in l4_plan}
         h100_stages = {str(s["stage"]) for s in h100_plan}
+        gen_stages = {str(s["stage"]) for s in gen_plan}
         assert "l4_24gb_solo_zero_7b_14b_train" in l4_stages
         assert "l4_24gb_bitplane_layerpipe_70b_infer" in l4_stages
         assert "singularity_crucible_v11" in l4_stages and "singularity_crucible_v11" in h100_stages
+        assert "m87_genesis1_boss_fight" in gen_stages and "m88_genesis_4backend_export" in gen_stages
         assert (ROOT / "bench" / "singularity_crucible_v11.py").is_file()
+        assert (ROOT / "bench" / "m87_genesis1_boss_fight.py").is_file()
 
         for sub in (
             [sys.executable, "tools/bench_qwen4_cloud.py", "--suite", "singularity", "--local-check", "--dry-run"],

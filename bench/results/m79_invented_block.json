@@ -1,31 +1,31 @@
 {
   "milestone": "M79",
   "gpu": "NVIDIA GeForce RTX 2070 SUPER",
-  "elapsed_secs": 328.33,
+  "elapsed_secs": 314.7,
   "stage0_gradcheck_all_5_rules": "PASS",
   "stage1_discovery": {
     "unique_blocks_evaluated": 110,
     "duplicates_skipped": 14,
     "healthy_blocks": 110,
     "map_elites_bins": 6,
-    "elapsed_secs": 131.46,
+    "elapsed_secs": 124.12,
     "deltanet_s1": {
       "params": 661840,
       "lm_val_loss": 5.2595391273498535,
-      "mqar_val_loss": 2.5140081644058228,
-      "mqar_acc": 0.21223958333333334,
-      "step_ms": 16.372617849680996,
-      "lm_secs": 0.45843329979106784,
+      "mqar_val_loss": 2.5176076889038086,
+      "mqar_acc": 0.21875,
+      "step_ms": 15.247421430623424,
+      "lm_secs": 0.4269278000574559,
       "healthy": true
     },
     "top5": [
       {
         "rank": 1,
-        "combined_loss": 5.40446,
+        "combined_loss": 5.40482,
         "lm_val_loss": 5.25315,
-        "mqar_val_loss": 1.26097,
-        "mqar_acc": 0.5391,
-        "step_ms": 15.397,
+        "mqar_val_loss": 1.26397,
+        "mqar_acc": 0.5234,
+        "step_ms": 14.693,
         "modes": [
           2,
           3,
@@ -45,11 +45,11 @@
       },
       {
         "rank": 2,
-        "combined_loss": 5.412,
+        "combined_loss": 5.40643,
         "lm_val_loss": 5.25193,
-        "mqar_val_loss": 1.33391,
-        "mqar_acc": 0.4948,
-        "step_ms": 14.633,
+        "mqar_val_loss": 1.28749,
+        "mqar_acc": 0.5065,
+        "step_ms": 14.102,
         "modes": [
           2,
           0,
@@ -69,11 +69,11 @@
       },
       {
         "rank": 3,
-        "combined_loss": 5.42303,
+        "combined_loss": 5.42356,
         "lm_val_loss": 5.25179,
-        "mqar_val_loss": 1.427,
-        "mqar_acc": 0.4714,
-        "step_ms": 15.292,
+        "mqar_val_loss": 1.43141,
+        "mqar_acc": 0.4661,
+        "step_ms": 14.684,
         "modes": [
           3,
           3,
@@ -93,11 +93,11 @@
       },
       {
         "rank": 4,
-        "combined_loss": 5.42668,
+        "combined_loss": 5.42624,
         "lm_val_loss": 5.25306,
-        "mqar_val_loss": 1.44682,
-        "mqar_acc": 0.4883,
-        "step_ms": 16.187,
+        "mqar_val_loss": 1.44316,
+        "mqar_acc": 0.4766,
+        "step_ms": 14.338,
         "modes": [
           2,
           3,
@@ -117,11 +117,11 @@
       },
       {
         "rank": 5,
-        "combined_loss": 5.46504,
+        "combined_loss": 5.46649,
         "lm_val_loss": 5.245,
-        "mqar_val_loss": 1.83366,
-        "mqar_acc": 0.3216,
-        "step_ms": 15.474,
+        "mqar_val_loss": 1.84574,
+        "mqar_acc": 0.3099,
+        "step_ms": 14.404,
         "modes": [
           0,
           1,
@@ -145,39 +145,39 @@
     "GatedDeltaNet": {
       "label": "GatedDeltaNet",
       "mean_lm_val": 4.8404,
-      "mean_mqar_val": 0.94533,
-      "mean_mqar_acc": 0.5677,
-      "combined": 4.9822,
-      "mean_step_ms": 22.17,
+      "mean_mqar_val": 0.94694,
+      "mean_mqar_acc": 0.5771,
+      "combined": 4.98244,
+      "mean_step_ms": 21.328,
       "lm_seeds": [
         4.8762,
         4.6517,
         4.9933
       ],
       "acc_seeds": [
-        0.5625,
-        0.5713,
-        0.5693
+        0.5693,
+        0.5703,
+        0.5918
       ],
       "modes": null,
       "params": null
     },
     "FlashAttention4": {
       "label": "FlashAttention4",
-      "mean_lm_val": 4.86623,
-      "mean_mqar_val": 1.75928,
-      "mean_mqar_acc": 0.3171,
-      "combined": 5.13012,
-      "mean_step_ms": 8.27,
+      "mean_lm_val": 4.86613,
+      "mean_mqar_val": 1.58532,
+      "mean_mqar_acc": 0.3206,
+      "combined": 5.10392,
+      "mean_step_ms": 7.799,
       "lm_seeds": [
         4.8969,
         4.7034,
-        4.9984
+        4.9981
       ],
       "acc_seeds": [
-        0.3291,
-        0.3096,
-        0.3125
+        0.3125,
+        0.3057,
+        0.3438
       ],
       "modes": null,
       "params": null
@@ -185,20 +185,20 @@
     "elites": [
       {
         "label": "Fam#2(tanh_de+SplitLoc)",
-        "mean_lm_val": 4.83191,
-        "mean_mqar_val": 0.96789,
-        "mean_mqar_acc": 0.5745,
-        "combined": 4.97709,
-        "mean_step_ms": 22.029,
+        "mean_lm_val": 4.83121,
+        "mean_mqar_val": 0.96613,
+        "mean_mqar_acc": 0.57,
+        "combined": 4.97613,
+        "mean_step_ms": 20.692,
         "lm_seeds": [
-          4.86,
-          4.6506,
-          4.9851
+          4.8585,
+          4.6529,
+          4.9822
         ],
         "acc_seeds": [
-          0.5742,
-          0.5723,
-          0.5771
+          0.5703,
+          0.5615,
+          0.5781
         ],
         "modes": [
           2,
@@ -207,32 +207,32 @@
           0
         ],
         "params": [
-          1.25,
+          1.1500000953674316,
           1.25,
           0.0,
           0.0,
           0.550000011920929,
           4.200000286102295
         ],
-        "formula": "tanh_delta | l2 + conv4+local_attn4 + silu_rms (bmax=1.25, c=1.25, surp=0.00, skip=0.00, loc=0.55, db=4.20)",
-        "hash_hex": "288b981b028c21177c7dde5cf0450504"
+        "formula": "tanh_delta | l2 + conv4+local_attn4 + silu_rms (bmax=1.15, c=1.25, surp=0.00, skip=0.00, loc=0.55, db=4.20)",
+        "hash_hex": "7eca2ee07d05042bb1feac9a0e450504"
       },
       {
         "label": "Fam#1(delta_r+SplitLoc)",
         "mean_lm_val": 4.83304,
-        "mean_mqar_val": 0.97032,
-        "mean_mqar_acc": 0.5778,
-        "combined": 4.97859,
-        "mean_step_ms": 22.707,
+        "mean_mqar_val": 0.96155,
+        "mean_mqar_acc": 0.5667,
+        "combined": 4.97727,
+        "mean_step_ms": 22.062,
         "lm_seeds": [
           4.8599,
           4.6507,
           4.9885
         ],
         "acc_seeds": [
-          0.5791,
-          0.5635,
-          0.5908
+          0.5771,
+          0.5547,
+          0.5684
         ],
         "modes": [
           1,
@@ -252,55 +252,21 @@
         "hash_hex": "a224836249db63b3c6a3bd0bb3450504"
       },
       {
-        "label": "Fam#2(tanh_de)",
-        "mean_lm_val": 4.82536,
-        "mean_mqar_val": 0.88641,
-        "mean_mqar_acc": 0.5654,
-        "combined": 4.95832,
-        "mean_step_ms": 22.362,
-        "lm_seeds": [
-          4.8704,
-          4.6463,
-          4.9594
-        ],
-        "acc_seeds": [
-          0.5645,
-          0.5615,
-          0.5703
-        ],
-        "modes": [
-          2,
-          3,
-          0,
-          2
-        ],
-        "params": [
-          2.0,
-          1.0460000038146973,
-          0.0,
-          0.3500000238418579,
-          0.0,
-          4.200000286102295
-        ],
-        "formula": "tanh_delta | quad_l2 + no_local + sharp_silu_rms (bmax=2.00, c=1.05, surp=0.00, skip=0.35, loc=0.00, db=4.20)",
-        "hash_hex": "a1ec5847476d88a96e01863529450504"
-      },
-      {
         "label": "Fam#3(surpris)",
         "mean_lm_val": 4.82081,
-        "mean_mqar_val": 0.92332,
-        "mean_mqar_acc": 0.5609,
-        "combined": 4.95931,
-        "mean_step_ms": 22.14,
+        "mean_mqar_val": 0.92097,
+        "mean_mqar_acc": 0.568,
+        "combined": 4.95896,
+        "mean_step_ms": 20.738,
         "lm_seeds": [
           4.8567,
           4.6422,
           4.9634
         ],
         "acc_seeds": [
-          0.542,
-          0.5645,
-          0.5762
+          0.5684,
+          0.5664,
+          0.5693
         ],
         "modes": [
           3,
@@ -320,21 +286,55 @@
         "hash_hex": "28ec48eb08ad285fc5c9758b4b450504"
       },
       {
+        "label": "Fam#2(tanh_de)",
+        "mean_lm_val": 4.82536,
+        "mean_mqar_val": 0.89785,
+        "mean_mqar_acc": 0.5648,
+        "combined": 4.96004,
+        "mean_step_ms": 21.18,
+        "lm_seeds": [
+          4.8704,
+          4.6463,
+          4.9594
+        ],
+        "acc_seeds": [
+          0.5527,
+          0.5635,
+          0.5781
+        ],
+        "modes": [
+          2,
+          3,
+          0,
+          2
+        ],
+        "params": [
+          2.0,
+          1.0460000038146973,
+          0.0,
+          0.3500000238418579,
+          0.0,
+          4.200000286102295
+        ],
+        "formula": "tanh_delta | quad_l2 + no_local + sharp_silu_rms (bmax=2.00, c=1.05, surp=0.00, skip=0.35, loc=0.00, db=4.20)",
+        "hash_hex": "a1ec5847476d88a96e01863529450504"
+      },
+      {
         "label": "Fam#1(delta_r)",
         "mean_lm_val": 4.83466,
-        "mean_mqar_val": 1.17902,
-        "mean_mqar_acc": 0.4798,
-        "combined": 5.01152,
-        "mean_step_ms": 23.23,
+        "mean_mqar_val": 1.12844,
+        "mean_mqar_acc": 0.5098,
+        "combined": 5.00393,
+        "mean_step_ms": 22.053,
         "lm_seeds": [
           4.8575,
           4.6597,
           4.9868
         ],
         "acc_seeds": [
-          0.5537,
-          0.3418,
-          0.5439
+          0.5146,
+          0.4482,
+          0.5664
         ],
         "modes": [
           1,
@@ -356,19 +356,19 @@
       {
         "label": "Fam#0(linear_)",
         "mean_lm_val": 4.82644,
-        "mean_mqar_val": 0.91353,
-        "mean_mqar_acc": 0.5719,
-        "combined": 4.96347,
-        "mean_step_ms": 21.757,
+        "mean_mqar_val": 0.89466,
+        "mean_mqar_acc": 0.5674,
+        "combined": 4.96064,
+        "mean_step_ms": 20.542,
         "lm_seeds": [
           4.8652,
           4.6634,
           4.9508
         ],
         "acc_seeds": [
-          0.5781,
           0.5732,
-          0.5645
+          0.5654,
+          0.5635
         ],
         "modes": [
           0,
@@ -392,84 +392,84 @@
   "stage3_8layer_transfer": {
     "GatedDeltaNet": {
       "params": 6423424,
-      "mean_lm_val": 3.91374,
-      "mean_mqar_val": 1.41315,
-      "mean_mqar_acc": 0.431,
-      "mean_step_ms": 76.427,
+      "mean_lm_val": 3.91658,
+      "mean_mqar_val": 1.07709,
+      "mean_mqar_acc": 0.496,
+      "mean_step_ms": 72.991,
       "lm_seeds": [
-        4.0305,
-        3.8733,
+        4.0355,
+        3.8769,
         3.8374
       ],
       "acc_seeds": [
-        0.5144,
-        0.2831,
-        0.4956
+        0.5031,
+        0.4956,
+        0.4894
       ]
     },
     "FlashAttention4": {
       "params": 5841408,
-      "mean_lm_val": 4.31796,
-      "mean_mqar_val": 1.47834,
-      "mean_mqar_acc": 0.3204,
-      "mean_step_ms": 18.523,
+      "mean_lm_val": 4.29247,
+      "mean_mqar_val": 1.44906,
+      "mean_mqar_acc": 0.3287,
+      "mean_step_ms": 17.927,
       "lm_seeds": [
-        4.318,
-        4.3808,
-        4.255
+        4.3018,
+        4.3075,
+        4.2681
       ],
       "acc_seeds": [
-        0.3187,
-        0.3187,
-        0.3237
+        0.2681,
+        0.3031,
+        0.415
       ]
     },
     "StrataInventedMixer": {
       "params": 6423424,
-      "mean_lm_val": 3.886,
-      "mean_mqar_val": 1.09084,
-      "mean_mqar_acc": 0.4981,
-      "mean_step_ms": 78.342,
+      "mean_lm_val": 3.88244,
+      "mean_mqar_val": 1.08191,
+      "mean_mqar_acc": 0.5127,
+      "mean_step_ms": 74.132,
       "lm_seeds": [
-        4.0031,
-        3.8432,
-        3.8117
+        4.001,
+        3.8416,
+        3.8047
       ],
       "acc_seeds": [
-        0.4881,
-        0.525,
-        0.4813
+        0.5231,
+        0.5138,
+        0.5012
       ]
     }
   },
   "stage3b_long_context_scaling": {
     "T=512": {
       "StrataInventedMixer": {
-        "ms": 13.978,
+        "ms": 12.994,
         "peak_delta_mib": 44.03
       },
       "FlashAttention4": {
-        "ms": 1.008,
+        "ms": 1.075,
         "peak_delta_mib": 11.75
       }
     },
     "T=2048": {
       "StrataInventedMixer": {
-        "ms": 49.656,
+        "ms": 47.075,
         "peak_delta_mib": 168.03
       },
       "FlashAttention4": {
-        "ms": 4.428,
+        "ms": 3.948,
         "peak_delta_mib": 45.14
       }
     },
     "T=4096": {
       "StrataInventedMixer": {
-        "ms": 99.564,
+        "ms": 92.996,
         "peak_delta_mib": 333.53
       },
       "FlashAttention4": {
-        "ms": 15.161,
+        "ms": 14.031,
         "peak_delta_mib": 89.66
       }
     }
@@ -482,15 +482,15 @@
       0
     ],
     "params": [
-      1.25,
+      1.1500000953674316,
       1.25,
       0.0,
       0.0,
       0.550000011920929,
       4.200000286102295
     ],
-    "formula": "tanh_delta | l2 + conv4+local_attn4 + silu_rms (bmax=1.25, c=1.25, surp=0.00, skip=0.00, loc=0.55, db=4.20)",
-    "hash_hex": "288b981b028c21177c7dde5cf0450504",
+    "formula": "tanh_delta | l2 + conv4+local_attn4 + silu_rms (bmax=1.15, c=1.25, surp=0.00, skip=0.00, loc=0.55, db=4.20)",
+    "hash_hex": "7eca2ee07d05042bb1feac9a0e450504",
     "six_arch_max_regs": 88,
     "six_arch_total_spills": 0,
     "exported_str": "std/invented/mixer_v1.str",

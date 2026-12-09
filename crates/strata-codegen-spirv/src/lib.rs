@@ -30,6 +30,10 @@ mod tests {
                 SpirvKernelKind::RmsNormSubgroupF32,
                 SpirvKernelKind::SwiGluF32,
                 SpirvKernelKind::FlashAttnTiledF32,
+                SpirvKernelKind::LutVqMatmulF32,
+                SpirvKernelKind::ProceduralGemmF32,
+                SpirvKernelKind::TttLivingStepF32,
+                SpirvKernelKind::InventedOptStepF32,
             ] {
                 let words = emit_runtime_kernel_spirv(kind, target)
                     .expect("SPIR-V 1.6 runtime kernel must verify");

@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 161
+TOTAL_STEPS = 163
 
 
 def check_no_stubs() -> bool:
@@ -1466,6 +1466,24 @@ def main() -> int:
             f"[155/{TOTAL_STEPS}] M87 GENESIS-1 5-Axis Boss Fight Gate (Iso-Byte #1 Val PPL, Monotonic Unseen Q1->Q4, 99% 64K Recall, 0.00e0 Persist)",
             [torch_python, "bench/m87_genesis1_boss_fight.py", "--gate"],
         ),
+        (
+            f"[156/{TOTAL_STEPS}] M88 Universal 4-Backend GENESIS Export (CUDA PTX 6-SM, Metal 4 MSL 3-Target, SPIR-V 1.6 2-Target, CPU Oracle 0.00e0)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m88_genesis_4backend_export",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[157/{TOTAL_STEPS}] M88 Unified Cloud GPU & Apple Silicon GENESIS Arena Runner (--suite genesis --local-check --dry-run)",
+            [sys.executable, "tools/strata_cloud_arena.py", "--suite", "genesis", "--local-check", "--dry-run"],
+        ),
     ]
 
     for label, cmd in steps:
@@ -1595,7 +1613,7 @@ def check_v2_release_binaries() -> bool:
 
 def check_m26_release_package() -> bool:
     """Verify packaged Strata release artifacts in dist/ (binaries, PEP 427 wheel, OPC VSIX)."""
-    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26/M31/M36/M44/M54/M66/M76 Strata v1.1.0 release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
+    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26..M88 Strata v2.0.0 Project GENESIS release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
     print(f"\n==> {label}", flush=True)
     dist_dir = ROOT / "dist"
     if not dist_dir.is_dir():

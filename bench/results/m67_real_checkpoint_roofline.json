@@ -1,6 +1,6 @@
 {
   "milestone": "M67",
-  "qwen2_5_1_5b_bf16": { "tok_s": 116.51, "vram_mib": 3001.43, "graph_nodes": 201, "kl_vs_bf16": 0.0, "cos_vs_bf16": 1.0 },
-  "qwen2_5_1_5b_lossless_w4": { "tok_s": 239.23, "vram_mib": 1313.76, "graph_nodes": 201, "kl_vs_bf16": 0.003303, "cos_vs_bf16": 0.995943 },
-  "qwen2_5_0_5b_lossless_w4": { "tok_s": 511.82, "vram_mib": 443.64, "graph_nodes": 173 }
+  "qwen2_5_1_5b_bf16": { "tok_s": 119.51, "vram_mib": 3001.43, "graph_nodes": 201, "kl_vs_bf16": 0.0, "cos_vs_bf16": 1.0 },
+  "qwen2_5_1_5b_lossless_w4": { "tok_s": 232.43, "vram_mib": 1313.76, "graph_nodes": 201, "kl_vs_bf16": 0.003303, "cos_vs_bf16": 0.995943 },
+  "qwen2_5_0_5b_lossless_w4": { "tok_s": 547.54, "vram_mib": 443.64, "graph_nodes": 173 }
 }

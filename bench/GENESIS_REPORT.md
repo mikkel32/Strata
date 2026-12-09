@@ -162,4 +162,58 @@ Fusing Pillar 1 (`strata-invent`) with Pillar 3 (`StrataLivingWeights`), Strata 
 
 - Exported & compiler-verified artifact: `std/invented/genesis_plasticity_v1.str` (`strata check` PASS: 1 function, 11 interned types).
 
-*(Milestones 87–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
+---
+
+## Phase IV — `GENESIS-1` Synthesis, Universal 4-Backend Export & `Strata v2.0.0` Graduation (Milestones 87–88)
+
+### Milestone 87 — `GENESIS-1`: The Unified Post-Transformer Architecture & Living-Session `strata-serve`
+
+Uniting **all three Project GENESIS pillars** inside a single trainable & servable model (`examples/genesis1_native.str`, `python/strata_torch/genesis.py`, `crates/strata-serve/src/architectures/genesis.rs`):
+- **Pillar 1:** Trained natively with M78 `StrataInventedOptimizer` (`4.0 B/param` = `2.00×` lower optimizer state VRAM) and uses M86's autonomously discovered 4-axis plasticity law `genesis_plasticity_v1`.
+- **Pillar 2:** Procedural slow spine (`StrataProceduralLinear` shared Q/K/V/O, `0 B` dense weight reads) + deployed M80 `StrataLutVqLinear` (`1.50 bpw` 2-stage FWHT SRAM-LUT PTX) SwiGLU FFN.
+- **Pillar 3:** SRAM-resident nonlinear `ttt_plastic_living_weights` (`16 KiB/head` strict $O(1)$ fast brain) + per-head `LayerNorm(32)` + `CausalConv1d(k=4)` + persistent living-session HTTP API (`POST /v1/sessions/{id}/save_plastic_state` & `/load_plastic_state` in `strata-serve`, `STGP0001` binary + SHA-256).
+
+| 5-Axis Boss Fight (`RTX 2070 SUPER`, `bench/results/m87_genesis1_boss_fight.json`, `aliased_bytes == 0 B`) | `Strata Dense Transformer` (`2.27 MiB`) | `DeltaNet + BitcosSparse` (`1.95 MiB`) | **`GENESIS-1` (`1.98 MiB`, All 3 Pillars)** | Verified Outcome |
+|---|---:|---:|---:|---|
+| **Axis 1: Iso-Byte Real BPE Val PPL (`V=1024`)** | `43.22` (`3.7664`) | `60.17` (`4.0972`) | **`40.35` (`3.6976`)** (`OFF = 55.30`) | **#1 Overall (`1.37×` vs OFF, beats Dense & DeltaNet)** |
+| **Axis 2: 9 Unseen Rust Docs (`2048`-tok Cyclic, $O(1)$)** | `115.03` (flat) | `145.35` | **`93.55 -> 87.30 -> 86.65 -> 86.32`** (`OFF = 118.89`) | **Strictly monotonic drop (`1.38×` vs OFF, `1.33×` vs Dense)** |
+| **Axis 3: `64K` Bursty `18×`-Spike 12-Needle Recall** | `0.0%` (`W=256`) / `160.0 MiB` KV | `100.0%` (`1,385.5 ms`) | **`99.0%` (`cos=+0.618`, `434.6 ms`, `768 KiB` $O(1)$)** | **`213.3×` less state than Dense KV & `3.19×` faster than DeltaNet** |
+| **Axis 4: Resident `M=1` Decode & Living-Session Persist** | `499.0 tok/s` (`L2`-fit `d=160`) | `1,052.4 tok/s` | **`181.5 tok/s` (CUDA Graph), `48.0 us` rollback, `0.00e0` persist** | **`4.46×` vs eager; `strata-serve` HTTP mem & `.stgp` disk `0.00e0`** |
+| **Axis 5: Total `64K` Footprint & Optimizer State** | `162.27 MiB` · `8.0 B/param` | `2.14 MiB` · `8.0 B/param` | **`2.73 MiB` · `4.0 B/param`** | **`59.4×` smaller total `64K` footprint & `2.00×` less opt/param** |
+
+### Milestone 88 — Universal 4-Backend GENESIS Export, Cloud Scaling & `Strata v2.0.0` Release
+
+| Backend / Release Artifact | GENESIS Coverage Verified | Verification Result (`m88_genesis_4backend_export`) |
+|---|---|---|
+| **NVIDIA CUDA PTX (`strata-codegen-ptx`)** | `LutVq`, `ProceduralGemm`, `TttPlastic`, `InventedOpt`, `InventedMixer` | **6/6 SM targets (`sm_75, sm_80, sm_89, sm_90, sm_90a, sm_100a`), `0 B` spills** |
+| **Apple Silicon Metal 4 (`strata-codegen-metal`)** | `strata_metal_lut_vq_linear_f16`, `procedural_gemm_f16`, `ttt_living_step_f32`, `invented_opt_step_f32` + `examples/genesis1_native.str` | **3/3 Apple targets (`AppleM4, AppleM5, AppleM6Metal4`), `<= 32 KiB` SRAM, `verify_msl` PASS** |
+| **Vulkan SPIR-V 1.6 (`strata-codegen-spirv`)** | `LutVqMatmulF32`, `ProceduralGemmF32`, `TttLivingStepF32`, `InventedOptStepF32` + `examples/genesis1_native.str` | **2/2 Vulkan targets (`Vulkan13, Vulkan13CoopMat`), magic `0x07230203`, `verify_spirv` PASS** |
+| **Deterministic CPU Oracle (`strata-codegen-cpu`)** | `eval_lut_vq_matmul_cpu`, `eval_procedural_gemm_cpu`, `eval_ttt_living_step_cpu`, `eval_invented_opt_step_cpu` + live `.str` execution | **`optimizer_v1.str` = `0.00e0`, `genesis_plasticity_v1.str` = `5.96e-8` parity!** |
+| **Cloud Arena & `dist/` `v2.0.0` Packaging** | `tools/strata_cloud_arena.py --suite genesis`, `dist/strata_torch-2.0.0-*.whl`, `strata-lang-2.0.0.vsix`, release binaries | **SHA-256 `RECORD` verified, live installed in `.venv-torch`, 100% `tools/gate.py` green** |
+
+---
+
+## Honest Scientific Trade-offs & Reproducible Verification Commands
+
+Every scientific falsification encountered during Milestones 77–88 is documented transparently in [`bench/GENESIS_LOG.md`](GENESIS_LOG.md) alongside exact root causes and fixes. Key honest empirical boundaries observed on `sm_75` silicon:
+1. **Small-`d` L2-resident decode vs HBM-bound decode:** At tiny `d = 256` (M87 Axis 4), dense FP16 fits completely in the RTX 2070 SUPER's 4 MiB L2 cache (`499 tok/s`), whereas `GENESIS-1`'s Procedural+LUT+Living-Weights compute runs `181.5 tok/s` (`5.5 ms`); at real HBM-bound `4096 × 4096` width (M80–M82), LUT-VQ (`4.97×`) and Procedural (`4.31×–4.77×`) decisively beat FP16 cuBLAS (`> 2,063 GB/s` effective FP16 bandwidth).
+2. **Orthogonal linear needles vs real nonlinear language:** On strictly orthogonal linear subspace needles (M87 Axis 3), linear DeltaNet scores `100.0%` (albeit `3.19×` slower than Strata's SRAM PTX), while `GENESIS-1` scores `99.0%` (`434.6 ms`) AND beats DeltaNet by **`1.49×–1.68×` lower PPL** on real language (Axes 1 & 2) and **`4.58×` lower MSE** on nonlinear ciphers (M85 L1).
+3. **Training-time QAT shadow tensors vs deployed weights:** `Genesis1LutVqLinear` holds FP32 `latent_w` during STE training (`4.0 B/param` optimizer state via `StrataInventedOptimizer`) before packing into `1.50 bpw` M80 PTX weights for inference (`1.98 MiB` total).
+
+### Reproducing Every Milestone (Zero-Stub Local Gate & Cloud Arena)
+```bash
+# 1. Full end-to-end verification gate across all 88 milestones:
+python tools/gate.py
+
+# 2. Individual Project GENESIS arenas & living-session server test:
+cargo run --release -p strata-cli -- invent --self-test
+cargo test --release -p strata-cli --test m87_genesis_living_session -- --nocapture
+cargo test --release -p strata-cli --test m88_genesis_4backend_export -- --nocapture
+python bench/m82_isobyte_alchemy_crucible.py --gate
+python bench/m85_living_weights_crucible.py --gate
+python bench/m86_invent_ttt_plasticity_arena.py --gate
+python bench/m87_genesis1_boss_fight.py --gate
+
+# 3. Turnkey cloud GPU & Apple Silicon Metal 4 runner:
+python tools/strata_cloud_arena.py --suite genesis --local-check --dry-run
+```

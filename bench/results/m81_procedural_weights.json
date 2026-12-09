@@ -1,6 +1,6 @@
 {
   "milestone": "M81",
-  "timestamp_utc": "2026-12-08T22:23:13Z",
+  "timestamp_utc": "2026-12-09T01:46:27Z",
   "gpu": "NVIDIA GeForce RTX 2070 SUPER",
   "gradcheck_6inputs_pass": true,
   "gradcheck_fwht_pass": true,
@@ -22,75 +22,75 @@
   "decode_4096x4096": {
     "M1": {
       "m": 1,
-      "fp16_cublas_us": 86.118,
-      "procedural_us": 21.656,
-      "speedup_vs_fp16_x": 3.977,
-      "effective_fp16_bw_gbs": 1549.46
+      "fp16_cublas_us": 88.552,
+      "procedural_us": 21.594,
+      "speedup_vs_fp16_x": 4.101,
+      "effective_fp16_bw_gbs": 1553.85
     },
     "M2": {
       "m": 2,
-      "fp16_cublas_us": 94.362,
-      "procedural_us": 25.808,
-      "speedup_vs_fp16_x": 3.656,
-      "effective_fp16_bw_gbs": 1300.18
+      "fp16_cublas_us": 104.986,
+      "procedural_us": 25.875,
+      "speedup_vs_fp16_x": 4.057,
+      "effective_fp16_bw_gbs": 1296.78
     },
     "M4": {
       "m": 4,
-      "fp16_cublas_us": 103.727,
-      "procedural_us": 37.248,
-      "speedup_vs_fp16_x": 2.785,
-      "effective_fp16_bw_gbs": 900.84
+      "fp16_cublas_us": 102.058,
+      "procedural_us": 33.245,
+      "speedup_vs_fp16_x": 3.07,
+      "effective_fp16_bw_gbs": 1009.31
     },
     "M8": {
       "m": 8,
-      "fp16_cublas_us": 108.491,
-      "procedural_us": 57.421,
-      "speedup_vs_fp16_x": 1.889,
-      "effective_fp16_bw_gbs": 584.36
+      "fp16_cublas_us": 97.918,
+      "procedural_us": 54.259,
+      "speedup_vs_fp16_x": 1.805,
+      "effective_fp16_bw_gbs": 618.41
     },
     "M16": {
       "m": 16,
-      "fp16_cublas_us": 102.638,
-      "procedural_us": 96.998,
-      "speedup_vs_fp16_x": 1.058,
-      "effective_fp16_bw_gbs": 345.93
+      "fp16_cublas_us": 112.48,
+      "procedural_us": 99.587,
+      "speedup_vs_fp16_x": 1.129,
+      "effective_fp16_bw_gbs": 336.94
     }
   },
   "decode_4096x4096_ultra_compact_p8r32": {
     "M1": {
       "m": 1,
-      "fp16_cublas_us": 86.118,
-      "procedural_us": 19.985,
-      "speedup_vs_fp16_x": 4.309,
-      "effective_fp16_bw_gbs": 1679.0
+      "fp16_cublas_us": 88.552,
+      "procedural_us": 19.453,
+      "speedup_vs_fp16_x": 4.552,
+      "effective_fp16_bw_gbs": 1724.88
     },
     "M2": {
       "m": 2,
-      "fp16_cublas_us": 94.362,
-      "procedural_us": 22.374,
-      "speedup_vs_fp16_x": 4.217,
-      "effective_fp16_bw_gbs": 1499.68
+      "fp16_cublas_us": 104.986,
+      "procedural_us": 22.372,
+      "speedup_vs_fp16_x": 4.693,
+      "effective_fp16_bw_gbs": 1499.84
     },
     "M4": {
       "m": 4,
-      "fp16_cublas_us": 103.727,
-      "procedural_us": 31.836,
-      "speedup_vs_fp16_x": 3.258,
-      "effective_fp16_bw_gbs": 1053.98
+      "fp16_cublas_us": 102.058,
+      "procedural_us": 26.552,
+      "speedup_vs_fp16_x": 3.844,
+      "effective_fp16_bw_gbs": 1263.74
     },
     "M8": {
       "m": 8,
-      "fp16_cublas_us": 108.491,
-      "procedural_us": 40.017,
-      "speedup_vs_fp16_x": 2.711,
-      "effective_fp16_bw_gbs": 838.51
+      "fp16_cublas_us": 97.918,
+      "procedural_us": 39.745,
+      "speedup_vs_fp16_x": 2.464,
+      "effective_fp16_bw_gbs": 844.25
     },
     "M16": {
       "m": 16,
-      "fp16_cublas_us": 102.638,
-      "procedural_us": 71.322,
-      "speedup_vs_fp16_x": 1.439,
-      "effective_fp16_bw_gbs": 470.47
+      "fp16_cublas_us": 112.48,
+      "procedural_us": 76.288,
+      "speedup_vs_fp16_x": 1.474,
+      "effective_fp16_bw_gbs": 439.84
     }
   },
   "cubin_6arch": {

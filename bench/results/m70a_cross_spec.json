@@ -3,7 +3,7 @@
   "target_model": "Qwen2.5-1.5B-Instruct",
   "draft_model": "Qwen2.5-0.5B-Instruct",
   "parity_100pct": true,
-  "code_refactor": { "standalone_tps": 151.89, "cross_spec_tps": 469.92, "speedup": 3.094, "avg_al": 6.800, "prompt_lookup_steps": 12 },
-  "neural_rust": { "standalone_tps": 205.70, "cross_spec_tps": 193.09, "speedup": 0.939, "avg_al": 1.143 },
-  "creative_prose": { "standalone_tps": 213.80, "cross_spec_tps": 209.50, "ratio": 0.980, "raw_w1_steps": 63 }
+  "code_refactor": { "standalone_tps": 156.21, "cross_spec_tps": 514.88, "speedup": 3.296, "avg_al": 6.800, "prompt_lookup_steps": 12 },
+  "neural_rust": { "standalone_tps": 220.14, "cross_spec_tps": 205.21, "speedup": 0.932, "avg_al": 1.143 },
+  "creative_prose": { "standalone_tps": 225.57, "cross_spec_tps": 223.24, "ratio": 0.990, "raw_w1_steps": 63 }
 }

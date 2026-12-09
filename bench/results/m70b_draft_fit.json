@@ -7,12 +7,12 @@
   "steps": 180,
   "initial_loss": 111.993834,
   "final_loss": 25.684012,
-  "extract_ms": 425.47,
-  "train_ms": 51459.70,
+  "extract_ms": 383.87,
+  "train_ms": 48985.76,
   "exact_greedy_parity": true,
   "acceptance_rate": 0.7067,
   "avg_acceptance_length": 5.818,
-  "standalone_tps": 196.34,
-  "draft_fit_tps": 361.67,
-  "speedup": 1.842
+  "standalone_tps": 208.39,
+  "draft_fit_tps": 386.19,
+  "speedup": 1.853
 }

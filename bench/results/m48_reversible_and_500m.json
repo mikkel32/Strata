@@ -20,15 +20,15 @@
   "convergence_200step": {
     "params_m": 90.24,
     "steps": 200,
-    "fp32_tok_s": 6887.3,
-    "m48_tok_s": 6350.7,
+    "fp32_tok_s": 7213.5,
+    "m48_tok_s": 6461.6,
     "fp32_peak_mib": 1765.5,
     "m48_peak_mib": 1470.8,
     "fp32_opt_mib": 688.5,
     "m48_opt_mib": 174.8,
     "opt_vram_compression": 3.94,
-    "fp32_val_ppl": 1154.85,
-    "m48_val_ppl": 1110.72,
+    "fp32_val_ppl": 1134.69,
+    "m48_val_ppl": 1130.48,
     "muon8_compression": 3.94,
     "subspace_compression": 10.67
   },
@@ -38,9 +38,9 @@
     "steps": 50,
     "peak_vram_gib": 5.327,
     "opt_state_gib": 1.072,
-    "tok_s": 1646.6,
+    "tok_s": 1575.4,
     "loss_step0": 10.4854,
-    "loss_step24": 5.8825,
-    "loss_step49": 5.8839
+    "loss_step24": 5.4441,
+    "loss_step49": 5.6289
   }
 }

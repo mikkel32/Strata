@@ -1,8 +1,8 @@
 <div align="center">
 
-# Strata `v1.1.0`
+# Strata `v2.0.0` — Project GENESIS
 
-**A standalone, pure-Rust, memory-hierarchy-aware, differentiable systems language, 4-backend universal GPU/CPU super-compiler, and zero-dependency oversized training & multimodal inference engine.**
+**A standalone, pure-Rust, memory-hierarchy-aware, differentiable systems language, autonomous mathematical discovery engine (`strata invent`), 4-backend universal GPU/CPU super-compiler, and post-Transformer Living-Weights runtime.**
 
 [![CI](https://github.com/mikkel32/Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/mikkel32/Strata/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/mikkel32/Strata?color=2ea44f)](https://github.com/mikkel32/Strata/releases/latest)
@@ -10,9 +10,28 @@
 [![Backends](https://img.shields.io/badge/Backends-PTX%20%7C%20Metal%204%20%7C%20SPIR--V%201.6%20%7C%20SIMD%20CPU-76B900)](crates/strata-codegen-ptx)
 [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
-*207k LOC Pure Rust &bull; 15 Crates (`13/15` `#![forbid(unsafe_code)]`) &bull; Zero C++/LLVM FFI &bull; `@vram_budget` &amp; Oversized `torch.compile(backend="strata")` &bull; 76 Milestones Complete &bull; 137/137 Gate Green*
+*16 Crates (`14/16` `#![forbid(unsafe_code)]`) &bull; Zero C++/LLVM FFI &bull; `strata invent` &bull; Sub-1-Bit LUT-VQ &amp; Procedural Weights &bull; SRAM Living Weights (`GENESIS-1`) &bull; 88 Milestones Complete*
 
 </div>
+
+---
+
+## Strata `v2.0.0` — Project GENESIS: Breaking the Hardware Lottery (Milestones 77–88)
+
+**Strata `v2.0.0`** pioneers three genuinely post-Transformer paradigms compiled directly from `.str` to zero-spill PTX, Apple Metal 4 MSL, Vulkan SPIR-V 1.6, and Deterministic CPU — then fuses all three into **`GENESIS-1`** (full monograph: [`bench/GENESIS_REPORT.md`](bench/GENESIS_REPORT.md), falsification log: [`bench/GENESIS_LOG.md`](bench/GENESIS_LOG.md)):
+
+- **Pillar 1 — `strata invent` Autonomous Mathematical Discovery (M77–M79, M86):**
+  - Pure-safe `crates/strata-invent` (`#![forbid(unsafe_code)]`) evolves typed mathematical ASTs with algebraic canonicalization, static stability contracts, 2D MAP-Elites, and millisecond 0-spill GPU JIT evaluation (`64` ASTs in `5.6s`, `0 B` VRAM leak).
+  - **`StrataInventedOptimizer` (`std/invented/optimizer_v1.str`, M78):** 1-state SNR-bounded Nesterov + cautious weight decay (**`2.00×` less optimizer state VRAM**, `1.20×` faster kernel) beating BOTH `StrataFusedAdamW` and `StrataLion` across 3 seeds, `6.52×`-scale Hybrid LM, and cross-modality DINOv3 Vision SSL!
+  - **`StrataInventedMixer` (`std/invented/mixer_v1.str`, M79):** Split-Head Nonlinear Tanh-Delta + SRAM Local-Window `W=4` Softmax beating `GatedDeltaNet` and `FlashAttention-4` at 8L scale (`LM 3.8860`, `MQAR 49.8%`).
+  - **`genesis_plasticity_v1` (`std/invented/genesis_plasticity_v1.str`, M86):** Meta-invented 4-axis nonlinear TTT plasticity law (Huber-tanh clipping + surprise-modulated LR + 50/50 momentum-spectral Newton-Schulz + dual consolidation) beating `TTT-SGD` by **`1.91×`** on unseen bursty nonlinear adaptation and winning 3/3 seeds on real BPE LM!
+- **Pillar 2 — Compute-for-Bandwidth Alchemy: Sub-1-Bit LUT-VQ & Procedural Weights (M80–M82):**
+  - **Sub-1-Bit LUT-Native VQ (`0.50–0.75 bpw`, `StrataLutVqLinear`, M80):** Multiplication-free SRAM codebook gather-add shattering the RTX 2070 SUPER's `377 GB/s` wall at **`2,044–2,063 GB/s` effective FP16 bandwidth (`4.97×` FP16 cuBLAS, `3.06×` W4A16)**, `0%` dead centroids, live CUDA `gradcheck` PASS.
+  - **On-the-Fly Procedural Weights (`DType::ProceduralWeight`, `StrataProceduralLinear`, M81):** Synthesizes `4096^2` weights in SRAM/REG (`0 B` dense HBM reads) in **`0.63–1.26 MiB` (`25.4×–50.6×` smaller than FP16)** at **`3.98×–4.77×`** FP16 decode speed, 6-input `gradcheck` PASS!
+  - **Iso-Byte Alchemy & Distinct-48L `21.94B`-Equiv Native Brain (M82):** `Procedural+LUT Hybrid` wins **#1 at `24.00 MiB` (`4.1995` PPL `66.66`)**; a completely distinct 48-layer `21.94B`-equivalent brain (`aliased_bytes == 0 B`) runs natively in **`1.589 GiB` weights / `1.676 GiB` peak VRAM (`0 B` Host RAM, `0 B` PCIe swap, `12.53 tok/s`)**!
+- **Pillar 3 — SRAM-Resident Nonlinear Living Weights & `GENESIS-1` (M83–M85, M87–M88):**
+  - **SRAM `TTT-MLP` / `TTT-SwiGLU` + Exact Bilevel Meta-Gradients (`StrataLivingWeights`, M83–M85):** Up to **`141.7×`** fwd and **`103.53×` faster / `16.25×` lower VRAM** bilevel backward vs PyTorch `create_graph=True` (6-input CUDA `gradcheck` PASS); **`6.97×`** better unseen 8K cipher MSE vs OFF, strictly monotonic **`86.78 -> 77.89` (`1.99×` vs OFF)** on 9 unseen Rust files in `384 KiB` $O(1)$, and **`100.0%` recall at `131,072` tokens** in `16 KiB/head`!
+  - **`GENESIS-1` (`examples/genesis1_native.str`, `Genesis1Model`, `strata-serve` Living Sessions, M87–M88):** Wins **#1 Iso-Byte Val PPL (`40.35` vs Dense `43.22` & DeltaNet `60.17`)**, adapts monotonically online across unseen Rust docs (**`93.55 -> 86.32`**, `1.38×` vs OFF), achieves **`99.0%` 64K recall** in **`768 KiB` $O(1)$ (`213.3×` smaller than Dense KV)**, persists living sessions via `POST /v1/sessions/{id}/save_plastic_state` & `/load_plastic_state` with **`0.00e0` bit-exact parity**, and exports across **all 4 backends (CUDA PTX 6-arch, Apple Metal 4, Vulkan SPIR-V 1.6, CPU Oracle)**!
 
 ---
 

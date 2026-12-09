@@ -1,7 +1,7 @@
 {
   "milestone": "M78",
   "gpu": "NVIDIA GeForce RTX 2070 SUPER",
-  "elapsed_secs": 85.43,
+  "elapsed_secs": 82.08,
   "corpus": {
     "vocab_size": 1024,
     "train_tokens": 223286,
@@ -13,13 +13,13 @@
     "unique_equations_evaluated": 160,
     "duplicates_skipped": 26,
     "healthy_equations": 160,
-    "elapsed_secs": 35.737,
+    "elapsed_secs": 33.396,
     "adamw_val_loss": 5.43587,
     "top5": [
       {
         "rank": 1,
         "val_loss": 5.08702,
-        "ipj": 1.7752,
+        "ipj": 1.8592,
         "state_mib": 7.139,
         "modes": [
           0,
@@ -30,22 +30,22 @@
           1
         ],
         "params": [
-          0.9,
-          0.995,
-          0.644,
+          0.9000000357627869,
+          0.9950000643730164,
+          0.6440000534057617,
           0.0,
-          1.51,
-          0.315,
-          0.445,
-          0.0
+          1.5100001096725464,
+          0.3150000274181366,
+          0.445000022649765,
+          9.99999993922529e-09
         ],
         "hash_hex": "b16a860078c0fcc656c1355e7bb051ac",
         "formula": "2-state(m,v) | grad_diff + hybrid_belief_sign + cautious_soft + no_trust + cautious_wd (b1=0.900, b2=0.995, bl=0.64, tr=0.00, c_hi=1.51, c_lo=0.32, gd=0.45)"
       },
       {
         "rank": 2,
-        "val_loss": 5.09072,
-        "ipj": 1.7476,
+        "val_loss": 5.09076,
+        "ipj": 1.7866,
         "state_mib": 7.139,
         "modes": [
           0,
@@ -56,14 +56,14 @@
           0
         ],
         "params": [
-          0.9,
-          0.99,
+          0.9000000357627869,
+          0.9900000691413879,
           0.0,
-          3.5,
-          1.45,
+          3.500000238418579,
+          1.4500000476837158,
           0.0,
-          0.374,
-          0.0
+          0.37400001287460327,
+          9.99999993922529e-09
         ],
         "hash_hex": "e568c75734e7c9b223df15713bb051ac",
         "formula": "2-state(m,v) | grad_diff + belief_rms + cautious_hard + tanh_trust + decoupled_wd (b1=0.900, b2=0.990, bl=0.00, tr=3.50, c_hi=1.45, c_lo=0.00, gd=0.37)"
@@ -71,7 +71,7 @@
       {
         "rank": 3,
         "val_loss": 5.1014,
-        "ipj": 1.6761,
+        "ipj": 1.7071,
         "state_mib": 7.139,
         "modes": [
           0,
@@ -82,14 +82,14 @@
           2
         ],
         "params": [
-          0.9,
-          0.98,
+          0.9000000357627869,
+          0.9800000190734863,
           0.0,
           0.0,
-          1.45,
-          0.22,
+          1.4500000476837158,
+          0.2200000137090683,
           0.25,
-          0.0
+          9.99999993922529e-09
         ],
         "hash_hex": "f0c7bacdcea57f20593a30de3bb051ac",
         "formula": "2-state(m,v) | grad_diff + belief_rms + cautious_floor + no_trust + asym_wd (b1=0.900, b2=0.980, bl=0.00, tr=0.00, c_hi=1.45, c_lo=0.22, gd=0.25)"
@@ -97,7 +97,7 @@
       {
         "rank": 4,
         "val_loss": 5.11558,
-        "ipj": 1.6574,
+        "ipj": 1.7039,
         "state_mib": 7.139,
         "modes": [
           0,
@@ -108,22 +108,22 @@
           1
         ],
         "params": [
-          0.9,
-          0.98,
+          0.9000000357627869,
+          0.9800000190734863,
           0.0,
-          2.919,
-          1.45,
-          0.22,
+          2.9190001487731934,
+          1.4500000476837158,
+          0.2200000137090683,
           0.25,
-          0.0
+          9.99999993922529e-09
         ],
         "hash_hex": "7038454e920a2cf49e59a1703bb051ac",
         "formula": "2-state(m,v) | grad_diff + belief_rms + cautious_floor + hard_clip + cautious_wd (b1=0.900, b2=0.980, bl=0.00, tr=2.92, c_hi=1.45, c_lo=0.22, gd=0.25)"
       },
       {
         "rank": 5,
-        "val_loss": 5.11589,
-        "ipj": 1.6978,
+        "val_loss": 5.11588,
+        "ipj": 1.7325,
         "state_mib": 7.139,
         "modes": [
           0,
@@ -134,14 +134,14 @@
           0
         ],
         "params": [
-          0.9,
-          0.98,
+          0.9000000357627869,
+          0.9800000190734863,
           0.0,
           0.0,
-          1.238,
-          0.387,
+          1.2380000352859497,
+          0.38700002431869507,
           0.25,
-          0.0
+          9.99999993922529e-09
         ],
         "hash_hex": "02764027cfaa85eea1879564bbb051ac",
         "formula": "2-state(m,v) | grad_diff + belief_rms + cautious_floor + no_trust + decoupled_wd (b1=0.900, b2=0.980, bl=0.00, tr=0.00, c_hi=1.24, c_lo=0.39, gd=0.25)"
@@ -153,17 +153,17 @@
       "label": "StrataFusedAdamW",
       "best_lr": 0.006,
       "best_lr_mult": 2.0,
-      "mean_val_loss": 4.93411,
+      "mean_val_loss": 4.93456,
       "per_seed_val_loss": [
-        4.93137,
-        4.96022,
-        4.91073
+        4.93141,
+        4.96145,
+        4.91082
       ],
-      "mean_wall_secs": 0.424,
+      "mean_wall_secs": 0.3856,
       "lr_grid": {
         "0.00150": 5.47658,
         "0.00300": 5.21737,
-        "0.00600": 4.93411
+        "0.00600": 4.93456
       },
       "modes": null,
       "params": null
@@ -178,7 +178,7 @@
         5.15084,
         4.97177
       ],
-      "mean_wall_secs": 0.4201,
+      "mean_wall_secs": 0.4009,
       "lr_grid": {
         "0.00060": 5.70169,
         "0.00120": 5.37005,
@@ -192,17 +192,17 @@
         "label": "Elite#3",
         "best_lr": 0.0036,
         "best_lr_mult": 2.0,
-        "mean_val_loss": 4.78513,
+        "mean_val_loss": 4.7858,
         "per_seed_val_loss": [
           4.72292,
           4.85934,
-          4.77314
+          4.77514
         ],
-        "mean_wall_secs": 0.424,
+        "mean_wall_secs": 0.3926,
         "lr_grid": {
-          "0.00090": 5.43543,
+          "0.00090": 5.43542,
           "0.00180": 5.14019,
-          "0.00360": 4.78513
+          "0.00360": 4.7858
         },
         "modes": [
           1,
@@ -229,17 +229,17 @@
         "label": "Elite#1",
         "best_lr": 0.003,
         "best_lr_mult": 1.0,
-        "mean_val_loss": 4.85735,
+        "mean_val_loss": 4.85736,
         "per_seed_val_loss": [
-          4.81915,
+          4.81916,
           4.93761,
-          4.81529
+          4.81531
         ],
-        "mean_wall_secs": 0.4112,
+        "mean_wall_secs": 0.3953,
         "lr_grid": {
-          "0.00150": 5.18713,
-          "0.00300": 4.85735,
-          "0.00600": 5.03811
+          "0.00150": 5.18712,
+          "0.00300": 4.85736,
+          "0.00600": 4.96804
         },
         "modes": [
           0,
@@ -266,17 +266,17 @@
         "label": "Elite#2",
         "best_lr": 0.003,
         "best_lr_mult": 1.0,
-        "mean_val_loss": 4.88291,
+        "mean_val_loss": 4.88284,
         "per_seed_val_loss": [
           4.80335,
           4.95085,
-          4.89454
+          4.89431
         ],
-        "mean_wall_secs": 0.4186,
+        "mean_wall_secs": 0.3928,
         "lr_grid": {
           "0.00150": 5.1626,
-          "0.00300": 4.88291,
-          "0.00600": 4.9828
+          "0.00300": 4.88284,
+          "0.00600": 4.97923
         },
         "modes": [
           0,
@@ -308,44 +308,44 @@
     "per_optimizer": {
       "StrataFusedAdamW": {
         "lr": 0.004242,
-        "mean_val_loss": 3.73927,
+        "mean_val_loss": 3.73936,
         "per_seed_val_loss": [
-          3.75437,
-          3.72565,
-          3.73779
+          3.75483,
+          3.72606,
+          3.73721
         ],
-        "mean_loss_drop": 3.35403,
-        "mean_wall_secs": 1.5975,
-        "val_loss_drop_per_sec": 2.0996,
-        "opt_step_ms": 1.056,
+        "mean_loss_drop": 3.35393,
+        "mean_wall_secs": 1.5539,
+        "val_loss_drop_per_sec": 2.1585,
+        "opt_step_ms": 1.0568,
         "state_mib": 46.551
       },
       "StrataLion": {
         "lr": 0.001697,
-        "mean_val_loss": 3.75819,
+        "mean_val_loss": 3.75816,
         "per_seed_val_loss": [
-          3.75599,
-          3.73959,
+          3.75591,
+          3.73961,
           3.77897
         ],
-        "mean_loss_drop": 3.33511,
-        "mean_wall_secs": 1.5806,
-        "val_loss_drop_per_sec": 2.11,
-        "opt_step_ms": 0.8725,
+        "mean_loss_drop": 3.33513,
+        "mean_wall_secs": 1.533,
+        "val_loss_drop_per_sec": 2.1756,
+        "opt_step_ms": 0.8618,
         "state_mib": 23.275
       },
       "StrataInventedOptimizer": {
         "lr": 0.002545,
-        "mean_val_loss": 3.69642,
+        "mean_val_loss": 3.69364,
         "per_seed_val_loss": [
-          3.68833,
-          3.68292,
-          3.71801
+          3.68341,
+          3.68227,
+          3.71525
         ],
-        "mean_loss_drop": 3.39688,
-        "mean_wall_secs": 1.5833,
-        "val_loss_drop_per_sec": 2.1455,
-        "opt_step_ms": 0.8818,
+        "mean_loss_drop": 3.39965,
+        "mean_wall_secs": 1.5322,
+        "val_loss_drop_per_sec": 2.2187,
+        "opt_step_ms": 0.8708,
         "state_mib": 23.275
       }
     }
@@ -356,24 +356,24 @@
       "best_lr": 0.004,
       "final_ssl_val_loss": 4.50839,
       "loss_drop": 0.83862,
-      "wall_secs": 0.9994,
-      "loss_drop_per_sec": 0.8391,
+      "wall_secs": 0.9449,
+      "loss_drop_per_sec": 0.8875,
       "nans": 0
     },
     "StrataLion": {
       "best_lr": 0.002,
       "final_ssl_val_loss": 4.43282,
       "loss_drop": 0.91419,
-      "wall_secs": 0.9919,
-      "loss_drop_per_sec": 0.9216,
+      "wall_secs": 0.9563,
+      "loss_drop_per_sec": 0.9559,
       "nans": 0
     },
     "StrataInventedOptimizer": {
       "best_lr": 0.002,
       "final_ssl_val_loss": 4.3772,
       "loss_drop": 0.96981,
-      "wall_secs": 0.982,
-      "loss_drop_per_sec": 0.9876,
+      "wall_secs": 0.9295,
+      "loss_drop_per_sec": 1.0434,
       "nans": 0
     }
   },
@@ -387,14 +387,14 @@
       1
     ],
     "params": [
-      0.88,
+      0.8800000548362732,
       0.0,
-      0.35,
-      3.29,
-      1.462,
-      0.101,
+      0.3500000238418579,
+      3.2900002002716064,
+      1.4620000123977661,
+      0.10100000351667404,
       0.0,
-      0.0
+      9.99999993922529e-09
     ],
     "formula": "1-state(m) | nesterov + self_rms_1s + cautious_floor + hard_clip + cautious_wd (b1=0.880, b2=0.000, bl=0.35, tr=3.29, c_hi=1.46, c_lo=0.10, gd=0.00)",
     "hash_hex": "07a5e37036820b952e2c5bfb5bb051ac",

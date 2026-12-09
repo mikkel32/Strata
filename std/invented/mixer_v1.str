@@ -1,6 +1,6 @@
 // Auto-synthesized by `strata invent --mode block` (Milestone 79)
-// Formula: tanh_delta | l2 + conv4+local_attn4 + silu_rms (bmax=1.25, c=1.25, surp=0.00, skip=0.00, loc=0.55, db=4.20)
-// CanonicalHash: 288b981b028c21177c7dde5cf0450504
+// Formula: tanh_delta | l2 + conv4+local_attn4 + silu_rms (bmax=1.15, c=1.25, surp=0.00, skip=0.00, loc=0.55, db=4.20)
+// CanonicalHash: 7eca2ee07d05042bb1feac9a0e450504
 fn invented_mixer_step(
     q_hbm: Tensor<f32, [1, 32], HBM>,
     k_hbm: Tensor<f32, [1, 32], HBM>,

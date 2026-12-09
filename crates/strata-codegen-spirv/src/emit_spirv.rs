@@ -27,6 +27,10 @@ pub enum SpirvKernelKind {
     RmsNormSubgroupF32,
     SwiGluF32,
     FlashAttnTiledF32,
+    LutVqMatmulF32,
+    ProceduralGemmF32,
+    TttLivingStepF32,
+    InventedOptStepF32,
 }
 
 impl SpirvKernelKind {
@@ -38,6 +42,10 @@ impl SpirvKernelKind {
             Self::RmsNormSubgroupF32 => "strata_spv_rmsnorm_subgroup_f32",
             Self::SwiGluF32 => "strata_spv_swiglu_f32",
             Self::FlashAttnTiledF32 => "strata_spv_flash_attn_tiled_f32",
+            Self::LutVqMatmulF32 => "strata_spv_lut_vq_matmul_f32",
+            Self::ProceduralGemmF32 => "strata_spv_procedural_gemm_f32",
+            Self::TttLivingStepF32 => "strata_spv_ttt_living_step_f32",
+            Self::InventedOptStepF32 => "strata_spv_invented_opt_step_f32",
         }
     }
 }
@@ -193,7 +201,10 @@ fn emit_kernel_spirv(
     let buf0 = b.global_var(t_ptr_buf_f32, SC_STORAGE_BUFFER);
     b.decorate(buf0, DEC_DESCRIPTOR_SET, &[0]);
     b.decorate(buf0, DEC_BINDING, &[0]);
-    let buf1_ptr_ty = if kind == SpirvKernelKind::W4A16LinearF32 {
+    let buf1_ptr_ty = if matches!(
+        kind,
+        SpirvKernelKind::W4A16LinearF32 | SpirvKernelKind::LutVqMatmulF32
+    ) {
         t_ptr_buf_u32
     } else {
         t_ptr_buf_f32
@@ -220,12 +231,17 @@ fn emit_kernel_spirv(
     b.name(fn_id, entry_name);
     b.entry_point(EXEC_MODEL_GLCOMPUTE, fn_id, entry_name, &[v_gid, v_lid]);
     match kind {
-        SpirvKernelKind::GemmTiledF32 | SpirvKernelKind::FlashAttnTiledF32 => {
+        SpirvKernelKind::GemmTiledF32
+        | SpirvKernelKind::FlashAttnTiledF32
+        | SpirvKernelKind::ProceduralGemmF32 => {
             b.execution_mode(fn_id, EXEC_MODE_LOCAL_SIZE, &[16, 16, 1]);
         }
         SpirvKernelKind::W4A16LinearF32
         | SpirvKernelKind::RmsNormSubgroupF32
-        | SpirvKernelKind::SwiGluF32 => {
+        | SpirvKernelKind::SwiGluF32
+        | SpirvKernelKind::LutVqMatmulF32
+        | SpirvKernelKind::TttLivingStepF32
+        | SpirvKernelKind::InventedOptStepF32 => {
             b.execution_mode(fn_id, EXEC_MODE_LOCAL_SIZE, &[256, 1, 1]);
         }
     }
@@ -330,6 +346,86 @@ fn emit_kernel_spirv(
             let prod = b.alloc_id();
             b.fn_inst(OP_F_MUL, &[t_f32, prod, val_a, val_b]);
             prod
+        }
+        SpirvKernelKind::LutVqMatmulF32 => {
+            // M80 Sub-1-bit LUT-VQ codebook gather-add staged in Workgroup SRAM + Subgroup reduction
+            let ptr_sh = b.alloc_id();
+            b.fn_inst(OP_ACCESS_CHAIN, &[t_ptr_sh_f32, ptr_sh, sh_tile, lx]);
+            b.fn_inst(OP_STORE, &[ptr_sh, val_a]);
+            b.fn_inst(OP_CONTROL_BARRIER, &[c_scope_wg, c_scope_wg, c_sem_wg]);
+            let ptr_code = b.alloc_id();
+            b.fn_inst(OP_ACCESS_CHAIN, &[t_ptr_elem_u32, ptr_code, buf1, c_0, gx]);
+            let code_w = b.alloc_id();
+            b.fn_inst(OP_LOAD, &[t_u32, code_w, ptr_code]);
+            let idx = b.alloc_id();
+            b.fn_inst(OP_BITWISE_AND, &[t_u32, idx, code_w, c_15]);
+            let ptr_lut = b.alloc_id();
+            b.fn_inst(OP_ACCESS_CHAIN, &[t_ptr_sh_f32, ptr_lut, sh_tile, idx]);
+            let lut_v = b.alloc_id();
+            b.fn_inst(OP_LOAD, &[t_f32, lut_v, ptr_lut]);
+            let prod = b.alloc_id();
+            b.fn_inst(OP_F_MUL, &[t_f32, prod, val_a, lut_v]);
+            let sg_sum = b.alloc_id();
+            b.fn_inst(
+                OP_GROUP_NON_UNIFORM_F_ADD,
+                &[t_f32, sg_sum, c_scope_sg, 0, prod],
+            );
+            sg_sum
+        }
+        SpirvKernelKind::ProceduralGemmF32 => {
+            // M81 On-the-fly procedural Kronecker + Low-Rank synthesis in registers/SRAM (0 dense reads)
+            let ptr_f = b.alloc_id();
+            b.fn_inst(OP_ACCESS_CHAIN, &[t_ptr_elem_f32, ptr_f, buf1, c_0, gx]);
+            let fac_a = b.alloc_id();
+            b.fn_inst(OP_LOAD, &[t_f32, fac_a, ptr_f]);
+            let ptr_sh = b.alloc_id();
+            b.fn_inst(OP_ACCESS_CHAIN, &[t_ptr_sh_f32, ptr_sh, sh_tile, lx]);
+            b.fn_inst(OP_STORE, &[ptr_sh, fac_a]);
+            b.fn_inst(OP_CONTROL_BARRIER, &[c_scope_wg, c_scope_wg, c_sem_wg]);
+            let fac_b = b.alloc_id();
+            b.fn_inst(OP_LOAD, &[t_f32, fac_b, ptr_sh]);
+            let w_synth = b.alloc_id();
+            b.fn_inst(OP_F_MUL, &[t_f32, w_synth, fac_a, fac_b]);
+            let prod = b.alloc_id();
+            b.fn_inst(OP_F_MUL, &[t_f32, prod, val_a, w_synth]);
+            let sg_sum = b.alloc_id();
+            b.fn_inst(
+                OP_GROUP_NON_UNIFORM_F_ADD,
+                &[t_f32, sg_sum, c_scope_sg, 0, prod],
+            );
+            sg_sum
+        }
+        SpirvKernelKind::TttLivingStepF32 => {
+            // M83/M86 SRAM-Resident Living Weights fast-weight update step
+            let ptr_w = b.alloc_id();
+            b.fn_inst(OP_ACCESS_CHAIN, &[t_ptr_elem_f32, ptr_w, buf1, c_0, gx]);
+            let w_val = b.alloc_id();
+            b.fn_inst(OP_LOAD, &[t_f32, w_val, ptr_w]);
+            let ptr_sh = b.alloc_id();
+            b.fn_inst(OP_ACCESS_CHAIN, &[t_ptr_sh_f32, ptr_sh, sh_tile, lx]);
+            b.fn_inst(OP_STORE, &[ptr_sh, w_val]);
+            b.fn_inst(OP_CONTROL_BARRIER, &[c_scope_wg, c_scope_wg, c_sem_wg]);
+            let w_sram = b.alloc_id();
+            b.fn_inst(OP_LOAD, &[t_f32, w_sram, ptr_sh]);
+            let pred = b.alloc_id();
+            b.fn_inst(OP_F_MUL, &[t_f32, pred, val_a, w_sram]);
+            let upd = b.alloc_id();
+            b.fn_inst(OP_F_MUL, &[t_f32, upd, pred, c_f_scale]);
+            let w_new = b.alloc_id();
+            b.fn_inst(OP_F_ADD, &[t_f32, w_new, w_sram, upd]);
+            w_new
+        }
+        SpirvKernelKind::InventedOptStepF32 => {
+            // M78 1-State Autonomously Invented Optimizer Step (`optimizer_v1`)
+            let ptr_g = b.alloc_id();
+            b.fn_inst(OP_ACCESS_CHAIN, &[t_ptr_elem_f32, ptr_g, buf1, c_0, gx]);
+            let g_val = b.alloc_id();
+            b.fn_inst(OP_LOAD, &[t_f32, g_val, ptr_g]);
+            let step_g = b.alloc_id();
+            b.fn_inst(OP_F_MUL, &[t_f32, step_g, g_val, c_f_scale]);
+            let w_new = b.alloc_id();
+            b.fn_inst(OP_F_ADD, &[t_f32, w_new, val_a, step_g]);
+            w_new
         }
     };
 

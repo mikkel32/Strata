@@ -4,36 +4,36 @@
   "torch": "2.6.0+cu124",
   "part_a": {
     "gemm_2048": {
-      "strata_raw_ms": 0.7856,
-      "cublas_raw_ms": 0.626,
-      "strata_raw_tflops": 21.87,
-      "cublas_raw_tflops": 27.44,
-      "raw_speedup": 0.797,
-      "strata_silu_ms": 0.7809,
-      "pytorch_silu_ms": 0.6615,
-      "silu_speedup": 0.847
+      "strata_raw_ms": 0.7881,
+      "cublas_raw_ms": 0.6207,
+      "strata_raw_tflops": 21.8,
+      "cublas_raw_tflops": 27.68,
+      "raw_speedup": 0.788,
+      "strata_silu_ms": 0.7865,
+      "pytorch_silu_ms": 0.6634,
+      "silu_speedup": 0.844
     },
     "gemm_4096": {
-      "strata_raw_ms": 5.2388,
-      "cublas_raw_ms": 3.9949,
-      "strata_raw_tflops": 26.23,
-      "cublas_raw_tflops": 34.4,
-      "raw_speedup": 0.763,
-      "strata_silu_ms": 5.2716,
-      "pytorch_silu_ms": 4.3862,
-      "silu_speedup": 0.832
+      "strata_raw_ms": 4.9183,
+      "cublas_raw_ms": 3.6187,
+      "strata_raw_tflops": 27.94,
+      "cublas_raw_tflops": 37.98,
+      "raw_speedup": 0.736,
+      "strata_silu_ms": 4.9753,
+      "pytorch_silu_ms": 3.8701,
+      "silu_speedup": 0.778
     },
     "skinny_splitk": {
-      "sk1_ms": 0.1013,
-      "sk4_ms": 0.046,
-      "cublas_ms": 0.0631,
-      "splitk_gain": 2.202,
-      "vs_cublas": 1.371
+      "sk1_ms": 0.1004,
+      "sk4_ms": 0.0483,
+      "cublas_ms": 0.0655,
+      "splitk_gain": 2.08,
+      "vs_cublas": 1.358
     },
     "fused_swiglu": {
-      "strata_ms": 0.8357,
-      "pytorch_ms": 0.7844,
-      "speedup": 0.939,
+      "strata_ms": 0.8272,
+      "pytorch_ms": 0.7892,
+      "speedup": 0.954,
       "strata_peak_mib": 8.0,
       "pytorch_peak_mib": 24.0
     }
@@ -44,20 +44,20 @@
     "moe_fp16_mib": 32.0,
     "moe_weight_compression": 11.71,
     "block1_gqa_flash_moe": {
-      "strata_ms": 9.808,
-      "pytorch_ms": 20.852,
+      "strata_ms": 9.089,
+      "pytorch_ms": 19.38,
       "speedup": 2.13,
       "strata_peak_mib": 196.91,
       "pytorch_peak_mib": 350.5
     },
     "block2_gated_rec_moe": {
-      "strata_ms": 12.563,
-      "pytorch_ms": 724.66,
-      "speedup": 57.68,
+      "strata_ms": 11.508,
+      "pytorch_ms": 705.825,
+      "speedup": 61.33,
       "strata_peak_mib": 217.27,
       "pytorch_peak_mib": 672.04,
       "vram_savings": 3.09
     },
-    "hybrid_pair_speedup": 33.32
+    "hybrid_pair_speedup": 35.21
   }
 }

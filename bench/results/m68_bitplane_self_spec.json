@@ -1,5 +1,5 @@
 {
   "milestone": "M68",
-  "real_qwen2_5_1_5b_bitplane": { "parity_100pct": true, "max_grid_err": 0.0, "avg_acceptance_length": 4.600, "avg_speedup_vs_m1_stream": 2.139, "exact_stream_tps": 19.16, "bitplane_spec_tps": 37.69, "vram_base_mib": 624.75, "host_residual_mib": 624.75, "aliased_bytes": 0 },
-  "oversized_32l_4096sq": { "aliased_bytes": 0, "vram_base_mib": 192.00, "host_residual_mib": 256.00, "naive_pcie_ms_tok": 88.919, "bitplane_spec_ms_tok": 12.438, "speedup_vs_naive_pcie": 7.149, "acceptance_length": 4.600, "max_abs_parity_err": 0.000000 }
+  "real_qwen2_5_1_5b_bitplane": { "parity_100pct": true, "max_grid_err": 0.0, "avg_acceptance_length": 4.600, "avg_speedup_vs_m1_stream": 2.303, "exact_stream_tps": 19.26, "bitplane_spec_tps": 40.08, "vram_base_mib": 624.75, "host_residual_mib": 624.75, "aliased_bytes": 0 },
+  "oversized_32l_4096sq": { "aliased_bytes": 0, "vram_base_mib": 192.00, "host_residual_mib": 256.00, "naive_pcie_ms_tok": 89.162, "bitplane_spec_ms_tok": 11.521, "speedup_vs_naive_pcie": 7.739, "acceptance_length": 4.600, "max_abs_parity_err": 0.000000 }
 }
