@@ -1,0 +1,1069 @@
+{
+  "gpu": "NVIDIA L4",
+  "sm": "sm_89",
+  "data": {
+    "train_path": "/content/shards/train_50000000.bin",
+    "val_fw_path": "/content/shards/val_fineweb_262144.bin",
+    "val_code_path": "/content/shards/val_code_262144.bin",
+    "train_tokens": 49995776,
+    "val_fw_tokens": 262144,
+    "val_code_tokens": 262144,
+    "fineweb_docs": 35865,
+    "code_source": "codeparrot/codeparrot-clean-valid",
+    "build_s": 43.15
+  },
+  "rungs": {
+    "scale1_micro": {
+      "genesis1": {
+        "contender": "GENESIS-1",
+        "serialized_mib": 6.087,
+        "host_engram_mib": 0.0,
+        "virtual_params_m": 25.5,
+        "optimizer_state_mib": 78.04,
+        "peak_vram_mib": 3482.4,
+        "aliased_bytes": 0,
+        "steps": 193,
+        "tokens_seen": 1581056,
+        "wall_s": 97.98,
+        "tok_s": 16136.9,
+        "val_fw_nll": 7.1306,
+        "val_fw_ppl": 1249.6,
+        "val_code_nll": 4.4967,
+        "val_code_ppl": 89.72,
+        "val_mix_nll": 6.4721,
+        "val_mix_ppl": 646.84,
+        "val_fw_ppl_plasticity_off": 1254.89,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.222
+          ],
+          [
+            50,
+            8.0461
+          ],
+          [
+            100,
+            6.8974
+          ],
+          [
+            150,
+            6.2234
+          ]
+        ]
+      },
+      "genesis2_engram": {
+        "contender": "GENESIS-2 (+Engram)",
+        "serialized_mib": 6.651,
+        "host_engram_mib": 64.0,
+        "virtual_params_m": 25.5,
+        "optimizer_state_mib": 79.17,
+        "peak_vram_mib": 3510.3,
+        "aliased_bytes": 0,
+        "steps": 181,
+        "tokens_seen": 1482752,
+        "wall_s": 97.99,
+        "tok_s": 15132.3,
+        "val_fw_nll": 7.1256,
+        "val_fw_ppl": 1243.37,
+        "val_code_nll": 4.4231,
+        "val_code_ppl": 83.35,
+        "val_mix_nll": 6.45,
+        "val_mix_ppl": 632.67,
+        "val_fw_ppl_plasticity_off": 1292.47,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.2189
+          ],
+          [
+            50,
+            7.7028
+          ],
+          [
+            100,
+            6.5271
+          ],
+          [
+            150,
+            6.2707
+          ]
+        ]
+      },
+      "dense_transformer": {
+        "contender": "Dense Transformer",
+        "serialized_mib": 6.073,
+        "host_engram_mib": 0.0,
+        "virtual_params_m": 5.48,
+        "optimizer_state_mib": 41.93,
+        "peak_vram_mib": 953.1,
+        "aliased_bytes": 0,
+        "steps": 803,
+        "tokens_seen": 6578176,
+        "wall_s": 97.51,
+        "tok_s": 67464.1,
+        "val_fw_nll": 5.8946,
+        "val_fw_ppl": 363.09,
+        "val_code_nll": 3.3049,
+        "val_code_ppl": 27.25,
+        "val_mix_nll": 5.2472,
+        "val_mix_ppl": 190.04,
+        "val_fw_ppl_plasticity_off": null,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            9.7781
+          ],
+          [
+            50,
+            7.0896
+          ],
+          [
+            100,
+            5.8033
+          ],
+          [
+            150,
+            5.8087
+          ],
+          [
+            200,
+            6.4071
+          ],
+          [
+            250,
+            6.0077
+          ],
+          [
+            300,
+            5.6599
+          ],
+          [
+            350,
+            5.529
+          ],
+          [
+            400,
+            5.72
+          ],
+          [
+            450,
+            5.6662
+          ],
+          [
+            500,
+            5.8078
+          ],
+          [
+            550,
+            5.114
+          ],
+          [
+            600,
+            4.9675
+          ],
+          [
+            650,
+            5.4006
+          ],
+          [
+            700,
+            5.3071
+          ],
+          [
+            750,
+            5.0914
+          ],
+          [
+            800,
+            5.246
+          ]
+        ]
+      },
+      "deltanet_bitcos": {
+        "contender": "DeltaNet+BitcosSparse",
+        "serialized_mib": 6.407,
+        "host_engram_mib": 0.0,
+        "virtual_params_m": 8.95,
+        "optimizer_state_mib": 68.53,
+        "peak_vram_mib": 1692.6,
+        "aliased_bytes": 0,
+        "steps": 683,
+        "tokens_seen": 5595136,
+        "wall_s": 97.63,
+        "tok_s": 57308.8,
+        "val_fw_nll": 6.1441,
+        "val_fw_ppl": 465.98,
+        "val_code_nll": 3.5754,
+        "val_code_ppl": 35.71,
+        "val_mix_nll": 5.502,
+        "val_mix_ppl": 245.17,
+        "val_fw_ppl_plasticity_off": null,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.6697
+          ],
+          [
+            50,
+            7.1698
+          ],
+          [
+            100,
+            5.8368
+          ],
+          [
+            150,
+            5.8757
+          ],
+          [
+            200,
+            6.4962
+          ],
+          [
+            250,
+            6.0963
+          ],
+          [
+            300,
+            5.7898
+          ],
+          [
+            350,
+            5.6392
+          ],
+          [
+            400,
+            5.8656
+          ],
+          [
+            450,
+            5.8276
+          ],
+          [
+            500,
+            5.9761
+          ],
+          [
+            550,
+            5.2596
+          ],
+          [
+            600,
+            5.1765
+          ],
+          [
+            650,
+            5.5701
+          ]
+        ]
+      },
+      "genesis25_hybrid": {
+        "contender": "GENESIS-2.5 (3-Mem)",
+        "serialized_mib": 6.053,
+        "host_engram_mib": 64.0,
+        "virtual_params_m": 8.87,
+        "optimizer_state_mib": 33.56,
+        "peak_vram_mib": 1703.8,
+        "aliased_bytes": 0,
+        "steps": 540,
+        "tokens_seen": 4423680,
+        "wall_s": 97.55,
+        "tok_s": 45347.0,
+        "val_fw_nll": 6.446,
+        "val_fw_ppl": 630.19,
+        "val_code_nll": 3.8191,
+        "val_code_ppl": 45.56,
+        "val_mix_nll": 5.7893,
+        "val_mix_ppl": 326.78,
+        "val_fw_ppl_plasticity_off": 671.58,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.4918
+          ],
+          [
+            50,
+            7.0523
+          ],
+          [
+            100,
+            5.8245
+          ],
+          [
+            150,
+            5.911
+          ],
+          [
+            200,
+            6.5707
+          ],
+          [
+            250,
+            6.1916
+          ],
+          [
+            300,
+            5.9502
+          ],
+          [
+            350,
+            5.8009
+          ],
+          [
+            400,
+            6.0224
+          ],
+          [
+            450,
+            5.998
+          ],
+          [
+            500,
+            6.1701
+          ]
+        ]
+      }
+    },
+    "scale2_small": {
+      "genesis1": {
+        "contender": "GENESIS-1",
+        "serialized_mib": 28.648,
+        "host_engram_mib": 0.0,
+        "virtual_params_m": 164.71,
+        "optimizer_state_mib": 483.66,
+        "peak_vram_mib": 11411.6,
+        "aliased_bytes": 0,
+        "steps": 98,
+        "tokens_seen": 802816,
+        "wall_s": 157.35,
+        "tok_s": 5102.1,
+        "val_fw_nll": 7.6583,
+        "val_fw_ppl": 2118.17,
+        "val_code_nll": 5.1446,
+        "val_code_ppl": 171.51,
+        "val_mix_nll": 7.0299,
+        "val_mix_ppl": 1129.91,
+        "val_fw_ppl_plasticity_off": 2180.78,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.8119
+          ],
+          [
+            50,
+            7.7415
+          ]
+        ]
+      },
+      "genesis2_engram": {
+        "contender": "GENESIS-2 (+Engram)",
+        "serialized_mib": 30.775,
+        "host_engram_mib": 128.0,
+        "virtual_params_m": 164.71,
+        "optimizer_state_mib": 487.91,
+        "peak_vram_mib": 11471.3,
+        "aliased_bytes": 0,
+        "steps": 96,
+        "tokens_seen": 786432,
+        "wall_s": 156.07,
+        "tok_s": 5039.0,
+        "val_fw_nll": 7.6736,
+        "val_fw_ppl": 2150.9,
+        "val_code_nll": 4.9257,
+        "val_code_ppl": 137.78,
+        "val_mix_nll": 6.9866,
+        "val_mix_ppl": 1082.09,
+        "val_fw_ppl_plasticity_off": 2449.91,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.7969
+          ],
+          [
+            50,
+            8.0206
+          ]
+        ]
+      },
+      "dense_transformer": {
+        "contender": "Dense Transformer",
+        "serialized_mib": 28.373,
+        "host_engram_mib": 0.0,
+        "virtual_params_m": 21.71,
+        "optimizer_state_mib": 166.4,
+        "peak_vram_mib": 1622.2,
+        "aliased_bytes": 0,
+        "steps": 1041,
+        "tokens_seen": 8527872,
+        "wall_s": 156.1,
+        "tok_s": 54629.2,
+        "val_fw_nll": 5.884,
+        "val_fw_ppl": 359.25,
+        "val_code_nll": 3.333,
+        "val_code_ppl": 28.02,
+        "val_mix_nll": 5.2463,
+        "val_mix_ppl": 189.85,
+        "val_fw_ppl_plasticity_off": null,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.115
+          ],
+          [
+            50,
+            7.1146
+          ],
+          [
+            100,
+            5.881
+          ],
+          [
+            150,
+            5.8771
+          ],
+          [
+            200,
+            6.5497
+          ],
+          [
+            250,
+            6.1457
+          ],
+          [
+            300,
+            5.8268
+          ],
+          [
+            350,
+            5.7068
+          ],
+          [
+            400,
+            5.8971
+          ],
+          [
+            450,
+            5.8533
+          ],
+          [
+            500,
+            5.9879
+          ],
+          [
+            550,
+            5.288
+          ],
+          [
+            600,
+            5.1351
+          ],
+          [
+            650,
+            5.5428
+          ],
+          [
+            700,
+            5.4394
+          ],
+          [
+            750,
+            5.2239
+          ],
+          [
+            800,
+            5.3683
+          ],
+          [
+            850,
+            5.1223
+          ],
+          [
+            900,
+            4.6722
+          ],
+          [
+            950,
+            5.0606
+          ],
+          [
+            1000,
+            5.6349
+          ]
+        ]
+      },
+      "deltanet_bitcos": {
+        "contender": "DeltaNet+BitcosSparse",
+        "serialized_mib": 27.639,
+        "host_engram_mib": 0.0,
+        "virtual_params_m": 42.16,
+        "optimizer_state_mib": 322.87,
+        "peak_vram_mib": 3836.7,
+        "aliased_bytes": 0,
+        "steps": 676,
+        "tokens_seen": 5537792,
+        "wall_s": 156.07,
+        "tok_s": 35482.5,
+        "val_fw_nll": 5.9207,
+        "val_fw_ppl": 372.68,
+        "val_code_nll": 3.4132,
+        "val_code_ppl": 30.36,
+        "val_mix_nll": 5.2938,
+        "val_mix_ppl": 199.11,
+        "val_fw_ppl_plasticity_off": null,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.3936
+          ],
+          [
+            50,
+            7.0549
+          ],
+          [
+            100,
+            5.7559
+          ],
+          [
+            150,
+            5.7835
+          ],
+          [
+            200,
+            6.3912
+          ],
+          [
+            250,
+            5.9598
+          ],
+          [
+            300,
+            5.6462
+          ],
+          [
+            350,
+            5.5263
+          ],
+          [
+            400,
+            5.6945
+          ],
+          [
+            450,
+            5.6534
+          ],
+          [
+            500,
+            5.7614
+          ],
+          [
+            550,
+            5.089
+          ],
+          [
+            600,
+            4.9813
+          ],
+          [
+            650,
+            5.3658
+          ]
+        ]
+      },
+      "genesis25_hybrid": {
+        "contender": "GENESIS-2.5 (3-Mem)",
+        "serialized_mib": 27.221,
+        "host_engram_mib": 128.0,
+        "virtual_params_m": 46.22,
+        "optimizer_state_mib": 171.98,
+        "peak_vram_mib": 4230.2,
+        "aliased_bytes": 0,
+        "steps": 460,
+        "tokens_seen": 3768320,
+        "wall_s": 156.2,
+        "tok_s": 24124.2,
+        "val_fw_nll": 6.389,
+        "val_fw_ppl": 595.24,
+        "val_code_nll": 3.7854,
+        "val_code_ppl": 44.06,
+        "val_mix_nll": 5.7381,
+        "val_mix_ppl": 310.47,
+        "val_fw_ppl_plasticity_off": 613.55,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.0803
+          ],
+          [
+            50,
+            7.2445
+          ],
+          [
+            100,
+            5.9001
+          ],
+          [
+            150,
+            5.9287
+          ],
+          [
+            200,
+            6.5631
+          ],
+          [
+            250,
+            6.1264
+          ],
+          [
+            300,
+            5.8546
+          ],
+          [
+            350,
+            5.716
+          ],
+          [
+            400,
+            5.9348
+          ],
+          [
+            450,
+            5.9046
+          ]
+        ]
+      }
+    },
+    "scale3_mid": {
+      "genesis1": {
+        "contender": "GENESIS-1",
+        "serialized_mib": 86.816,
+        "host_engram_mib": 0.0,
+        "virtual_params_m": 546.74,
+        "optimizer_state_mib": 1615.82,
+        "peak_vram_mib": 16422.5,
+        "aliased_bytes": 0,
+        "steps": 103,
+        "tokens_seen": 421888,
+        "wall_s": 196.83,
+        "tok_s": 2143.5,
+        "val_fw_nll": 10.7799,
+        "val_fw_ppl": 48044.69,
+        "val_code_nll": 6.9962,
+        "val_code_ppl": 1092.49,
+        "val_mix_nll": 9.834,
+        "val_mix_ppl": 18656.87,
+        "val_fw_ppl_plasticity_off": 53184.28,
+        "zero_shot": {
+          "hellaswag_acc_norm": 0.22,
+          "hellaswag_n": 100,
+          "arc_easy_acc_norm": 0.2,
+          "arc_easy_n": 100,
+          "code_top1_acc": 0.3815
+        },
+        "loss_curve": [
+          [
+            1,
+            12.2881
+          ],
+          [
+            50,
+            10.3043
+          ],
+          [
+            100,
+            9.8256
+          ]
+        ]
+      },
+      "genesis2_engram": {
+        "contender": "GENESIS-2 (+Engram)",
+        "serialized_mib": 91.507,
+        "host_engram_mib": 128.0,
+        "virtual_params_m": 546.74,
+        "optimizer_state_mib": 1625.21,
+        "peak_vram_mib": 16483.5,
+        "aliased_bytes": 0,
+        "steps": 101,
+        "tokens_seen": 413696,
+        "wall_s": 195.93,
+        "tok_s": 2111.4,
+        "val_fw_nll": 8.4302,
+        "val_fw_ppl": 4583.46,
+        "val_code_nll": 7.5627,
+        "val_code_ppl": 1925.11,
+        "val_mix_nll": 8.2133,
+        "val_mix_ppl": 3689.85,
+        "val_fw_ppl_plasticity_off": 4377.91,
+        "zero_shot": {
+          "hellaswag_acc_norm": 0.23,
+          "hellaswag_n": 100,
+          "arc_easy_acc_norm": 0.23,
+          "arc_easy_n": 100,
+          "code_top1_acc": 0.0133
+        },
+        "loss_curve": [
+          [
+            1,
+            12.3428
+          ],
+          [
+            50,
+            9.468
+          ],
+          [
+            100,
+            7.3187
+          ]
+        ]
+      },
+      "dense_transformer": {
+        "contender": "Dense Transformer",
+        "serialized_mib": 85.448,
+        "host_engram_mib": 0.0,
+        "virtual_params_m": 62.89,
+        "optimizer_state_mib": 482.89,
+        "peak_vram_mib": 2390.4,
+        "aliased_bytes": 0,
+        "steps": 1512,
+        "tokens_seen": 6193152,
+        "wall_s": 195.02,
+        "tok_s": 31756.1,
+        "val_fw_nll": 6.5484,
+        "val_fw_ppl": 698.15,
+        "val_code_nll": 3.8175,
+        "val_code_ppl": 45.49,
+        "val_mix_nll": 5.8657,
+        "val_mix_ppl": 352.73,
+        "val_fw_ppl_plasticity_off": null,
+        "zero_shot": {
+          "hellaswag_acc_norm": 0.26,
+          "hellaswag_n": 100,
+          "arc_easy_acc_norm": 0.27,
+          "arc_easy_n": 100,
+          "code_top1_acc": 0.4661
+        },
+        "loss_curve": [
+          [
+            1,
+            14.0814
+          ],
+          [
+            50,
+            7.2432
+          ],
+          [
+            100,
+            6.4569
+          ],
+          [
+            150,
+            6.2929
+          ],
+          [
+            200,
+            6.2798
+          ],
+          [
+            250,
+            6.5415
+          ],
+          [
+            300,
+            5.493
+          ],
+          [
+            350,
+            6.2796
+          ],
+          [
+            400,
+            5.9075
+          ],
+          [
+            450,
+            6.5815
+          ],
+          [
+            500,
+            6.1396
+          ],
+          [
+            550,
+            5.3455
+          ],
+          [
+            600,
+            5.9213
+          ],
+          [
+            650,
+            6.0478
+          ],
+          [
+            700,
+            5.8688
+          ],
+          [
+            750,
+            6.417
+          ],
+          [
+            800,
+            6.5106
+          ],
+          [
+            850,
+            6.6485
+          ],
+          [
+            900,
+            6.2394
+          ],
+          [
+            950,
+            6.2334
+          ],
+          [
+            1000,
+            5.6414
+          ],
+          [
+            1050,
+            5.7846
+          ],
+          [
+            1100,
+            5.814
+          ],
+          [
+            1150,
+            6.0874
+          ],
+          [
+            1200,
+            5.9877
+          ],
+          [
+            1250,
+            5.4031
+          ],
+          [
+            1300,
+            6.0901
+          ],
+          [
+            1350,
+            5.9644
+          ],
+          [
+            1400,
+            6.0868
+          ],
+          [
+            1450,
+            6.0799
+          ],
+          [
+            1500,
+            5.996
+          ]
+        ]
+      },
+      "deltanet_bitcos": {
+        "contender": "DeltaNet+BitcosSparse",
+        "serialized_mib": 88.01,
+        "host_engram_mib": 0.0,
+        "virtual_params_m": 119.78,
+        "optimizer_state_mib": 918.42,
+        "peak_vram_mib": 5133.7,
+        "aliased_bytes": 0,
+        "steps": 867,
+        "tokens_seen": 3551232,
+        "wall_s": 195.16,
+        "tok_s": 18196.5,
+        "val_fw_nll": 6.1319,
+        "val_fw_ppl": 460.32,
+        "val_code_nll": 3.5318,
+        "val_code_ppl": 34.19,
+        "val_mix_nll": 5.4819,
+        "val_mix_ppl": 240.3,
+        "val_fw_ppl_plasticity_off": null,
+        "zero_shot": {
+          "hellaswag_acc_norm": 0.25,
+          "hellaswag_n": 100,
+          "arc_easy_acc_norm": 0.24,
+          "arc_easy_n": 100,
+          "code_top1_acc": 0.5011
+        },
+        "loss_curve": [
+          [
+            1,
+            11.029
+          ],
+          [
+            50,
+            7.4389
+          ],
+          [
+            100,
+            6.4592
+          ],
+          [
+            150,
+            6.333
+          ],
+          [
+            200,
+            6.116
+          ],
+          [
+            250,
+            6.453
+          ],
+          [
+            300,
+            5.3706
+          ],
+          [
+            350,
+            5.9618
+          ],
+          [
+            400,
+            5.464
+          ],
+          [
+            450,
+            6.2185
+          ],
+          [
+            500,
+            5.6936
+          ],
+          [
+            550,
+            4.9612
+          ],
+          [
+            600,
+            5.4569
+          ],
+          [
+            650,
+            5.4814
+          ],
+          [
+            700,
+            5.1746
+          ],
+          [
+            750,
+            5.704
+          ],
+          [
+            800,
+            5.8377
+          ],
+          [
+            850,
+            6.05
+          ]
+        ]
+      },
+      "genesis25_hybrid": {
+        "contender": "GENESIS-2.5 (3-Mem)",
+        "serialized_mib": 86.168,
+        "host_engram_mib": 128.0,
+        "virtual_params_m": 123.96,
+        "optimizer_state_mib": 455.52,
+        "peak_vram_mib": 5296.0,
+        "aliased_bytes": 0,
+        "steps": 584,
+        "tokens_seen": 2392064,
+        "wall_s": 195.25,
+        "tok_s": 12251.1,
+        "val_fw_nll": 6.709,
+        "val_fw_ppl": 819.72,
+        "val_code_nll": 4.0587,
+        "val_code_ppl": 57.9,
+        "val_mix_nll": 6.0464,
+        "val_mix_ppl": 422.59,
+        "val_fw_ppl_plasticity_off": 827.73,
+        "zero_shot": {
+          "hellaswag_acc_norm": 0.23,
+          "hellaswag_n": 100,
+          "arc_easy_acc_norm": 0.22,
+          "arc_easy_n": 100,
+          "code_top1_acc": 0.4744
+        },
+        "loss_curve": [
+          [
+            1,
+            11.8524
+          ],
+          [
+            50,
+            8.456
+          ],
+          [
+            100,
+            7.3209
+          ],
+          [
+            150,
+            6.834
+          ],
+          [
+            200,
+            6.3761
+          ],
+          [
+            250,
+            6.6834
+          ],
+          [
+            300,
+            5.5865
+          ],
+          [
+            350,
+            6.2556
+          ],
+          [
+            400,
+            5.8318
+          ],
+          [
+            450,
+            6.4012
+          ],
+          [
+            500,
+            5.9777
+          ],
+          [
+            550,
+            5.2506
+          ]
+        ]
+      }
+    }
+  },
+  "scaling_slopes_alpha": {
+    "genesis1": -0.1508,
+    "genesis2_engram": -0.0896,
+    "genesis25_hybrid": -0.0153,
+    "dense_transformer": -0.0394,
+    "deltanet_bitcos": 0.0025
+  }
+}

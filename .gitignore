@@ -5,6 +5,7 @@ __pycache__/
 .venv-torch/
 .strata-cache/
 /dist/
+/checkpoints/
 *.egg-info/
 *.vsix
 *.whl

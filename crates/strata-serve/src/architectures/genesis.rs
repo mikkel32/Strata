@@ -16,7 +16,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use strata_runtime::RuntimeError;
+use strata_runtime::cpu_cold_moe::f16_bits_to_f32;
 use strata_runtime::model_loader::{ModelArchConfig, StpkFile};
+use strata_runtime::ngram_prefetch::{ENGRAM_HEADER_BYTES, ENGRAM_SHARD_MAGIC, engram_row_indices};
 
 use super::{
     FamilyState, load_norm_or_ones, load_tensor_opt, load_tensor_or_det, matvec, rmsnorm, sigmoid,
@@ -25,7 +27,7 @@ use super::{
 
 /// Fast-weight head dimension (`32x32` nonlinear residual MLP per head, `16 KiB/head` FP32).
 pub const GENESIS_HEAD_DIM: usize = 32;
-/// Binary magic for bit-exact persisted GENESIS-1 living-session plastic states.
+/// Binary magic for bit-exact persisted GENESIS-1/GENESIS-2 living-session plastic states.
 pub const PLASTIC_STATE_MAGIC: &[u8; 8] = b"STGP0001";
 
 /// M86 autonomously discovered `genesis_plasticity_v1` constants.
@@ -35,22 +37,55 @@ const GENESIS_SURP_GAMMA: f32 = 0.50;
 const GENESIS_SURP_BETA: f32 = 3.50;
 const GENESIS_SPEC_RHO: f32 = 0.50;
 const GENESIS_ANCHOR_KAPPA: f32 = 0.50;
-const GENESIS_ETA_MAX: f32 = 0.10;
-const GENESIS_LAM_MIN: f32 = 0.994;
-const GENESIS_LAM_MAX: f32 = 0.9998;
+const GENESIS_ETA_MAX_LEGACY: f32 = 0.10;
+const GENESIS_LAM_MIN_LEGACY: f32 = 0.994;
+const GENESIS_LAM_MAX_LEGACY: f32 = 0.9998;
+const GENESIS_ETA_MAX_V2: f32 = 0.08;
+const GENESIS_LAM_MIN_V2: f32 = 0.95;
+const GENESIS_LAM_MAX_V2: f32 = 0.992;
+
+/// Optional M49 / `GENESIS-2` 0-VRAM Host-RAM Layer-2 Engram N-Gram table (`STENGM01`).
+#[derive(Debug)]
+struct HostEngramL2 {
+    layer_idx: usize,
+    num_rows: u64,
+    d_engram: usize,
+    /// Raw FP16 bits `[num_rows * d_engram]` strictly in CPU Host RAM (`0 B` GPU VRAM!).
+    rows_f16: Vec<u16>,
+    proj: Vec<f32>,   // [d_model, d_engram]
+    gate_w: Vec<f32>, // [d_model, d_model]
+    gate_b: Vec<f32>, // [d_model]
+}
+
+#[derive(Debug)]
+enum GenesisEmbed {
+    /// Legacy dense embedding + LM head `[V, d]`.
+    Dense { embed: Vec<f32>, lm_head: Vec<f32> },
+    /// Factorized tied embedding `tok_weight [V, d_emb]` + `up_weight [d, d_emb]`.
+    Factorized {
+        d_emb: usize,
+        tok_weight: Vec<f32>,
+        up_weight: Vec<f32>,
+    },
+}
 
 #[derive(Debug)]
 struct Genesis1Layer {
     norm1: Vec<f32>,
     norm2: Vec<f32>,
-    q_proj: Vec<f32>, // [d_inner, d]
-    k_proj: Vec<f32>, // [d_inner, d]
-    v_proj: Vec<f32>, // [d_inner, d]
-    o_proj: Vec<f32>, // [d, d_inner]
-    eta_w: Vec<f32>,  // [n_heads, d]
-    eta_b: Vec<f32>,  // [n_heads]
-    lam_w: Vec<f32>,  // [n_heads, d]
-    lam_b: Vec<f32>,  // [n_heads]
+    /// When `Some`, this layer is a `GENESIS-2.5` Tier-2 `StrataGatedRecurrence` (`head_dim=64`) spine layer.
+    rec_g_w: Option<Vec<f32>>, // [d/64, d]
+    rec_g_b: Option<Vec<f32>>,      // [d/64]
+    local_conv_w: Option<Vec<f32>>, // [d, 4]
+    local_conv_b: Option<Vec<f32>>, // [d]
+    q_proj: Option<Vec<f32>>,       // [d_inner, d]; None => share `k_proj`
+    k_proj: Vec<f32>,               // [d_inner, d]
+    v_proj: Vec<f32>,               // [d_inner, d]
+    o_proj: Vec<f32>,               // [d, d_inner]
+    eta_w: Vec<f32>,                // [n_heads, d]
+    eta_b: Vec<f32>,                // [n_heads]
+    lam_w: Vec<f32>,                // [n_heads, d]
+    lam_b: Vec<f32>,                // [n_heads]
     /// Meta-learned initial fast weights `[n_heads * 32 * 32]` (also consolidation anchor!).
     w1_init: Vec<f32>,
     w2_init: Vec<f32>,
@@ -61,17 +96,20 @@ struct Genesis1Layer {
     down_proj: Vec<f32>,  // [d, d_ffn]
 }
 
-/// Pure-Rust `GENESIS-1` executor with live M86 `genesis_plasticity_v1` fast-weight brains.
+/// Pure-Rust `GENESIS-1` / `GENESIS-2` executor with live M86 `genesis_plasticity_v1` fast-weight brains.
 #[derive(Debug)]
 pub struct Genesis1Model {
     pub cfg: ModelArchConfig,
     n_heads: usize,
     d_inner: usize,
     d_ffn: usize,
-    embed: Vec<f32>,
+    embed: GenesisEmbed,
     norm_f: Vec<f32>,
-    lm_head: Vec<f32>,
     layers: Vec<Genesis1Layer>,
+    engram_l2: Option<HostEngramL2>,
+    engram_proj_w: Option<Vec<f32>>,
+    engram_gate_w: Option<Vec<f32>>,
+    engram_gate_b: Option<Vec<f32>>,
 }
 
 impl Genesis1Model {
@@ -84,24 +122,47 @@ impl Genesis1Model {
         let d_inner = n_heads * GENESIS_HEAD_DIM;
         let d_ffn = cfg.intermediate_size.max(d);
 
-        let embed = load_tensor_or_det(
-            stpk,
-            &["model.embed_tokens.weight".to_owned()],
-            v * d,
-            d,
-            8701,
-        );
+        let embed = if let (Some(tok_ent), Some(up_ent)) = (
+            stpk.entries.get("model.embed_tokens.tok_weight"),
+            stpk.entries.get("model.embed_tokens.up_weight"),
+        ) && tok_ent.shape.len() == 2
+            && up_ent.shape.len() == 2
+            && tok_ent.shape[0] == v
+            && up_ent.shape[0] == d
+            && tok_ent.shape[1] == up_ent.shape[1]
+        {
+            let d_emb = tok_ent.shape[1];
+            let tok_weight = stpk.decode_tensor_f32("model.embed_tokens.tok_weight")?;
+            let up_weight = stpk.decode_tensor_f32("model.embed_tokens.up_weight")?;
+            GenesisEmbed::Factorized {
+                d_emb,
+                tok_weight,
+                up_weight,
+            }
+        } else {
+            let emb = load_tensor_or_det(
+                stpk,
+                &["model.embed_tokens.weight".to_owned()],
+                v * d,
+                d,
+                8701,
+            );
+            let lm_head = load_tensor_or_det(
+                stpk,
+                &[
+                    "lm_head.weight".to_owned(),
+                    "model.embed_tokens.weight".to_owned(),
+                ],
+                v * d,
+                d,
+                8702,
+            );
+            GenesisEmbed::Dense {
+                embed: emb,
+                lm_head,
+            }
+        };
         let norm_f = load_norm_or_ones(stpk, &["model.norm.weight".to_owned()], d);
-        let lm_head = load_tensor_or_det(
-            stpk,
-            &[
-                "lm_head.weight".to_owned(),
-                "model.embed_tokens.weight".to_owned(),
-            ],
-            v * d,
-            d,
-            8702,
-        );
 
         let mut layers = Vec::with_capacity(n_layers);
         for l in 0..n_layers {
@@ -115,30 +176,95 @@ impl Genesis1Model {
                 &[format!("model.layers.{l}.post_attention_layernorm.weight")],
                 d,
             );
-            let q_proj = load_tensor_or_det(
-                stpk,
-                &[format!("model.layers.{l}.self_attn.q_proj.weight")],
-                d_inner * d,
-                d,
-                8710 + l as u64 * 17,
-            );
+            let rec_heads = (d / 64).max(1);
+            let rec_g_w = if d.is_multiple_of(64) {
+                load_tensor_opt(
+                    stpk,
+                    &[format!("model.layers.{l}.rec.g_proj.weight")],
+                    rec_heads * d,
+                )
+            } else {
+                None
+            };
+            let rec_g_b = if rec_g_w.is_some() {
+                Some(
+                    load_tensor_opt(
+                        stpk,
+                        &[format!("model.layers.{l}.rec.g_proj.bias")],
+                        rec_heads,
+                    )
+                    .unwrap_or_else(|| vec![1.5_f32; rec_heads]),
+                )
+            } else {
+                None
+            };
+            let is_rec_layer = rec_g_w.is_some();
+            let local_conv_w = if is_rec_layer {
+                None
+            } else {
+                load_tensor_opt(
+                    stpk,
+                    &[format!("model.layers.{l}.local_conv.weight")],
+                    d * 4,
+                )
+            };
+            let local_conv_b = if local_conv_w.is_some() {
+                Some(
+                    load_tensor_opt(stpk, &[format!("model.layers.{l}.local_conv.bias")], d)
+                        .unwrap_or_else(|| vec![0.0_f32; d]),
+                )
+            } else {
+                None
+            };
             let k_proj = load_tensor_or_det(
                 stpk,
-                &[format!("model.layers.{l}.self_attn.k_proj.weight")],
+                &[
+                    format!("model.layers.{l}.rec.k_proj.weight"),
+                    format!("model.layers.{l}.self_attn.k_proj.weight"),
+                ],
                 d_inner * d,
                 d,
                 8711 + l as u64 * 17,
             );
+            let q_proj = if is_rec_layer {
+                Some(load_tensor_or_det(
+                    stpk,
+                    &[format!("model.layers.{l}.rec.q_proj.weight")],
+                    d_inner * d,
+                    d,
+                    8710 + l as u64 * 17,
+                ))
+            } else if local_conv_w.is_some() {
+                load_tensor_opt(
+                    stpk,
+                    &[format!("model.layers.{l}.self_attn.q_proj.weight")],
+                    d_inner * d,
+                )
+            } else {
+                Some(load_tensor_or_det(
+                    stpk,
+                    &[format!("model.layers.{l}.self_attn.q_proj.weight")],
+                    d_inner * d,
+                    d,
+                    8710 + l as u64 * 17,
+                ))
+            };
             let v_proj = load_tensor_or_det(
                 stpk,
-                &[format!("model.layers.{l}.self_attn.v_proj.weight")],
+                &[
+                    format!("model.layers.{l}.rec.v_proj.weight"),
+                    format!("model.layers.{l}.self_attn.v_proj.weight"),
+                ],
                 d_inner * d,
                 d,
                 8712 + l as u64 * 17,
             );
             let o_proj = load_tensor_or_det(
                 stpk,
-                &[format!("model.layers.{l}.self_attn.o_proj.weight")],
+                &[
+                    format!("model.layers.{l}.rec.o_proj.weight"),
+                    format!("model.layers.{l}.self_attn.o_proj.weight"),
+                ],
                 d * d_inner,
                 d_inner,
                 8713 + l as u64 * 17,
@@ -218,6 +344,10 @@ impl Genesis1Model {
             layers.push(Genesis1Layer {
                 norm1,
                 norm2,
+                rec_g_w,
+                rec_g_b,
+                local_conv_w,
+                local_conv_b,
                 q_proj,
                 k_proj,
                 v_proj,
@@ -236,6 +366,27 @@ impl Genesis1Model {
             });
         }
 
+        let engram_dim = cfg.engram_dim;
+        let engram_proj_w = if engram_dim > 0 {
+            load_tensor_opt(
+                stpk,
+                &["model.mem_l2.proj.weight".to_owned()],
+                d * engram_dim,
+            )
+        } else {
+            None
+        };
+        let engram_gate_w = if engram_dim > 0 {
+            load_tensor_opt(stpk, &["model.mem_l2.gate.weight".to_owned()], d * d)
+        } else {
+            None
+        };
+        let engram_gate_b = if engram_dim > 0 {
+            load_tensor_opt(stpk, &["model.mem_l2.gate.bias".to_owned()], d)
+        } else {
+            None
+        };
+
         Ok(Self {
             cfg,
             n_heads,
@@ -243,39 +394,140 @@ impl Genesis1Model {
             d_ffn,
             embed,
             norm_f,
-            lm_head,
             layers,
+            engram_l2: None,
+            engram_proj_w,
+            engram_gate_w,
+            engram_gate_b,
         })
+    }
+
+    /// Attach a companion 0-VRAM Host-RAM `.engram` (`STENGM01`) shard for `GENESIS-2` Layer-2 memory.
+    pub fn attach_engram_shard(&mut self, path: &Path) -> Result<(), RuntimeError> {
+        let (Some(proj), Some(gate_w), Some(gate_b)) = (
+            self.engram_proj_w.clone(),
+            self.engram_gate_w.clone(),
+            self.engram_gate_b.clone(),
+        ) else {
+            return Ok(());
+        };
+        let bytes = fs::read(path).map_err(|e| {
+            RuntimeError::InvalidArgument(format!(
+                "failed to read engram shard `{}`: {e}",
+                path.display()
+            ))
+        })?;
+        if bytes.len() < ENGRAM_HEADER_BYTES || &bytes[0..8] != ENGRAM_SHARD_MAGIC {
+            return Err(RuntimeError::InvalidArgument(
+                "invalid .engram shard header (expected STENGM01)".to_owned(),
+            ));
+        }
+        let d_engram = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+        let num_rows = u64::from_le_bytes([
+            bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
+        ]);
+        let payload = &bytes[ENGRAM_HEADER_BYTES..];
+        let expected_elems = (num_rows as usize).saturating_mul(d_engram);
+        if payload.len() < expected_elems.saturating_mul(2) {
+            return Err(RuntimeError::InvalidArgument(
+                "truncated .engram shard payload".to_owned(),
+            ));
+        }
+        let mut rows_f16 = Vec::with_capacity(expected_elems);
+        for &chunk in payload[..expected_elems * 2].as_chunks::<2>().0 {
+            rows_f16.push(u16::from_le_bytes(chunk));
+        }
+        let layer_idx = self
+            .cfg
+            .engram_layer
+            .min(self.layers.len().saturating_sub(1));
+        self.engram_l2 = Some(HostEngramL2 {
+            layer_idx,
+            num_rows,
+            d_engram,
+            rows_f16,
+            proj,
+            gate_w,
+            gate_b,
+        });
+        Ok(())
     }
 
     #[must_use]
     pub fn new_state(&self) -> FamilyState {
         let mut st = FamilyState::new(self.layers.len(), self.cfg.hidden_size, self.cfg.vocab_size);
         let mat = GENESIS_HEAD_DIM * GENESIS_HEAD_DIM;
+        let d = self.cfg.hidden_size;
         for (l, layer) in self.layers.iter().enumerate() {
-            // Layout per layer: `[n_heads, 4, 32, 32]` -> `[W1, W2, M1, M2]` initialized from `(W1_0, W2_0, 0, 0)`.
-            let mut s = vec![0.0_f32; self.n_heads * 4 * mat];
-            for h in 0..self.n_heads {
-                let h_off = h * 4 * mat;
-                let w_off = h * mat;
-                s[h_off..h_off + mat].copy_from_slice(&layer.w1_init[w_off..w_off + mat]);
-                s[h_off + mat..h_off + 2 * mat].copy_from_slice(&layer.w2_init[w_off..w_off + mat]);
+            if layer.rec_g_w.is_some() {
+                // `StrataGatedRecurrence` state `[H_rec, 64, 64]` initialized to zeros.
+                let h_rec = (d / 64).max(1);
+                st.ssm_state[l] = vec![0.0_f32; h_rec * 64 * 64];
+            } else {
+                // Layout per living layer: `[n_heads, 4, 32, 32]` -> `[W1, W2, M1, M2]` from `(W1_0, W2_0, 0, 0)`.
+                let mut s = vec![0.0_f32; self.n_heads * 4 * mat];
+                for h in 0..self.n_heads {
+                    let h_off = h * 4 * mat;
+                    let w_off = h * mat;
+                    s[h_off..h_off + mat].copy_from_slice(&layer.w1_init[w_off..w_off + mat]);
+                    s[h_off + mat..h_off + 2 * mat]
+                        .copy_from_slice(&layer.w2_init[w_off..w_off + mat]);
+                }
+                st.ssm_state[l] = s;
             }
-            st.ssm_state[l] = s;
-            // Store previous token embedding (`d`) in `conv_state[l]` for strict causal shift if desired.
-            st.conv_state[l] = vec![0.0_f32; self.cfg.hidden_size];
+            // Reserve `[4 * d + 2]` on v2/hybrid layers (and always on layer 0 if engram is configured).
+            let conv_len = if layer.local_conv_w.is_some() || (l == 0 && self.cfg.engram_dim > 0) {
+                4 * d + 2
+            } else {
+                d
+            };
+            st.conv_state[l] = vec![0.0_f32; conv_len];
         }
         st
     }
 
-    pub fn forward_token(&self, tok: u32, _pos: usize, state: &mut FamilyState) {
+    pub fn forward_token(&self, tok: u32, pos: usize, state: &mut FamilyState) {
+        self.forward_token_with_plasticity(tok, pos, state, true);
+    }
+
+    pub fn forward_token_with_plasticity(
+        &self,
+        tok: u32,
+        pos: usize,
+        state: &mut FamilyState,
+        plasticity: bool,
+    ) {
         let d = self.cfg.hidden_size;
         let eps = self.cfg.rms_norm_eps.max(1e-6);
         let tok_idx = (tok as usize) % self.cfg.vocab_size;
-        let tok_emb = &self.embed[tok_idx * d..(tok_idx + 1) * d];
-        state.hidden.copy_from_slice(tok_emb);
+        let mut tok_emb = vec![0.0_f32; d];
+        match &self.embed {
+            GenesisEmbed::Dense { embed, .. } => {
+                tok_emb.copy_from_slice(&embed[tok_idx * d..(tok_idx + 1) * d]);
+            }
+            GenesisEmbed::Factorized {
+                d_emb,
+                tok_weight,
+                up_weight,
+            } => {
+                let row = &tok_weight[tok_idx * *d_emb..(tok_idx + 1) * *d_emb];
+                matvec(up_weight, row, &mut tok_emb, d, *d_emb);
+            }
+        }
+        state.hidden.copy_from_slice(&tok_emb);
+
+        // Track 3-token history `[t-2, t-1, t]` for optional Layer-2 Host-RAM Engram (`GENESIS-2`).
+        let mut hist = [0u32, 0u32, tok];
+        if !state.conv_state.is_empty() && state.conv_state[0].len() >= 4 * d + 2 {
+            hist[0] = state.conv_state[0][4 * d].to_bits();
+            hist[1] = state.conv_state[0][4 * d + 1].to_bits();
+            state.conv_state[0][4 * d] = f32::from_bits(hist[1]);
+            state.conv_state[0][4 * d + 1] = f32::from_bits(tok);
+        }
 
         let mut n1 = vec![0.0_f32; d];
+        let mut h_mix = vec![0.0_f32; d];
+        let mut prev_h_mix = vec![0.0_f32; d];
         let mut q_all = vec![0.0_f32; self.d_inner];
         let mut k_all = vec![0.0_f32; self.d_inner];
         let mut v_all = vec![0.0_f32; self.d_inner];
@@ -291,45 +543,165 @@ impl Genesis1Model {
         let mat = GENESIS_HEAD_DIM * GENESIS_HEAD_DIM;
 
         for (l, layer) in self.layers.iter().enumerate() {
-            rmsnorm(&state.hidden, &layer.norm1, eps, false, &mut n1);
-            matvec(&layer.q_proj, &n1, &mut q_all, self.d_inner, d);
-            matvec(&layer.k_proj, &n1, &mut k_all, self.d_inner, d);
-            matvec(&layer.v_proj, tok_emb, &mut v_all, self.d_inner, d);
-            matvec(&layer.eta_w, &n1, &mut eta_raw, self.n_heads, d);
-            matvec(&layer.lam_w, &n1, &mut lam_raw, self.n_heads, d);
-
-            let ssm = &mut state.ssm_state[l];
-            for h in 0..self.n_heads {
-                let qh = l2_normalize_32(&q_all[h * GENESIS_HEAD_DIM..(h + 1) * GENESIS_HEAD_DIM]);
-                let kh = l2_normalize_32(&k_all[h * GENESIS_HEAD_DIM..(h + 1) * GENESIS_HEAD_DIM]);
-                let vh = l2_normalize_32(&v_all[h * GENESIS_HEAD_DIM..(h + 1) * GENESIS_HEAD_DIM]);
-
-                let eta_h = GENESIS_ETA_MAX * sigmoid(eta_raw[h] + layer.eta_b[h]);
-                let lam_h = GENESIS_LAM_MIN
-                    + (GENESIS_LAM_MAX - GENESIS_LAM_MIN) * sigmoid(lam_raw[h] + layer.lam_b[h]);
-
-                let h_off = h * 4 * mat;
-                let w_off = h * mat;
-                let w1_0 = &layer.w1_init[w_off..w_off + mat];
-                let w2_0 = &layer.w2_init[w_off..w_off + mat];
-
-                let y_head = genesis_plasticity_v1_head_step(
-                    &qh,
-                    &kh,
-                    &vh,
-                    eta_h,
-                    lam_h,
-                    w1_0,
-                    w2_0,
-                    &mut ssm[h_off..h_off + 4 * mat],
-                );
-                let y_norm = layernorm_32(&y_head, &layer.ttt_norm_w, &layer.ttt_norm_b);
-                y_inner[h * GENESIS_HEAD_DIM..(h + 1) * GENESIS_HEAD_DIM].copy_from_slice(&y_norm);
+            // Optional `GENESIS-2` Layer-2 0-VRAM Host-RAM Engram fusion (right before `layer_idx`).
+            if let Some(eng) = &self.engram_l2
+                && l == eng.layer_idx
+            {
+                let row_ids = engram_row_indices(hist, eng.num_rows);
+                let mut gathered = vec![0.0_f32; eng.d_engram];
+                for &rid in &row_ids {
+                    let base = (rid as usize) * eng.d_engram;
+                    for (j, slot) in gathered.iter_mut().enumerate().take(eng.d_engram) {
+                        *slot += f16_bits_to_f32(eng.rows_f16[base + j]);
+                    }
+                }
+                let inv_h = 1.0_f32 / (row_ids.len() as f32);
+                for v in &mut gathered {
+                    *v *= inv_h;
+                }
+                let mut e_proj = vec![0.0_f32; d];
+                let mut g_lin = vec![0.0_f32; d];
+                matvec(&eng.proj, &gathered, &mut e_proj, d, eng.d_engram);
+                matvec(&eng.gate_w, &state.hidden, &mut g_lin, d, d);
+                for i in 0..d {
+                    let g = sigmoid(g_lin[i] + eng.gate_b[i]);
+                    state.hidden[i] += g * e_proj[i];
+                }
             }
 
-            matvec(&layer.o_proj, &y_inner, &mut o_out, d, self.d_inner);
-            for (dst, &val) in state.hidden.iter_mut().zip(o_out.iter()) {
-                *dst += res_scale * val;
+            rmsnorm(&state.hidden, &layer.norm1, eps, false, &mut n1);
+            if let (Some(gw), Some(gb)) = (&layer.rec_g_w, &layer.rec_g_b) {
+                // `GENESIS-2.5` Tier-2 Spine: exact `StrataGatedRecurrence` (`head_dim=64`, `g in (0.65, 0.98)`).
+                let h_rec = d / 64;
+                if let Some(qp) = &layer.q_proj {
+                    matvec(qp, &n1, &mut q_all, d, d);
+                }
+                matvec(&layer.k_proj, &n1, &mut k_all, d, d);
+                matvec(&layer.v_proj, &n1, &mut v_all, d, d);
+                let mut g_raw = vec![0.0_f32; h_rec];
+                matvec(gw, &n1, &mut g_raw, h_rec, d);
+                let ssm = &mut state.ssm_state[l];
+                for hi in 0..h_rec {
+                    let off = hi * 64;
+                    let qh = rms_norm_scale_64(&q_all[off..off + 64], 0.25);
+                    let kh = rms_norm_scale_64(&k_all[off..off + 64], 0.25);
+                    let vh = &v_all[off..off + 64];
+                    let gh = sigmoid(g_raw[hi] + gb[hi]) * 0.33 + 0.65;
+                    let h_off = hi * 64 * 64;
+                    let st_mat = &mut ssm[h_off..h_off + 64 * 64];
+                    for r in 0..64 {
+                        let kr = kh[r];
+                        let row = &mut st_mat[r * 64..(r + 1) * 64];
+                        for c in 0..64 {
+                            row[c] = gh * row[c] + kr * vh[c];
+                        }
+                    }
+                    let out_h = &mut y_inner[off..off + 64];
+                    out_h.fill(0.0);
+                    for r in 0..64 {
+                        let qr = qh[r];
+                        let row = &st_mat[r * 64..(r + 1) * 64];
+                        for c in 0..64 {
+                            out_h[c] += qr * row[c];
+                        }
+                    }
+                }
+                matvec(&layer.o_proj, &y_inner, &mut o_out, d, d);
+                for (dst, &val) in state.hidden.iter_mut().zip(o_out.iter()) {
+                    *dst += res_scale * val;
+                }
+            } else {
+                let is_v2 = layer.local_conv_w.is_some();
+                if let (Some(cw), Some(cb)) = (&layer.local_conv_w, &layer.local_conv_b) {
+                    let cs = &mut state.conv_state[l];
+                    // Conv1d(k=4): `[t-3, t-2, t-1]` stored in `cs[0..3*d]`, current `n1` is tap 3.
+                    for i in 0..d {
+                        let c0 = cs[i];
+                        let c1 = cs[d + i];
+                        let c2 = cs[2 * d + i];
+                        let c3 = n1[i];
+                        let w_off = i * 4;
+                        let conv_v = cw[w_off] * c0
+                            + cw[w_off + 1] * c1
+                            + cw[w_off + 2] * c2
+                            + cw[w_off + 3] * c3
+                            + cb[i];
+                        h_mix[i] = c3 + 0.30 * silu(conv_v);
+                        // Shift conv ring
+                        cs[i] = c1;
+                        cs[d + i] = c2;
+                        cs[2 * d + i] = c3;
+                    }
+                    prev_h_mix.copy_from_slice(&cs[3 * d..4 * d]);
+                    cs[3 * d..4 * d].copy_from_slice(&h_mix);
+                } else {
+                    h_mix.copy_from_slice(&n1);
+                    prev_h_mix.copy_from_slice(&n1);
+                }
+
+                if let Some(qp) = &layer.q_proj {
+                    matvec(qp, &h_mix, &mut q_all, self.d_inner, d);
+                } else {
+                    matvec(&layer.k_proj, &h_mix, &mut q_all, self.d_inner, d);
+                }
+                let do_update = plasticity && (!is_v2 || pos > 0);
+                if do_update {
+                    matvec(&layer.k_proj, &prev_h_mix, &mut k_all, self.d_inner, d);
+                    matvec(&layer.v_proj, &tok_emb, &mut v_all, self.d_inner, d);
+                    matvec(&layer.eta_w, &h_mix, &mut eta_raw, self.n_heads, d);
+                    matvec(&layer.lam_w, &h_mix, &mut lam_raw, self.n_heads, d);
+                }
+
+                let (eta_max, lam_min, lam_max) = if is_v2 {
+                    (GENESIS_ETA_MAX_V2, GENESIS_LAM_MIN_V2, GENESIS_LAM_MAX_V2)
+                } else {
+                    (
+                        GENESIS_ETA_MAX_LEGACY,
+                        GENESIS_LAM_MIN_LEGACY,
+                        GENESIS_LAM_MAX_LEGACY,
+                    )
+                };
+
+                let ssm = &mut state.ssm_state[l];
+                for h in 0..self.n_heads {
+                    let qh =
+                        l2_normalize_32(&q_all[h * GENESIS_HEAD_DIM..(h + 1) * GENESIS_HEAD_DIM]);
+                    let h_off = h * 4 * mat;
+                    let y_head = if do_update {
+                        let kh = l2_normalize_32(
+                            &k_all[h * GENESIS_HEAD_DIM..(h + 1) * GENESIS_HEAD_DIM],
+                        );
+                        let vh = l2_normalize_32(
+                            &v_all[h * GENESIS_HEAD_DIM..(h + 1) * GENESIS_HEAD_DIM],
+                        );
+                        let eta_h = eta_max * sigmoid(eta_raw[h] + layer.eta_b[h]);
+                        let lam_h =
+                            lam_min + (lam_max - lam_min) * sigmoid(lam_raw[h] + layer.lam_b[h]);
+                        let w_off = h * mat;
+                        let w1_0 = &layer.w1_init[w_off..w_off + mat];
+                        let w2_0 = &layer.w2_init[w_off..w_off + mat];
+                        genesis_plasticity_v1_head_step(
+                            &qh,
+                            &kh,
+                            &vh,
+                            eta_h,
+                            lam_h,
+                            w1_0,
+                            w2_0,
+                            &mut ssm[h_off..h_off + 4 * mat],
+                        )
+                    } else {
+                        genesis_readout_only_head(&qh, &ssm[h_off..h_off + 2 * mat])
+                    };
+                    let y_norm = layernorm_32(&y_head, &layer.ttt_norm_w, &layer.ttt_norm_b);
+                    y_inner[h * GENESIS_HEAD_DIM..(h + 1) * GENESIS_HEAD_DIM]
+                        .copy_from_slice(&y_norm);
+                }
+
+                matvec(&layer.o_proj, &y_inner, &mut o_out, d, self.d_inner);
+                for (dst, &val) in state.hidden.iter_mut().zip(o_out.iter()) {
+                    *dst += res_scale * val;
+                }
             }
 
             rmsnorm(&state.hidden, &layer.norm2, eps, false, &mut n1);
@@ -345,15 +717,80 @@ impl Genesis1Model {
         }
 
         rmsnorm(&state.hidden, &self.norm_f, eps, false, &mut state.normed);
-        matvec(
-            &self.lm_head,
-            &state.normed,
-            &mut state.logits,
-            self.cfg.vocab_size,
-            d,
-        );
+        match &self.embed {
+            GenesisEmbed::Dense { lm_head, .. } => {
+                matvec(
+                    lm_head,
+                    &state.normed,
+                    &mut state.logits,
+                    self.cfg.vocab_size,
+                    d,
+                );
+            }
+            GenesisEmbed::Factorized {
+                d_emb,
+                tok_weight,
+                up_weight,
+            } => {
+                // `h_bot = up_weight^T @ normed` (`[d_emb]`), then `logits = tok_weight @ h_bot` (`[V]`).
+                let mut h_bot = vec![0.0_f32; *d_emb];
+                for r in 0..d {
+                    let nv = state.normed[r];
+                    let row = &up_weight[r * *d_emb..(r + 1) * *d_emb];
+                    for c in 0..*d_emb {
+                        h_bot[c] += row[c] * nv;
+                    }
+                }
+                matvec(
+                    tok_weight,
+                    &h_bot,
+                    &mut state.logits,
+                    self.cfg.vocab_size,
+                    *d_emb,
+                );
+            }
+        }
         state.seq_len += 1;
     }
+}
+
+fn genesis_readout_only_head(
+    q: &[f32; GENESIS_HEAD_DIM],
+    w12_slice: &[f32],
+) -> [f32; GENESIS_HEAD_DIM] {
+    const N: usize = GENESIS_HEAD_DIM;
+    const MAT: usize = N * N;
+    let (w1, w2) = w12_slice.split_at(MAT);
+    let mut hq = [0.0_f32; N];
+    for r in 0..N {
+        let mut acc = 0.0_f32;
+        for c in 0..N {
+            acc += w1[r * N + c] * q[c];
+        }
+        hq[r] = silu(acc);
+    }
+    let mut y = [0.0_f32; N];
+    for r in 0..N {
+        let mut acc = q[r];
+        for c in 0..N {
+            acc += w2[r * N + c] * hq[c];
+        }
+        y[r] = acc;
+    }
+    y
+}
+
+fn rms_norm_scale_64(x: &[f32], scale: f32) -> [f32; 64] {
+    let mut ss = 0.0_f32;
+    for &v in x.iter().take(64) {
+        ss += v * v;
+    }
+    let inv = scale / (ss / 64.0_f32 + 1e-6_f32).sqrt();
+    let mut out = [0.0_f32; 64];
+    for i in 0..64 {
+        out[i] = x[i] * inv;
+    }
+    out
 }
 
 fn l2_normalize_32(x: &[f32]) -> [f32; GENESIS_HEAD_DIM] {
@@ -573,6 +1010,25 @@ pub struct PlasticStepResult {
     pub logits: Vec<f32>,
     pub state_bytes: usize,
     pub sha256: String,
+    pub mean_nll: f32,
+    pub tokens_processed: usize,
+    pub elapsed_ms: f64,
+    pub plasticity: bool,
+}
+
+/// Output of generating text/code from a persistent living session (`POST /v1/sessions/{id}/generate`).
+#[derive(Debug, Clone)]
+pub struct PlasticGenerateResult {
+    pub session_id: String,
+    pub prompt_tokens: usize,
+    pub generated_tokens: Vec<u32>,
+    pub text: String,
+    pub prompt_nll: f32,
+    pub prompt_ppl: f32,
+    pub seq_len: usize,
+    pub elapsed_ms: f64,
+    pub plasticity: bool,
+    pub mutated_session: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -618,6 +1074,26 @@ impl PlasticSessionStore {
             .entry(session_id.to_owned())
             .or_insert_with(init_fn);
         Ok(body(state))
+    }
+
+    /// Clone a live session's [`FamilyState`] (initializing on first use) without mutating it.
+    pub fn clone_session_state<F>(
+        &self,
+        session_id: &str,
+        init_fn: F,
+    ) -> Result<FamilyState, RuntimeError>
+    where
+        F: FnOnce() -> FamilyState,
+    {
+        validate_session_id(session_id)?;
+        let mut guard = self.inner.lock().map_err(|_| {
+            RuntimeError::InvalidArgument("plastic session store mutex poisoned".to_owned())
+        })?;
+        let state = guard
+            .live
+            .entry(session_id.to_owned())
+            .or_insert_with(init_fn);
+        Ok(state.clone())
     }
 
     /// Reset a live session back to its freshly initialized meta-weights (`W1_0, W2_0`).

@@ -1,0 +1,219 @@
+{
+  "model_stpk": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis_brain.stpk",
+  "model_stpk_mib": 187.18,
+  "health": {
+    "active_slots": 0,
+    "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 315.1 MiB VRAM, 64.0 MiB 0-VRAM Engram)",
+    "model": "genesis_brain",
+    "status": "ok",
+    "vram_bytes": 330445824
+  },
+  "codebase_files": 348,
+  "codebase_bytes": 9470245,
+  "tokens_ingested": 5689231,
+  "ingest_wall_s": 2365.87,
+  "ingest_tok_s": 2404.7,
+  "stgp_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata_codebase.stgp",
+  "stgp_bytes": 3227104,
+  "stgp_sha256": "364d5095c2dcc27af6ea8c111f97a9306ecc0c7fbc1fe9bb1dc8e3c626d056d1",
+  "reload_exact_match": true,
+  "nll_curve": [
+    {
+      "chunk": 1,
+      "seq_len": 21508,
+      "nll": 3.2792,
+      "ppl": 26.553
+    },
+    {
+      "chunk": 10,
+      "seq_len": 204965,
+      "nll": 3.7519,
+      "ppl": 42.603
+    },
+    {
+      "chunk": 20,
+      "seq_len": 385048,
+      "nll": 3.8771,
+      "ppl": 48.285
+    },
+    {
+      "chunk": 30,
+      "seq_len": 590523,
+      "nll": 4.4878,
+      "ppl": 88.927
+    },
+    {
+      "chunk": 40,
+      "seq_len": 757268,
+      "nll": 4.3777,
+      "ppl": 79.656
+    },
+    {
+      "chunk": 50,
+      "seq_len": 954459,
+      "nll": 3.5153,
+      "ppl": 33.626
+    },
+    {
+      "chunk": 60,
+      "seq_len": 1274878,
+      "nll": 3.8276,
+      "ppl": 45.954
+    },
+    {
+      "chunk": 70,
+      "seq_len": 1699000,
+      "nll": 3.7502,
+      "ppl": 42.532
+    },
+    {
+      "chunk": 80,
+      "seq_len": 2029965,
+      "nll": 3.6706,
+      "ppl": 39.274
+    },
+    {
+      "chunk": 90,
+      "seq_len": 2420060,
+      "nll": 3.741,
+      "ppl": 42.141
+    },
+    {
+      "chunk": 100,
+      "seq_len": 2744820,
+      "nll": 2.9682,
+      "ppl": 19.456
+    },
+    {
+      "chunk": 110,
+      "seq_len": 3067462,
+      "nll": 4.0595,
+      "ppl": 57.947
+    },
+    {
+      "chunk": 120,
+      "seq_len": 3344743,
+      "nll": 4.0146,
+      "ppl": 55.403
+    },
+    {
+      "chunk": 130,
+      "seq_len": 3522451,
+      "nll": 3.5946,
+      "ppl": 36.402
+    },
+    {
+      "chunk": 140,
+      "seq_len": 3764189,
+      "nll": 3.7595,
+      "ppl": 42.927
+    },
+    {
+      "chunk": 150,
+      "seq_len": 4038198,
+      "nll": 4.1508,
+      "ppl": 63.482
+    },
+    {
+      "chunk": 160,
+      "seq_len": 4348966,
+      "nll": 3.227,
+      "ppl": 25.204
+    },
+    {
+      "chunk": 170,
+      "seq_len": 4788037,
+      "nll": 3.7562,
+      "ppl": 42.787
+    },
+    {
+      "chunk": 180,
+      "seq_len": 5114074,
+      "nll": 3.9151,
+      "ppl": 50.152
+    },
+    {
+      "chunk": 190,
+      "seq_len": 5337167,
+      "nll": 2.8979,
+      "ppl": 18.137
+    },
+    {
+      "chunk": 200,
+      "seq_len": 5541942,
+      "nll": 2.8751,
+      "ppl": 17.727
+    },
+    {
+      "chunk": 208,
+      "seq_len": 5689231,
+      "nll": 4.3307,
+      "ppl": 75.997
+    }
+  ],
+  "mean_private_ppl_off": 373.321,
+  "mean_private_ppl_on": 349.168,
+  "overall_ppl_gain_pct": 6.47,
+  "probes": [
+    {
+      "name": "ir_verify_sig",
+      "prompt": "// crates/strata-ir/src/verify.rs\npub fn verify(module: &Module) -> Result<(),",
+      "text_plasticity_off": "\n                                               ",
+      "text_plasticity_on": "\n                                               ",
+      "snippet_ppl_off": 583.551,
+      "snippet_ppl_on": 734.398,
+      "ppl_gain_pct": -25.85,
+      "gen_tok_s_on": 95.0
+    },
+    {
+      "name": "plastic_magic",
+      "prompt": "// crates/strata-serve/src/architectures/genesis.rs\npub const PLASTIC_STATE_MAGIC: &[u8; 8] =",
+      "text_plasticity_off": " 0\n                                              ",
+      "text_plasticity_on": " False\n                                              ",
+      "snippet_ppl_off": 1780.722,
+      "snippet_ppl_on": 1743.006,
+      "ppl_gain_pct": 2.12,
+      "gen_tok_s_on": 105.9
+    },
+    {
+      "name": "model_family_enum",
+      "prompt": "// crates/strata-serve/src/architectures/mod.rs\npub enum ModelFamily {\n    DeepSeekMla,\n    Llama,\n",
+      "text_plasticity_off": "                                                ",
+      "text_plasticity_on": "                                                ",
+      "snippet_ppl_off": 115.477,
+      "snippet_ppl_on": 95.914,
+      "ppl_gain_pct": 16.94,
+      "gen_tok_s_on": 112.3
+    },
+    {
+      "name": "engram_magic",
+      "prompt": "// crates/strata-runtime/src/ngram_prefetch.rs\npub const ENGRAM_SHARD_MAGIC: &[u8; 8] =",
+      "text_plasticity_off": " 0\n                                              ",
+      "text_plasticity_on": " False\n                                              ",
+      "snippet_ppl_off": 947.639,
+      "snippet_ppl_on": 989.365,
+      "ppl_gain_pct": -4.4,
+      "gen_tok_s_on": 107.1
+    },
+    {
+      "name": "cli_subcommands",
+      "prompt": "// crates/strata-cli/src/main.rs\n    match cmd {\n        \"check\" => cmd_check(&args[1..]),\n        \"ir\" =>",
+      "text_plasticity_off": "\n                                               ",
+      "text_plasticity_on": ": the\n                                             ",
+      "snippet_ppl_off": 331.899,
+      "snippet_ppl_on": 276.67,
+      "ppl_gain_pct": 16.64,
+      "gen_tok_s_on": 103.3
+    },
+    {
+      "name": "strata_types_tier",
+      "prompt": "// crates/strata-types/src/lib.rs\npub enum MemoryTier {\n    Hbm,\n",
+      "text_plasticity_off": "                                                ",
+      "text_plasticity_on": "                                                ",
+      "snippet_ppl_off": 71.726,
+      "snippet_ppl_on": 53.923,
+      "ppl_gain_pct": 24.82,
+      "gen_tok_s_on": 108.5
+    }
+  ]
+}

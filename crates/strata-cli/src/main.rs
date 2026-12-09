@@ -2,6 +2,7 @@ mod arena;
 mod bench;
 mod commands;
 mod compile_cmd;
+mod consolidate_cmd;
 mod doctor_cmd;
 mod draft_fit_cmd;
 mod evolve_cmd;
@@ -60,6 +61,7 @@ fn main() -> ExitCode {
         "doctor" => doctor_cmd::cmd_doctor(&args[1..]),
         "profile" => profile_cmd::cmd_profile(&args[1..], use_color()),
         "pack" => pack_cmd::cmd_pack(&args[1..]),
+        "consolidate" => consolidate_cmd::cmd_consolidate(&args[1..]),
         "draft-fit" => draft_fit_cmd::cmd_draft_fit(&args[1..]),
         "quantize" => quantize_cmd::cmd_quantize(&args[1..]),
         other => {
@@ -93,6 +95,7 @@ USAGE:
     strata chat <ckpt.safetensors> [--tokenizer <tok.json>] [--prompt <text>] [--tokens N] [--temperature T]
     strata sample <ckpt.safetensors> [--prompt <text>] [--tokens N] [--temperature T] [--top-k K] [--device auto|cuda|cpu]
     strata pack --model <path> [--dflash2 <path>] --out <model.stpk> [--preset qwen4-full-quality|w4a16|lossless|bitplane] [--zip] [--fwht] [--basis-moe]
+    strata consolidate --model <model.stpk|model.pt> --plastic-state <brain.stgp> --out <out.stpk> [--mode fast-prior|full-distill] [--alpha 0.35] [--corpus <dir>] [--replay <val.bin>] [--steps 80]
     strata draft-fit --model <model.stpk> --corpus <domain.txt> --out <out.stpk> [--rank 128] [--steps 60] [--lr 0.004]
     strata quantize --model <path> [--out <model.stpk>] [--fwht] [--gptq] [--format w4a16|w5a16|nvfp4|fp8|int8] [--report <json>]
     strata tune <file.str> [--kind fp32|tc|t158|jagged_moe] [--dims M=...,K=...,N=...] [--iters N] [--cache <path>]

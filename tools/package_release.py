@@ -79,6 +79,7 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         "diffusion.py",
         "draft_fit.py",
         "genesis.py",
+        "genesis2.py",
         "invented_mixer.py",
         "living_weights.py",
         "memory.py",
@@ -90,7 +91,9 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         "qwen4.py",
         "reversible.py",
         "serve.py",
+        "sleep_consolidate.py",
         "solo_zero.py",
+        "stpk_export.py",
         "test_strata_torch.py",
         "vision.py",
     ]

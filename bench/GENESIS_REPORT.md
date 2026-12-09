@@ -217,3 +217,9 @@ python bench/m87_genesis1_boss_fight.py --gate
 # 3. Turnkey cloud GPU & Apple Silicon Metal 4 runner:
 python tools/strata_cloud_arena.py --suite genesis --local-check --dry-run
 ```
+
+---
+
+## Post-`v2.0.0` Real-Silicon Cloud Scaling Ladder, `GENESIS-2.5` & Offline Sleep Consolidation (`bench/SCALING_AND_GENESIS2_REPORT.md`)
+
+Full live NVIDIA L4 (`sm_89`, CUDA 13.0) 3-point scaling ladder (`6.1 MiB -> 28.5 MiB -> 87 MiB` on `50M` FineWeb-Edu + CodeParrot tokens, `V = 50,257`), trained `GENESIS-2.5` (`61.62 MiB` GPU + `64.0 MiB` 0-VRAM Host Engram) living brain, live RTX 2070 SUPER `strata-serve.exe` ingestion of Strata's entire `crates/` Rust codebase (**348 files, 5,689,231 tokens in 315.1 MiB constant VRAM, 3.08 MiB `.stgp`**, `0.00e0` reload), and `strata consolidate` offline sleep distillation (**`+83.2%` permanent private codebase retention `85.29 -> 14.31 PPL` with Plasticity OFF**, `+6.39%` disjoint FineWeb-Edu delta) are documented with full tables and receipts in [`bench/SCALING_AND_GENESIS2_REPORT.md`](SCALING_AND_GENESIS2_REPORT.md).

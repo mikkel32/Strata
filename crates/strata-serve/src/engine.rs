@@ -20,13 +20,14 @@ use std::time::Instant;
 use strata_runtime::RuntimeError;
 use strata_runtime::adaptive_spec::{AdaptiveSpecController, SpecCostModel};
 use strata_runtime::bpe::BpeTokenizer;
+use strata_runtime::gpu_genesis::{GpuGenesisHandle, GpuGenesisState};
 use strata_runtime::gpu_llm::{GpuDenseLlmHandle, GpuGenParams};
 use strata_runtime::model_loader::{ModelArchConfig, StpkFile};
 use strata_runtime::spec_decode::SuffixTriePromptLookup;
 
 use crate::architectures::genesis::{
-    PlasticSessionStore, PlasticStateSummary, PlasticStepResult, encode_plastic_state_bytes,
-    sha256_hex,
+    PlasticGenerateResult, PlasticSessionStore, PlasticStateSummary, PlasticStepResult,
+    encode_plastic_state_bytes, sha256_hex,
 };
 use crate::architectures::{FamilyState, LoadedFamilyModel, ModelFamily};
 use crate::cross_spec::CrossModelSpecEngine;
@@ -182,6 +183,7 @@ pub struct StrataServeEngine {
     pub engram_shard: Option<String>,
     detected_family: ModelFamily,
     gpu_llm: Option<GpuDenseLlmHandle>,
+    gpu_genesis: Option<GpuGenesisHandle>,
     cross_spec: Option<CrossModelSpecEngine>,
     family_model: Option<LoadedFamilyModel>,
     prefix_cache: Mutex<HybridRadixPrefixCache>,
@@ -205,7 +207,11 @@ impl StrataServeEngine {
             .and_then(|s| s.to_str())
             .unwrap_or("strata-model")
             .to_owned();
-        Self::from_stpk(model_id, &stpk, spec_mode, max_batch)
+        let companion_engram = stpk_path.with_extension("engram");
+        let engram_opt = companion_engram
+            .is_file()
+            .then_some(companion_engram.as_path());
+        Self::from_stpk_with_engram(model_id, &stpk, engram_opt, spec_mode, max_batch)
     }
 
     /// Load a `.stpk` target model AND an optional same-tokenizer `.stpk` draft model for
@@ -242,21 +248,41 @@ impl StrataServeEngine {
         spec_mode: ServeSpecMode,
         max_batch: usize,
     ) -> Result<Self, RuntimeError> {
+        Self::from_stpk_with_engram(model_id, stpk, None, spec_mode, max_batch)
+    }
+
+    /// Construct an engine from an already-loaded [`StpkFile`] and optional companion `.engram` shard.
+    pub fn from_stpk_with_engram(
+        model_id: String,
+        stpk: &StpkFile,
+        engram_path: Option<&Path>,
+        spec_mode: ServeSpecMode,
+        max_batch: usize,
+    ) -> Result<Self, RuntimeError> {
         let cfg = stpk.config.clone();
         let detected_family = ModelFamily::detect(&cfg);
 
-        // Prefer live CUDA GPU execution for real dense open-weight models (`hidden_size >= 128`);
-        // fall back cleanly to multi-core CPU `LoadedFamilyModel` for GENESIS-1 / MoE / Gemma / Mamba2.
+        // Prefer live CUDA GPU execution for dense LLMs (`GpuDenseLlmHandle`) and real-sized
+        // GENESIS-1/GENESIS-2 living brains (`GpuGenesisHandle`), keeping CPU `LoadedFamilyModel`
+        // as state template & fallback.
         let gpu_llm = if detected_family == ModelFamily::Genesis1 {
             None
         } else {
             GpuDenseLlmHandle::try_load(stpk, 2048).ok().flatten()
         };
-        let family_model = if gpu_llm.is_some() {
+        let gpu_genesis = if detected_family == ModelFamily::Genesis1 {
+            GpuGenesisHandle::try_load(stpk, engram_path).ok().flatten()
+        } else {
+            None
+        };
+        let mut family_model = if gpu_llm.is_some() {
             None
         } else {
             Some(LoadedFamilyModel::from_stpk(stpk)?)
         };
+        if let (Some(fm), Some(ep)) = (family_model.as_mut(), engram_path) {
+            let _ = fm.attach_engram_shard(ep);
+        }
 
         let mb = max_batch.clamp(1, 256);
         let mut slots = Vec::with_capacity(mb);
@@ -274,6 +300,7 @@ impl StrataServeEngine {
             engram_shard: stpk.engram_shard.clone(),
             detected_family,
             gpu_llm,
+            gpu_genesis,
             cross_spec: None,
             family_model,
             prefix_cache: Mutex::new(HybridRadixPrefixCache::new(512, 64 * 1024 * 1024)),
@@ -309,6 +336,13 @@ impl StrataServeEngine {
                 gpu.vram_bytes() as f64 / (1024.0 * 1024.0),
                 gpu.max_seq_len(),
             )
+        } else if let Some(gg) = &self.gpu_genesis {
+            format!(
+                "CUDA GPU GENESIS ({}, {:.1} MiB VRAM, {:.1} MiB 0-VRAM Engram)",
+                gg.device_name(),
+                gg.vram_bytes() as f64 / (1024.0 * 1024.0),
+                gg.host_engram_bytes() as f64 / (1024.0 * 1024.0),
+            )
         } else {
             format!("CPU Multi-Core ({})", self.detected_family.as_str())
         }
@@ -319,6 +353,8 @@ impl StrataServeEngine {
     pub fn gpu_vram_bytes(&self) -> u64 {
         if let Some(cs) = &self.cross_spec {
             cs.target().vram_bytes() + cs.draft().vram_bytes()
+        } else if let Some(gg) = &self.gpu_genesis {
+            gg.vram_bytes()
         } else {
             self.gpu_llm
                 .as_ref()
@@ -436,21 +472,73 @@ impl StrataServeEngine {
         session_id: &str,
         tokens: &[u32],
     ) -> Result<PlasticStepResult, RuntimeError> {
+        self.session_step_tokens_ex(session_id, tokens, true, false)
+    }
+
+    /// Advance a persistent living session with explicit `plasticity` control and optional exact
+    /// chunk NLL/PPL reporting (automatically GPU-accelerated when `GpuGenesisHandle` is active!).
+    pub fn session_step_tokens_ex(
+        &self,
+        session_id: &str,
+        tokens: &[u32],
+        plasticity: bool,
+        compute_nll: bool,
+    ) -> Result<PlasticStepResult, RuntimeError> {
+        let t0 = Instant::now();
         let fm = self.family_model.as_ref().ok_or_else(|| {
             RuntimeError::InvalidArgument(
                 "living-session plastic steps require a LoadedFamilyModel worker".to_owned(),
             )
         })?;
-        self.plastic_sessions.with_session_mut(
+        let mut step_err: Option<RuntimeError> = None;
+        let out = self.plastic_sessions.with_session_mut(
             session_id,
             || fm.new_state(),
             |st| {
-                for &tok in tokens {
-                    let pos = st.seq_len;
-                    fm.forward_token(tok, pos, st);
+                let mut nll_sum = 0.0_f64;
+                let mut nll_cnt = 0_usize;
+                if let Some(gg) = &self.gpu_genesis {
+                    let gstate = GpuGenesisState {
+                        ssm_state: st.ssm_state.clone(),
+                        conv_state: st.conv_state.clone(),
+                        hidden: st.hidden.clone(),
+                        logits: st.logits.clone(),
+                        seq_len: st.seq_len,
+                    };
+                    match gg.step_chunk(tokens, gstate, plasticity, compute_nll) {
+                        Ok(res) => {
+                            st.ssm_state = res.state.ssm_state;
+                            st.conv_state = res.state.conv_state;
+                            st.hidden = res.state.hidden;
+                            st.logits = res.last_logits;
+                            st.seq_len = res.state.seq_len;
+                            nll_sum = res.nll_sum;
+                            nll_cnt = res.nll_count;
+                        }
+                        Err(e) => {
+                            step_err = Some(e);
+                        }
+                    }
+                } else {
+                    for (idx, &tok) in tokens.iter().enumerate() {
+                        let pos = st.seq_len;
+                        fm.forward_token_with_plasticity(tok, pos, st, plasticity);
+                        if compute_nll
+                            && idx + 1 < tokens.len()
+                            && (tokens[idx + 1] as usize) < st.logits.len()
+                        {
+                            nll_sum += cross_entropy_logits(&st.logits, tokens[idx + 1] as usize);
+                            nll_cnt += 1;
+                        }
+                    }
                 }
                 let next_token = sample_token(&st.logits, 0.0, 1.0, st.seq_len as u64);
                 let blob = encode_plastic_state_bytes(st);
+                let mean_nll = if nll_cnt > 0 {
+                    (nll_sum / nll_cnt as f64) as f32
+                } else {
+                    0.0_f32
+                };
                 PlasticStepResult {
                     session_id: session_id.to_owned(),
                     seq_len: st.seq_len,
@@ -458,9 +546,147 @@ impl StrataServeEngine {
                     logits: st.logits.clone(),
                     state_bytes: blob.len(),
                     sha256: sha256_hex(&blob),
+                    mean_nll,
+                    tokens_processed: tokens.len(),
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    plasticity,
                 }
             },
-        )
+        )?;
+        if let Some(e) = step_err {
+            return Err(e);
+        }
+        Ok(out)
+    }
+
+    /// Generate real text/code directly from a persistent living session's learned `.stgp` brain,
+    /// supporting explicit `plasticity` (`true` = live updates, `false` = frozen readout) and
+    /// `mutate_session` (`false` clones state so A/B probes don't cross-contaminate!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn session_generate(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        max_tokens: usize,
+        temperature: f32,
+        top_p: f32,
+        seed: u64,
+        plasticity: bool,
+        mutate_session: bool,
+    ) -> Result<PlasticGenerateResult, RuntimeError> {
+        let t0 = Instant::now();
+        let fm = self.family_model.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidArgument(
+                "living-session generation requires a LoadedFamilyModel worker".to_owned(),
+            )
+        })?;
+        let prompt_ids = self.tokenizer.encode(prompt);
+        let eos_ids = self.effective_eos_ids();
+        let max_gen = max_tokens.clamp(1, 512);
+
+        let run_on_state = |st: &mut FamilyState| -> Result<(Vec<u32>, f64, usize), RuntimeError> {
+            if let Some(gg) = &self.gpu_genesis {
+                let gstate = GpuGenesisState {
+                    ssm_state: st.ssm_state.clone(),
+                    conv_state: st.conv_state.clone(),
+                    hidden: st.hidden.clone(),
+                    logits: st.logits.clone(),
+                    seq_len: st.seq_len,
+                };
+                let res = gg.generate(
+                    &prompt_ids,
+                    gstate,
+                    max_gen,
+                    temperature,
+                    top_p,
+                    seed,
+                    plasticity,
+                    &eos_ids,
+                )?;
+                st.ssm_state = res.state.ssm_state;
+                st.conv_state = res.state.conv_state;
+                st.hidden = res.state.hidden;
+                st.logits = res.state.logits;
+                st.seq_len = res.state.seq_len;
+                return Ok((
+                    res.generated_tokens,
+                    res.prompt_nll_sum,
+                    res.prompt_nll_count,
+                ));
+            }
+            let mut nll_sum = 0.0_f64;
+            let mut nll_cnt = 0_usize;
+            for (idx, &tok) in prompt_ids.iter().enumerate() {
+                let pos = st.seq_len;
+                fm.forward_token_with_plasticity(tok, pos, st, plasticity);
+                if idx + 1 < prompt_ids.len() && (prompt_ids[idx + 1] as usize) < st.logits.len() {
+                    nll_sum += cross_entropy_logits(&st.logits, prompt_ids[idx + 1] as usize);
+                    nll_cnt += 1;
+                }
+            }
+            let mut generated = Vec::with_capacity(max_gen);
+            for step in 0..max_gen {
+                let nxt = sample_token(&st.logits, temperature, top_p, seed ^ (step as u64));
+                if eos_ids.contains(&nxt) {
+                    break;
+                }
+                generated.push(nxt);
+                if step + 1 < max_gen {
+                    let pos = st.seq_len;
+                    fm.forward_token_with_plasticity(nxt, pos, st, plasticity);
+                }
+            }
+            Ok((generated, nll_sum, nll_cnt))
+        };
+
+        let (generated_tokens, nll_sum, nll_cnt, seq_len) = if mutate_session {
+            let mut err_opt: Option<RuntimeError> = None;
+            let tuple = self.plastic_sessions.with_session_mut(
+                session_id,
+                || fm.new_state(),
+                |st| match run_on_state(st) {
+                    Ok((g, s, c)) => (g, s, c, st.seq_len),
+                    Err(e) => {
+                        err_opt = Some(e);
+                        (Vec::new(), 0.0, 0, st.seq_len)
+                    }
+                },
+            )?;
+            if let Some(e) = err_opt {
+                return Err(e);
+            }
+            tuple
+        } else {
+            let mut cloned = self
+                .plastic_sessions
+                .clone_session_state(session_id, || fm.new_state())?;
+            let (g, s, c) = run_on_state(&mut cloned)?;
+            (g, s, c, cloned.seq_len)
+        };
+
+        let text = self.tokenizer.decode(&generated_tokens);
+        let prompt_nll = if nll_cnt > 0 {
+            (nll_sum / nll_cnt as f64) as f32
+        } else {
+            0.0_f32
+        };
+        let prompt_ppl = if nll_cnt > 0 {
+            (f64::from(prompt_nll).min(20.0)).exp() as f32
+        } else {
+            1.0_f32
+        };
+        Ok(PlasticGenerateResult {
+            session_id: session_id.to_owned(),
+            prompt_tokens: prompt_ids.len(),
+            generated_tokens,
+            text,
+            prompt_nll,
+            prompt_ppl,
+            seq_len,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            plasticity,
+            mutated_session: mutate_session,
+        })
     }
 
     /// Milestone 87: Persist a living session's nonlinear fast-weight brain (`0.00e0` IEEE-754 exact).
@@ -1147,6 +1373,21 @@ impl StrataServeEngine {
             self.gpu_vram_bytes(),
         )
     }
+}
+
+fn cross_entropy_logits(logits: &[f32], target: usize) -> f64 {
+    let mut max_v = f32::NEG_INFINITY;
+    for &x in logits {
+        if x > max_v {
+            max_v = x;
+        }
+    }
+    let mut sum_exp = 0.0_f64;
+    for &x in logits {
+        sum_exp += f64::from((x - max_v).exp());
+    }
+    let lse = f64::from(max_v) + sum_exp.max(1e-30).ln();
+    lse - f64::from(logits[target])
 }
 
 fn sample_token(logits: &[f32], temperature: f32, top_p: f32, seed: u64) -> u32 {

@@ -44,8 +44,9 @@ def bench_cuda_us(fn, warmup: int = 20, iters: int = 80, trials: int = 5) -> flo
         for _ in range(20):
             fn()
     torch.cuda.synchronize()
-    # One warm replay so graph residency + clocks are settled identically for all baselines
-    g.replay()
+    # Warm replays so GPU Boost clocks settle identically from P8/P2 to P0 for all baselines
+    for _ in range(15):
+        g.replay()
     torch.cuda.synchronize()
     ev0 = torch.cuda.Event(enable_timing=True)
     ev1 = torch.cuda.Event(enable_timing=True)

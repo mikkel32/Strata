@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 163
+TOTAL_STEPS = 164
 
 
 def check_no_stubs() -> bool:
@@ -1483,6 +1483,20 @@ def main() -> int:
         (
             f"[157/{TOTAL_STEPS}] M88 Unified Cloud GPU & Apple Silicon GENESIS Arena Runner (--suite genesis --local-check --dry-run)",
             [sys.executable, "tools/strata_cloud_arena.py", "--suite", "genesis", "--local-check", "--dry-run"],
+        ),
+        (
+            f"[158/{TOTAL_STEPS}] GENESIS-2.5 3-Memory-System Hybrid (0-VRAM Layer-2 Engram STENGM01 + strata-serve + strata consolidate)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "genesis2_engram_and_consolidate",
+                "--",
+                "--test-threads=1",
+            ],
         ),
     ]
 

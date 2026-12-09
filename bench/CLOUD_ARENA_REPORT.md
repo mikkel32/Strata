@@ -92,3 +92,12 @@ Source: [`bench/results/l4_sm89/linux_sota_arena.json`](results/l4_sm89/linux_so
   - Held-out Frozen-Backbone Linear Probe: **`24.02% -> 26.95%`** (`+2.93 pp`).
   - `[CLS]` Effective Rank: **`2.77 -> 5.81`** (`2.10×` rank expansion, zero representation collapse).
   - Memory Stability: **Peak VRAM = `5,430.54 MiB` (`5.30 GiB`)**, **VRAM drift = `+0.00 MiB`** (exact zero across 120 steps!).
+
+---
+
+## 6. `v2.0.0` Project GENESIS Cloud Scaling Ladder & Real `GENESIS-2.5` Brain Training (NVIDIA L4 `sm_89`, CUDA 13.0)
+
+- **Linux Wheel Built & Verified Live on L4 (`sm_89`):** `dist/strata_torch-2.0.0-py3-none-manylinux_2_17_x86_64.whl` (`2,790.9 KiB`, all 26 modules including `genesis2.py`, `stpk_export.py`, `sleep_consolidate.py`).
+- **Real 3-Point Scaling Ladder (`50M` FineWeb-Edu + CodeParrot tokens, `V = 50,257`, `0 B` aliased):**
+  - Diagnosed Iteration-1 `GENESIS-1` Scale-2/3 walls (`100%`-layer `NS_2` compute bottleneck + cold-start `0.75 bpw` LUT cliff); proved `GENESIS-2` 0-VRAM Host-RAM Engram slashed Scale-3 Mix PPL by **`5.05×`** (`18,656.87 -> 3,689.85`), `DeltaNet+BitcosSparse` beat Dense Transformer at Scale 3 by **`-31.9%`** (`240.30` vs. `352.73`, `+0.0025` slope), and Iteration-2 **`GENESIS-2.5` (3-Memory-System Hybrid)** improved **`44.1×`** over `GENESIS-1` (`422.59` Mix PPL, `12,251 tok/s`, beating Dense on real Code Top-1 `47.44%` vs. `46.61%` on `2.6×` fewer tokens).
+- **Trained Talkable `GENESIS-2.5` Living Brain (`16.65M` tokens, `7.81 GiB` peak VRAM):** Held-out FineWeb-Edu `OFF 373.95 -> ON 319.79` (**`-14.5%`**), held-out Code `OFF 30.93 -> ON 22.57` (**`-27.0%`**); exported `.stpk` + `.engram` and verified live on RTX 2070 SUPER in `strata-serve.exe` (`5.69M`-token `crates/` ingest in `315.1 MiB` VRAM) + `strata consolidate` (`+83.2%` permanent private retention). Full tables in [`bench/SCALING_AND_GENESIS2_REPORT.md`](SCALING_AND_GENESIS2_REPORT.md).

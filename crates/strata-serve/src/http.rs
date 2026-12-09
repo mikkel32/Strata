@@ -117,8 +117,8 @@ fn accept_loop(listener: TcpListener, engine: Arc<StrataServeEngine>, stop: Arc<
 }
 
 fn handle_connection(mut stream: TcpStream, engine: &StrataServeEngine) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(180)));
 
     let Ok(read_clone) = stream.try_clone() else {
         return;
@@ -158,7 +158,7 @@ fn handle_connection(mut stream: TcpStream, engine: &StrataServeEngine) {
             && k.trim().eq_ignore_ascii_case("content-length")
             && let Ok(n) = v.trim().parse::<usize>()
         {
-            content_length = n.min(8 * 1024 * 1024);
+            content_length = n.min(32 * 1024 * 1024);
         }
     }
 
@@ -1022,12 +1022,42 @@ fn handle_living_session(
             } else if let Some(prompt) = json.get("prompt").and_then(JsonValue::as_str) {
                 tokens = engine.tokenizer.encode(prompt);
             }
-            match engine.session_step_tokens(session_id, &tokens) {
+            let plasticity = json
+                .get("plasticity")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let compute_nll = json
+                .get("compute_nll")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            match engine.session_step_tokens_ex(session_id, &tokens, plasticity, compute_nll) {
                 Ok(res) => {
                     let mut m = BTreeMap::new();
                     m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
                     m.insert("session_id".to_owned(), JsonValue::Str(res.session_id));
                     m.insert("seq_len".to_owned(), JsonValue::Int(res.seq_len as i64));
+                    m.insert(
+                        "tokens_processed".to_owned(),
+                        JsonValue::Int(res.tokens_processed as i64),
+                    );
+                    m.insert("plasticity".to_owned(), JsonValue::Bool(res.plasticity));
+                    m.insert(
+                        "mean_nll".to_owned(),
+                        JsonValue::Float(f64::from(res.mean_nll)),
+                    );
+                    m.insert(
+                        "ppl".to_owned(),
+                        JsonValue::Float((f64::from(res.mean_nll).min(20.0)).exp()),
+                    );
+                    m.insert("elapsed_ms".to_owned(), JsonValue::Float(res.elapsed_ms));
+                    m.insert(
+                        "tok_s".to_owned(),
+                        JsonValue::Float(if res.elapsed_ms > 0.0 {
+                            (res.tokens_processed as f64) / (res.elapsed_ms / 1000.0)
+                        } else {
+                            0.0
+                        }),
+                    );
                     m.insert(
                         "next_token".to_owned(),
                         JsonValue::Int(i64::from(res.next_token)),
@@ -1044,6 +1074,97 @@ fn handle_living_session(
                         .map(|&v| JsonValue::Float(f64::from(v)))
                         .collect();
                     m.insert("logits_head".to_owned(), JsonValue::Array(logit_vals));
+                    let _ = write_json_response(
+                        stream,
+                        200,
+                        "OK",
+                        &JsonValue::Object(m).to_json_string(),
+                    );
+                }
+                Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+            }
+        }
+        "generate" => {
+            let prompt = json.get("prompt").and_then(JsonValue::as_str).unwrap_or("");
+            let max_tokens = json
+                .get("max_tokens")
+                .and_then(JsonValue::as_i64)
+                .map_or(64, |v| v.clamp(1, 512) as usize);
+            let temperature = json
+                .get("temperature")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(0.0) as f32;
+            let top_p = json
+                .get("top_p")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(0.95) as f32;
+            let seed = json
+                .get("seed")
+                .and_then(JsonValue::as_i64)
+                .map_or(42, |v| v.max(0) as u64);
+            let plasticity = json
+                .get("plasticity")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let mutate_session = json
+                .get("mutate_session")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            match engine.session_generate(
+                session_id,
+                prompt,
+                max_tokens,
+                temperature,
+                top_p,
+                seed,
+                plasticity,
+                mutate_session,
+            ) {
+                Ok(res) => {
+                    let mut m = BTreeMap::new();
+                    m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
+                    m.insert("session_id".to_owned(), JsonValue::Str(res.session_id));
+                    m.insert("text".to_owned(), JsonValue::Str(res.text));
+                    m.insert(
+                        "tokens".to_owned(),
+                        JsonValue::Array(
+                            res.generated_tokens
+                                .iter()
+                                .map(|&t| JsonValue::Int(i64::from(t)))
+                                .collect(),
+                        ),
+                    );
+                    m.insert(
+                        "prompt_tokens".to_owned(),
+                        JsonValue::Int(res.prompt_tokens as i64),
+                    );
+                    m.insert(
+                        "generated_tokens".to_owned(),
+                        JsonValue::Int(res.generated_tokens.len() as i64),
+                    );
+                    m.insert(
+                        "prompt_nll".to_owned(),
+                        JsonValue::Float(f64::from(res.prompt_nll)),
+                    );
+                    m.insert(
+                        "prompt_ppl".to_owned(),
+                        JsonValue::Float(f64::from(res.prompt_ppl)),
+                    );
+                    m.insert("seq_len".to_owned(), JsonValue::Int(res.seq_len as i64));
+                    m.insert("elapsed_ms".to_owned(), JsonValue::Float(res.elapsed_ms));
+                    m.insert(
+                        "tok_s".to_owned(),
+                        JsonValue::Float(if res.elapsed_ms > 0.0 {
+                            (res.generated_tokens.len() as f64) / (res.elapsed_ms / 1000.0)
+                        } else {
+                            0.0
+                        }),
+                    );
+                    m.insert("plasticity".to_owned(), JsonValue::Bool(res.plasticity));
+                    m.insert(
+                        "mutated_session".to_owned(),
+                        JsonValue::Bool(res.mutated_session),
+                    );
                     let _ = write_json_response(
                         stream,
                         200,

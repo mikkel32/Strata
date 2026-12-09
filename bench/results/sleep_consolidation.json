@@ -1,0 +1,40 @@
+{
+  "model_pt": "checkpoints\\genesis_brain.pt",
+  "stgp": {
+    "loaded": true,
+    "path": "checkpoints\\strata_codebase.stgp",
+    "bytes": 3227104,
+    "seq_len": 5689231,
+    "sha256": "364d5095c2dcc27af6ea8c111f97a9306ecc0c7fbc1fe9bb1dc8e3c626d056d1",
+    "mean_layer_l2_drift": 0.344031
+  },
+  "sleep_steps": 120,
+  "sleep_wall_s": 86.19,
+  "sleep_tokens": 4301264,
+  "heldout_private_tokens": 1072423,
+  "before_sleep_plasticity_off": {
+    "private_codebase_ppl": 85.295,
+    "general_fineweb_ppl": 406.316
+  },
+  "after_sleep_plasticity_off": {
+    "private_codebase_ppl": 14.312,
+    "general_fineweb_ppl": 432.268
+  },
+  "private_ppl_improvement_pct": 83.22,
+  "general_forgetting_delta_pct": 6.39,
+  "consolidated_pt": "checkpoints\\genesis_brain_consolidated.pt",
+  "export": {
+    "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis_brain_consolidated.stpk",
+    "stpk_bytes": 196268565,
+    "engram_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis_brain_consolidated.engram",
+    "engram_bytes": 67108928,
+    "model_type": "genesis2",
+    "vocab_size": 50257,
+    "d_emb": 256,
+    "d_model": 768,
+    "n_layers": 12,
+    "d_ffn": 2048,
+    "engram_rows": 524288,
+    "engram_dim": 64
+  }
+}

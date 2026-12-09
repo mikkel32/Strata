@@ -700,15 +700,15 @@ def _ttt_plastic_op(
     save_ckpt: bool,
     ckpt_stride: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    q_c = q.contiguous()
-    k_c = k.contiguous()
-    v_c = v.contiguous()
-    e_c = eta.contiguous()
-    l_c = lam.contiguous()
-    s_c = state_in.contiguous()
-    bh, seq_len, d = q_c.shape
-    stride = max(1, int(ckpt_stride))
-    if q_c.is_cuda and q_c.dtype == torch.float32:
+    if q.is_cuda and q.dtype in (torch.float32, torch.bfloat16, torch.float16):
+        q_c = q.float().contiguous()
+        k_c = k.float().contiguous()
+        v_c = v.float().contiguous()
+        e_c = eta.float().contiguous()
+        l_c = lam.float().contiguous()
+        s_c = state_in.float().contiguous()
+        bh, seq_len, d = q_c.shape
+        stride = max(1, int(ckpt_stride))
         n_chunks = (seq_len + b_ttt - 1) // b_ttt
         n_ckpts = (n_chunks + stride - 1) // stride
         out = torch.empty((bh, seq_len, d), dtype=torch.float32, device=q_c.device)
@@ -746,7 +746,13 @@ def _ttt_plastic_op(
             ),
             "strata_py_ttt_plastic_fwd_d32",
         )
-        return out, state_out, ckpt
+        return out.to(q.dtype), state_out, ckpt
+    q_c = q.contiguous()
+    k_c = k.contiguous()
+    v_c = v.contiguous()
+    e_c = eta.contiguous()
+    l_c = lam.contiguous()
+    s_c = state_in.contiguous()
     out, state_out = _ttt_plastic_fwd_ref(
         q_c, k_c, v_c, e_c, l_c, s_c, b_ttt, act_mode, mu, err_clip_c, surp_gamma, surp_beta, spec_rho, anchor_kappa
     )
@@ -784,18 +790,19 @@ def _ttt_plastic_backward(ctx, dout, dstate_out, _dckpt):
     bh, seq_len, d = q.shape
     dout_c = torch.zeros((bh, seq_len, d), dtype=q.dtype, device=q.device) if dout is None else dout.contiguous()
 
-    if q.is_cuda and q.dtype == torch.float32 and save_ckpt and ckpt.numel() > 0:
-        q_c = q.contiguous()
-        k_c = k.contiguous()
-        v_c = v.contiguous()
-        e_c = eta.contiguous()
-        l_c = lam.contiguous()
-        s_c = state_in.contiguous()
-        ck_c = ckpt.contiguous()
+    if q.is_cuda and q.dtype in (torch.float32, torch.bfloat16, torch.float16) and save_ckpt and ckpt.numel() > 0:
+        q_c = q.float().contiguous()
+        k_c = k.float().contiguous()
+        v_c = v.float().contiguous()
+        e_c = eta.float().contiguous()
+        l_c = lam.float().contiguous()
+        s_c = state_in.float().contiguous()
+        ck_c = ckpt.float().contiguous()
+        dout_f = dout_c.float().contiguous()
         if dstate_out is None:
             ds_ptr = 0
         else:
-            dso_c = dstate_out.contiguous()
+            dso_c = dstate_out.float().contiguous()
             ds_ptr = dso_c.data_ptr()
 
         dq = torch.empty_like(q_c)
@@ -815,7 +822,7 @@ def _ttt_plastic_backward(ctx, dout, dstate_out, _dckpt):
                 l_c.data_ptr(),
                 s_c.data_ptr(),
                 ck_c.data_ptr(),
-                dout_c.data_ptr(),
+                dout_f.data_ptr(),
                 ds_ptr,
                 dq.data_ptr(),
                 dk.data_ptr(),
@@ -839,7 +846,24 @@ def _ttt_plastic_backward(ctx, dout, dstate_out, _dckpt):
             ),
             "strata_py_ttt_plastic_bwd_d32",
         )
-        return dq, dk, dv, deta, dlam, dstate_in, None, None, None, None, None, None, None, None, None, None
+        return (
+            dq.to(q.dtype),
+            dk.to(k.dtype),
+            dv.to(v.dtype),
+            deta.to(eta.dtype),
+            dlam.to(lam.dtype),
+            dstate_in.to(state_in.dtype),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
 
     with torch.enable_grad():
         qr = q.detach().requires_grad_(True)

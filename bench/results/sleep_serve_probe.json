@@ -1,0 +1,113 @@
+{
+  "before_sleep_off": {
+    "health": {
+      "active_slots": 0,
+      "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 315.1 MiB VRAM, 64.0 MiB 0-VRAM Engram)",
+      "model": "genesis_brain",
+      "status": "ok",
+      "vram_bytes": 330445824
+    },
+    "mean_ppl": 373.321,
+    "probes": [
+      {
+        "name": "ir_verify_sig",
+        "prompt": "// crates/strata-ir/src/verify.rs\npub fn verify(module: &Module) -> Result<(),",
+        "text": "\n                                       ",
+        "ppl": 583.551,
+        "tok_s": 89.9
+      },
+      {
+        "name": "plastic_magic",
+        "prompt": "// crates/strata-serve/src/architectures/genesis.rs\npub const PLASTIC_STATE_MAGIC: &[u8; 8] =",
+        "text": " 0\n                                      ",
+        "ppl": 1780.722,
+        "tok_s": 116.2
+      },
+      {
+        "name": "model_family_enum",
+        "prompt": "// crates/strata-serve/src/architectures/mod.rs\npub enum ModelFamily {\n    DeepSeekMla,\n    Llama,\n",
+        "text": "                                        ",
+        "ppl": 115.477,
+        "tok_s": 115.0
+      },
+      {
+        "name": "engram_magic",
+        "prompt": "// crates/strata-runtime/src/ngram_prefetch.rs\npub const ENGRAM_SHARD_MAGIC: &[u8; 8] =",
+        "text": " 0\n                                      ",
+        "ppl": 947.639,
+        "tok_s": 119.1
+      },
+      {
+        "name": "cli_subcommands",
+        "prompt": "// crates/strata-cli/src/main.rs\n    match cmd {\n        \"check\" => cmd_check(&args[1..]),\n        \"ir\" =>",
+        "text": "\n                                       ",
+        "ppl": 331.899,
+        "tok_s": 117.7
+      },
+      {
+        "name": "strata_types_tier",
+        "prompt": "// crates/strata-types/src/lib.rs\npub enum MemoryTier {\n    Hbm,\n",
+        "text": "                                        ",
+        "ppl": 71.726,
+        "tok_s": 117.6
+      }
+    ]
+  },
+  "after_sleep_off": {
+    "health": {
+      "active_slots": 0,
+      "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 315.1 MiB VRAM, 64.0 MiB 0-VRAM Engram)",
+      "model": "genesis_brain_consolidated",
+      "status": "ok",
+      "vram_bytes": 330445824
+    },
+    "mean_ppl": 101.634,
+    "probes": [
+      {
+        "name": "ir_verify_sig",
+        "prompt": "// crates/strata-ir/src/verify.rs\npub fn verify(module: &Module) -> Result<(),",
+        "text": "\n                                       ",
+        "ppl": 76.405,
+        "tok_s": 88.9
+      },
+      {
+        "name": "plastic_magic",
+        "prompt": "// crates/strata-serve/src/architectures/genesis.rs\npub const PLASTIC_STATE_MAGIC: &[u8; 8] =",
+        "text": " (\n                                      ",
+        "ppl": 457.425,
+        "tok_s": 114.1
+      },
+      {
+        "name": "model_family_enum",
+        "prompt": "// crates/strata-serve/src/architectures/mod.rs\npub enum ModelFamily {\n    DeepSeekMla,\n    Llama,\n",
+        "text": "    pub: &mut,\n    pub: &mut,\n    pub: &mut,\n    pub: &mut,\n    pub",
+        "ppl": 61.15,
+        "tok_s": 114.6
+      },
+      {
+        "name": "engram_magic",
+        "prompt": "// crates/strata-runtime/src/ngram_prefetch.rs\npub const ENGRAM_SHARD_MAGIC: &[u8; 8] =",
+        "text": " (\n                                      ",
+        "ppl": 291.76,
+        "tok_s": 119.5
+      },
+      {
+        "name": "cli_subcommands",
+        "prompt": "// crates/strata-cli/src/main.rs\n    match cmd {\n        \"check\" => cmd_check(&args[1..]),\n        \"ir\" =>",
+        "text": " \"                                       ",
+        "ppl": 55.37,
+        "tok_s": 115.8
+      },
+      {
+        "name": "strata_types_tier",
+        "prompt": "// crates/strata-types/src/lib.rs\npub enum MemoryTier {\n    Hbm,\n",
+        "text": "                                        ",
+        "ppl": 31.923,
+        "tok_s": 122.6
+      }
+    ]
+  },
+  "mean_ppl_before": 373.321,
+  "mean_ppl_after": 101.634,
+  "permanent_retention_gain_pct": 72.78
+}

@@ -258,17 +258,29 @@ def run_pillar_1_inference(dev: torch.device) -> dict:
     g_lora = torch.cuda.CUDAGraph()
     with torch.cuda.graph(g_lora):
         _lora_step()
-    for _ in range(8):
+    for _ in range(12):
         g_base.replay()
         g_lora.replay()
     torch.cuda.synchronize()
     ev_s, ev_e = torch.cuda.Event(True), torch.cuda.Event(True)
     ovh_samples = []
     for _ in range(8):
-        ev_s.record(); g_base.replay(); ev_e.record(); ev_e.synchronize(); b0 = ev_s.elapsed_time(ev_e)
-        ev_s.record(); g_lora.replay(); ev_e.record(); ev_e.synchronize(); l0 = ev_s.elapsed_time(ev_e)
-        ev_s.record(); g_lora.replay(); ev_e.record(); ev_e.synchronize(); l1 = ev_s.elapsed_time(ev_e)
-        ev_s.record(); g_base.replay(); ev_e.record(); ev_e.synchronize(); b1 = ev_s.elapsed_time(ev_e)
+        ev_s.record()
+        for _ in range(3):
+            g_base.replay()
+        ev_e.record(); ev_e.synchronize(); b0 = ev_s.elapsed_time(ev_e)
+        ev_s.record()
+        for _ in range(3):
+            g_lora.replay()
+        ev_e.record(); ev_e.synchronize(); l0 = ev_s.elapsed_time(ev_e)
+        ev_s.record()
+        for _ in range(3):
+            g_lora.replay()
+        ev_e.record(); ev_e.synchronize(); l1 = ev_s.elapsed_time(ev_e)
+        ev_s.record()
+        for _ in range(3):
+            g_base.replay()
+        ev_e.record(); ev_e.synchronize(); b1 = ev_s.elapsed_time(ev_e)
         bm, lm = 0.5 * (b0 + b1), 0.5 * (l0 + l1)
         ovh_samples.append(((lm - bm) / bm) * 100.0)
     ovh_samples.sort()

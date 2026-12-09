@@ -25,6 +25,7 @@ mod executor_fused;
 mod executor_ops;
 mod ffi;
 pub mod gguf;
+pub mod gpu_genesis;
 pub mod gpu_llm;
 pub mod gpu_ops;
 mod gpu_ops_nd;

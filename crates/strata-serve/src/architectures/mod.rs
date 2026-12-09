@@ -174,13 +174,36 @@ impl LoadedFamilyModel {
 
     /// Advance the model by 1 token at position `pos` and write exact vocabulary logits into `state.logits`.
     pub fn forward_token(&self, tok: u32, pos: usize, state: &mut FamilyState) {
+        self.forward_token_with_plasticity(tok, pos, state, true);
+    }
+
+    /// Advance the model by 1 token with explicit living-weight plasticity control (`GENESIS-1/2`).
+    pub fn forward_token_with_plasticity(
+        &self,
+        tok: u32,
+        pos: usize,
+        state: &mut FamilyState,
+        plasticity: bool,
+    ) {
         match self {
             Self::DeepSeekMla(m) => m.forward_token(tok, pos, state),
             Self::Llama(m) => m.forward_token(tok, pos, state),
             Self::QwenFamily(m) => m.forward_token(tok, pos, state),
             Self::Gemma(m) => m.forward_token(tok, pos, state),
             Self::Mamba2(m) => m.forward_token(tok, pos, state),
-            Self::Genesis1(m) => m.forward_token(tok, pos, state),
+            Self::Genesis1(m) => m.forward_token_with_plasticity(tok, pos, state, plasticity),
+        }
+    }
+
+    /// Attach a companion 0-VRAM `.engram` (`STENGM01`) shard to a `GENESIS-2` model, if present.
+    pub fn attach_engram_shard(&mut self, path: &std::path::Path) -> Result<(), RuntimeError> {
+        match self {
+            Self::Genesis1(m) => m.attach_engram_shard(path),
+            Self::DeepSeekMla(_)
+            | Self::Llama(_)
+            | Self::QwenFamily(_)
+            | Self::Gemma(_)
+            | Self::Mamba2(_) => Ok(()),
         }
     }
 

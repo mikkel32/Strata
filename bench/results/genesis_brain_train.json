@@ -1,0 +1,107 @@
+{
+  "kind": "GENESIS-2 (+0-VRAM Engram)",
+  "preset": "hybrid_talkable",
+  "gpu": "NVIDIA L4",
+  "config": {
+    "arch": "genesis2_hybrid",
+    "d_emb": 256,
+    "n_layers": 12,
+    "d_model": 768,
+    "d_ffn": 2048,
+    "living_every": 4,
+    "proc_kron": 8,
+    "proc_rank": 32,
+    "proc_hbits": 11,
+    "lut_stages": 1,
+    "b_ttt": 16,
+    "engram_rows": 524288,
+    "engram_dim": 64,
+    "seq_len": 512,
+    "batch_size": 16,
+    "grad_accum": 2,
+    "lr": 0.0018
+  },
+  "serialized_gpu_mib": 61.62,
+  "virtual_params": 96178432,
+  "host_engram_mib": 64.0,
+  "aliased_bytes": 0,
+  "opt_steps": 1016,
+  "tokens_seen": 16646144,
+  "wall_s": 1200.72,
+  "tok_s": 13863.4,
+  "peak_vram_mib": 7806.88,
+  "val_fw_ppl_on": 319.793,
+  "val_fw_ppl_off": 373.945,
+  "val_code_ppl_on": 22.572,
+  "val_code_ppl_off": 30.925,
+  "samples": {
+    "In computer science, a compiler translates": " to the same year.\nThe first of the year is the first of the year in the year.\nThe first of the year is the first of the year in the year.\nThe first of the year is the first of the year, the year, the year, the year, and the year, and",
+    "def binary_search(arr, target):\n": "                                                                ",
+    "pub fn verify_module(module: &Module) -> Result<(),": "\n                                                               "
+  },
+  "history": [
+    {
+      "step": 150,
+      "tokens_seen": 2457600,
+      "wall_s": 176.22,
+      "train_loss": 6.1748,
+      "val_fw_ppl": 914.111,
+      "val_code_ppl": 52.543
+    },
+    {
+      "step": 300,
+      "tokens_seen": 4915200,
+      "wall_s": 354.86,
+      "train_loss": 5.8986,
+      "val_fw_ppl": 565.823,
+      "val_code_ppl": 45.297
+    },
+    {
+      "step": 450,
+      "tokens_seen": 7372800,
+      "wall_s": 533.43,
+      "train_loss": 5.6114,
+      "val_fw_ppl": 478.831,
+      "val_code_ppl": 36.682
+    },
+    {
+      "step": 600,
+      "tokens_seen": 9830400,
+      "wall_s": 712.16,
+      "train_loss": 4.9698,
+      "val_fw_ppl": 407.552,
+      "val_code_ppl": 27.413
+    },
+    {
+      "step": 750,
+      "tokens_seen": 12288000,
+      "wall_s": 890.14,
+      "train_loss": 5.0187,
+      "val_fw_ppl": 356.212,
+      "val_code_ppl": 27.578
+    },
+    {
+      "step": 900,
+      "tokens_seen": 14745600,
+      "wall_s": 1067.35,
+      "train_loss": 5.417,
+      "val_fw_ppl": 362.037,
+      "val_code_ppl": 22.412
+    }
+  ],
+  "pt_path": "/content/strata/checkpoints/genesis_brain.pt",
+  "export": {
+    "stpk_path": "/content/strata/checkpoints/genesis_brain.stpk",
+    "stpk_bytes": 196268565,
+    "engram_path": "/content/strata/checkpoints/genesis_brain.engram",
+    "engram_bytes": 67108928,
+    "model_type": "genesis2",
+    "vocab_size": 50257,
+    "d_emb": 256,
+    "d_model": 768,
+    "n_layers": 12,
+    "d_ffn": 2048,
+    "engram_rows": 524288,
+    "engram_dim": 64
+  }
+}
