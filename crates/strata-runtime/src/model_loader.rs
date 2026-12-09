@@ -61,6 +61,9 @@ pub struct ModelArchConfig {
     pub num_experts_per_tok: usize,
     pub engram_layer: usize,
     pub engram_dim: usize,
+    pub engram_heads: usize,
+    pub eta_max_fast: f32,
+    pub eta_max_slow: f32,
     pub has_dflash2: bool,
     pub rms_norm_eps: f32,
     pub rope_theta: f32,
@@ -103,6 +106,9 @@ impl Default for ModelArchConfig {
             num_experts_per_tok: 2,
             engram_layer: 2,
             engram_dim: 0,
+            engram_heads: 0,
+            eta_max_fast: 0.0,
+            eta_max_slow: 0.0,
             has_dflash2: false,
             rms_norm_eps: 1e-6,
             rope_theta: 10_000.0,
@@ -186,6 +192,15 @@ impl ModelArchConfig {
         }
         if let Some(v) = json.get("engram_dim").and_then(JsonValue::as_u64) {
             cfg.engram_dim = v as usize;
+        }
+        if let Some(v) = json.get("engram_heads").and_then(JsonValue::as_u64) {
+            cfg.engram_heads = v as usize;
+        }
+        if let Some(v) = json.get("eta_max_fast").and_then(JsonValue::as_f64) {
+            cfg.eta_max_fast = v as f32;
+        }
+        if let Some(v) = json.get("eta_max_slow").and_then(JsonValue::as_f64) {
+            cfg.eta_max_slow = v as f32;
         }
         if let Some(b) = json.get("has_dflash2").and_then(JsonValue::as_bool) {
             cfg.has_dflash2 = b;
@@ -452,6 +467,24 @@ impl ModelArchConfig {
             "engram_dim".to_owned(),
             JsonValue::Int(self.engram_dim as i64),
         );
+        if self.engram_heads > 0 {
+            m.insert(
+                "engram_heads".to_owned(),
+                JsonValue::Int(self.engram_heads as i64),
+            );
+        }
+        if self.eta_max_fast > 0.0 {
+            m.insert(
+                "eta_max_fast".to_owned(),
+                JsonValue::Float(f64::from(self.eta_max_fast)),
+            );
+        }
+        if self.eta_max_slow > 0.0 {
+            m.insert(
+                "eta_max_slow".to_owned(),
+                JsonValue::Float(f64::from(self.eta_max_slow)),
+            );
+        }
         m.insert("has_dflash2".to_owned(), JsonValue::Bool(self.has_dflash2));
         m.insert(
             "rms_norm_eps".to_owned(),

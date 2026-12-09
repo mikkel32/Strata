@@ -81,6 +81,7 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         "genesis.py",
         "genesis2.py",
         "genesis3.py",
+        "genesis3_350m.py",
         "invented_mixer.py",
         "living_weights.py",
         "memory.py",

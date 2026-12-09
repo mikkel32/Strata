@@ -21,14 +21,14 @@ use crate::cpu_cold_moe::{f16_bits_to_f32, f32_to_f16_bits};
 use crate::gpu_ops::GpuKernelLib;
 use crate::model_loader::{ModelArchConfig, StpkFile, normalize_tensor_name};
 use crate::ngram_prefetch::{
-    ENGRAM_HEADER_BYTES, ENGRAM_SHARD_MAGIC, engram_row_indices, splitmix64,
+    ENGRAM_HEADER_BYTES, ENGRAM_SHARD_MAGIC, engram_row_indices_n, splitmix64,
 };
 use crate::{CudaSession, DeviceBuffer, RuntimeError};
 
 /// Fast-weight head dimension (`32x32` nonlinear residual MLP per head, `16 KiB/head` FP32).
 pub const GPU_GENESIS_HEAD_DIM: usize = 32;
-/// Maximum tokens processed per GPU chunk (`512` balances Tensor Core efficiency & VRAM).
-const MAX_CHUNK_TOKENS: usize = 512;
+/// Maximum tokens processed per GPU chunk (`256` balances Tensor Core efficiency & `< 350 MiB` VRAM on 350M).
+const MAX_CHUNK_TOKENS: usize = 256;
 /// Bounded 0-VRAM Host-RAM session episodic index capacity (~4 MiB host RAM, 0 B GPU VRAM).
 const MAX_EPISODIC_KEYS: usize = 262_144;
 
@@ -336,10 +336,23 @@ struct GpuHostEngram {
     layer_idx: usize,
     num_rows: u64,
     d_engram: usize,
+    num_heads: usize,
     rows_f16: Vec<u16>, // CPU Host RAM (`0 B` GPU VRAM!)
     proj_t_f16: DeviceBuffer,
     gate_t_f16: DeviceBuffer,
     gate_b: Vec<f32>,
+}
+
+/// Compact GPU matrix storage: auto-packs exact-ternary `BitcosSparse` weights into `0.25 B/param`
+/// `TwoBitFast` bytes (`8×` less VRAM, `0.00e0` quantization error), keeping dense weights in FP16.
+enum GpuMat {
+    Fp16 {
+        w_t_f16: DeviceBuffer,
+    },
+    Ternary2Bit {
+        w_t_u8: DeviceBuffer,
+        row_scales: Vec<f32>,
+    },
 }
 
 enum GpuEmbed {
@@ -375,9 +388,9 @@ struct GpuLayer {
     lam_b: Vec<f32>,           // [H]
     ttt_norm_w: Vec<f32>,      // [32]
     ttt_norm_b: Vec<f32>,      // [32]
-    gate_t_f16: DeviceBuffer,  // [D, F]
-    up_t_f16: DeviceBuffer,    // [D, F]
-    down_t_f16: DeviceBuffer,  // [F, D]
+    gate_w: GpuMat,            // [D, F]
+    up_w: GpuMat,              // [D, F]
+    down_w: GpuMat,            // [F, D]
 }
 
 struct GpuGenesisWorker {
@@ -414,6 +427,7 @@ struct GpuGenesisWorker {
     d_ttt_st_out: DeviceBuffer,
     d_o_out: DeviceBuffer,
     d_ffn_mid: DeviceBuffer,
+    d_ffn_up: DeviceBuffer,
     d_ffn_mid_f16: DeviceBuffer,
     d_ffn_out: DeviceBuffer,
     d_eng_in_f16: DeviceBuffer,
@@ -520,6 +534,83 @@ fn upload_f16_row_major(
     buf.copy_from_host_u8(&bytes)?;
     *vram += bytes.len() as u64;
     Ok(buf)
+}
+
+/// Detect exact row-scaled ternary (`BitcosLinear` `{-s_r, 0, +s_r}`) weights and pack transposed
+/// `[cols_k, rows_n]` directly into `0.25 B/param` `TwoBitFast` (`+1->1, 0->0, -1->3`), falling
+/// back seamlessly to FP16 for non-ternary weights.
+fn upload_mat_auto_ternary(
+    session: &CudaSession,
+    w: &[f32],
+    rows_n: usize,
+    cols_k: usize,
+    vram: &mut u64,
+) -> Result<GpuMat, RuntimeError> {
+    if rows_n >= 128 && cols_k >= 128 && w.len() == rows_n * cols_k {
+        let mut row_scales = vec![0.0_f32; rows_n];
+        let mut is_ternary = true;
+        for (r, sc_slot) in row_scales.iter_mut().enumerate() {
+            let row = &w[r * cols_k..(r + 1) * cols_k];
+            let mut max_a = 0.0_f32;
+            for &val in row {
+                let a = val.abs();
+                if a > max_a {
+                    max_a = a;
+                }
+            }
+            if max_a < 1e-8 {
+                *sc_slot = 0.0;
+                continue;
+            }
+            let inv = 1.0 / max_a;
+            let mut row_ok = true;
+            for &val in row {
+                let q = val * inv;
+                if (q - q.round()).abs() > 0.025 {
+                    row_ok = false;
+                    break;
+                }
+            }
+            if !row_ok {
+                is_ternary = false;
+                break;
+            }
+            *sc_slot = max_a;
+        }
+        if is_ternary {
+            let total = cols_k * rows_n;
+            let n_bytes = total.div_ceil(4);
+            let mut packed = vec![0u8; n_bytes];
+            for k in 0..cols_k {
+                let dst_row = k * rows_n;
+                for (r, &sc) in row_scales.iter().enumerate() {
+                    let code: u8 = if sc < 1e-8 {
+                        0
+                    } else {
+                        let q = (w[r * cols_k + k] / sc).round();
+                        if q > 0.5 {
+                            1
+                        } else if q < -0.5 {
+                            3
+                        } else {
+                            0
+                        }
+                    };
+                    let flat = dst_row + r;
+                    packed[flat >> 2] |= code << ((flat & 3) * 2);
+                }
+            }
+            let buf = session.alloc_bytes(packed.len().max(16))?;
+            buf.copy_from_host_u8(&packed)?;
+            *vram += packed.len() as u64;
+            return Ok(GpuMat::Ternary2Bit {
+                w_t_u8: buf,
+                row_scales,
+            });
+        }
+    }
+    let w_t_f16 = upload_transposed_f16_padded(session, w, rows_n, cols_k, rows_n, vram)?;
+    Ok(GpuMat::Fp16 { w_t_f16 })
 }
 
 impl GpuGenesisWorker {
@@ -795,18 +886,9 @@ impl GpuGenesisWorker {
                 d_ffn,
                 8732 + l as u64 * 17,
             );
-            let gate_t_f16 = upload_transposed_f16_padded(
-                &session,
-                &gate_cpu,
-                d_ffn,
-                d,
-                d_ffn,
-                &mut vram_bytes,
-            )?;
-            let up_t_f16 =
-                upload_transposed_f16_padded(&session, &up_cpu, d_ffn, d, d_ffn, &mut vram_bytes)?;
-            let down_t_f16 =
-                upload_transposed_f16_padded(&session, &down_cpu, d, d_ffn, d, &mut vram_bytes)?;
+            let gate_w = upload_mat_auto_ternary(&session, &gate_cpu, d_ffn, d, &mut vram_bytes)?;
+            let up_w = upload_mat_auto_ternary(&session, &up_cpu, d_ffn, d, &mut vram_bytes)?;
+            let down_w = upload_mat_auto_ternary(&session, &down_cpu, d, d_ffn, &mut vram_bytes)?;
 
             layers.push(GpuLayer {
                 norm1_w,
@@ -825,9 +907,9 @@ impl GpuGenesisWorker {
                 lam_b,
                 ttt_norm_w,
                 ttt_norm_b,
-                gate_t_f16,
-                up_t_f16,
-                down_t_f16,
+                gate_w,
+                up_w,
+                down_w,
             });
         }
 
@@ -874,6 +956,15 @@ impl GpuGenesisWorker {
                 rows_f16.push(u16::from_le_bytes(chunk));
             }
             host_engram_bytes = (rows_f16.len() * 2) as u64;
+            let hdr_heads =
+                u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]) as usize;
+            let num_heads = if hdr_heads > 0 {
+                hdr_heads
+            } else if cfg.engram_heads > 0 {
+                cfg.engram_heads
+            } else {
+                16
+            };
             let proj_t_f16 =
                 upload_transposed_f16_padded(&session, &proj_cpu, d, d_engram, d, &mut vram_bytes)?;
             let gate_t_f16 =
@@ -882,6 +973,7 @@ impl GpuGenesisWorker {
                 layer_idx: cfg.engram_layer.min(n_layers.saturating_sub(1)),
                 num_rows,
                 d_engram,
+                num_heads,
                 rows_f16,
                 proj_t_f16,
                 gate_t_f16,
@@ -923,6 +1015,7 @@ impl GpuGenesisWorker {
         let d_ttt_st_out = alloc_scratch(st_bytes)?;
         let d_o_out = alloc_scratch(max_t * d * 4)?;
         let d_ffn_mid = alloc_scratch(max_t * d_ffn * 4)?;
+        let d_ffn_up = alloc_scratch(max_t * d_ffn * 4)?;
         let d_ffn_mid_f16 = alloc_scratch(max_t * d_ffn * 2)?;
         let d_ffn_out = alloc_scratch(max_t * d * 4)?;
         let d_eng_in_f16 = alloc_scratch(max_t * eng_d * 2)?;
@@ -966,6 +1059,7 @@ impl GpuGenesisWorker {
             d_ttt_st_out,
             d_o_out,
             d_ffn_mid,
+            d_ffn_up,
             d_ffn_mid_f16,
             d_ffn_out,
             d_eng_in_f16,
@@ -1252,7 +1346,7 @@ impl GpuGenesisWorker {
                 let mut acc = vec![0.0_f32; eng.d_engram];
                 for (ti, &hist) in eng_histories.iter().enumerate() {
                     acc.fill(0.0);
-                    let rids = engram_row_indices(hist, eng.num_rows);
+                    let rids = engram_row_indices_n(hist, eng.num_rows, eng.num_heads);
                     for &rid in &rids {
                         let base = (rid as usize) * eng.d_engram;
                         for (j, slot) in acc.iter_mut().enumerate().take(eng.d_engram) {
@@ -1557,23 +1651,29 @@ impl GpuGenesisWorker {
 
                 // 2d. Format `[H, T, 32]` L2-normalized Q/K/V + adaptive (or Dual-Timescale GENESIS-3) `eta`/`lam`.
                 let half_h = h / 2;
+                let eta_fast_cfg = if self.cfg.eta_max_fast > 0.0 {
+                    self.cfg.eta_max_fast
+                } else {
+                    GENESIS_ETA_MAX_V2
+                };
+                let eta_slow_cfg = if self.cfg.eta_max_slow > 0.0 {
+                    self.cfg.eta_max_slow
+                } else {
+                    GENESIS_ETA_MAX_SLOW_V3
+                };
                 for hi in 0..h {
                     let (eta_max, lam_min, lam_max) = if self.dual_timescale && half_h > 0 {
                         if hi >= half_h {
                             (
-                                GENESIS_ETA_MAX_SLOW_V3,
+                                eta_slow_cfg,
                                 GENESIS_LAM_MIN_SLOW_V3,
                                 GENESIS_LAM_MAX_SLOW_V3,
                             )
                         } else {
-                            (
-                                GENESIS_ETA_MAX_V2,
-                                GENESIS_LAM_MIN_FAST_V3,
-                                GENESIS_LAM_MAX_V2,
-                            )
+                            (eta_fast_cfg, GENESIS_LAM_MIN_FAST_V3, GENESIS_LAM_MAX_V2)
                         }
                     } else if is_v2_layer {
-                        (GENESIS_ETA_MAX_V2, GENESIS_LAM_MIN_V2, GENESIS_LAM_MAX_V2)
+                        (eta_fast_cfg, GENESIS_LAM_MIN_V2, GENESIS_LAM_MAX_V2)
                     } else {
                         (
                             GENESIS_ETA_MAX_LEGACY,
@@ -1713,7 +1813,7 @@ impl GpuGenesisWorker {
             }
             self.d_x.copy_from_host_f32(&x_host)?;
 
-            // 2g. Pre-FFN RMSNorm + Fused SwiGLU TC GEMM + Down TC GEMM.
+            // 2g. Pre-FFN RMSNorm + SwiGLU TC GEMM (FP16 or `0.25 B/param` TwoBitFast Ternary) + Down TC GEMM.
             ops.rmsnorm_fwd(
                 &self.d_x,
                 &self.layers[l].norm2_w,
@@ -1724,33 +1824,135 @@ impl GpuGenesisWorker {
                 eps,
             )?;
             ops.f32_to_half(&self.d_norm, &self.d_a_f16, (t * d) as u32)?;
-            ops.fused_swiglu_tc_async(
-                &self.d_a_f16,
-                &self.layers[l].gate_t_f16,
-                &self.layers[l].up_t_f16,
-                &self.d_ffn_mid,
-                t as u32,
-                d as u32,
-                f as u32,
-            )?;
+            match (&self.layers[l].gate_w, &self.layers[l].up_w) {
+                (GpuMat::Fp16 { w_t_f16: g_f16 }, GpuMat::Fp16 { w_t_f16: u_f16 }) => {
+                    ops.fused_swiglu_tc_async(
+                        &self.d_a_f16,
+                        g_f16,
+                        u_f16,
+                        &self.d_ffn_mid,
+                        t as u32,
+                        d as u32,
+                        f as u32,
+                    )?;
+                }
+                (g_mat, u_mat) => {
+                    let g_scales = match g_mat {
+                        GpuMat::Fp16 { w_t_f16 } => {
+                            ops.gemm_tc_splitk_async(
+                                &self.d_a_f16,
+                                w_t_f16,
+                                0,
+                                0,
+                                None,
+                                &self.d_ffn_mid,
+                                t as u32,
+                                d as u32,
+                                f as u32,
+                                1,
+                                0,
+                            )?;
+                            None
+                        }
+                        GpuMat::Ternary2Bit { w_t_u8, row_scales } => {
+                            ops.t158_twobit_tc(
+                                &self.d_a_f16,
+                                w_t_u8,
+                                &self.d_ffn_mid,
+                                t as u32,
+                                d as u32,
+                                f as u32,
+                            )?;
+                            Some(row_scales.as_slice())
+                        }
+                    };
+                    let u_scales = match u_mat {
+                        GpuMat::Fp16 { w_t_f16 } => {
+                            ops.gemm_tc_splitk_async(
+                                &self.d_a_f16,
+                                w_t_f16,
+                                0,
+                                0,
+                                None,
+                                &self.d_ffn_up,
+                                t as u32,
+                                d as u32,
+                                f as u32,
+                                1,
+                                0,
+                            )?;
+                            None
+                        }
+                        GpuMat::Ternary2Bit { w_t_u8, row_scales } => {
+                            ops.t158_twobit_tc(
+                                &self.d_a_f16,
+                                w_t_u8,
+                                &self.d_ffn_up,
+                                t as u32,
+                                d as u32,
+                                f as u32,
+                            )?;
+                            Some(row_scales.as_slice())
+                        }
+                    };
+                    self.session.synchronize()?;
+                    let mut g_host = self.d_ffn_mid.copy_to_host_f32(t * f)?;
+                    let u_host = self.d_ffn_up.copy_to_host_f32(t * f)?;
+                    for ti in 0..t {
+                        let base = ti * f;
+                        for j in 0..f {
+                            let gv = g_host[base + j] * g_scales.map_or(1.0, |s| s[j]);
+                            let uv = u_host[base + j] * u_scales.map_or(1.0, |s| s[j]);
+                            let sig = 1.0_f32 / (1.0_f32 + (-gv.clamp(-20.0, 20.0)).exp());
+                            g_host[base + j] = (gv * sig) * uv;
+                        }
+                    }
+                    self.d_ffn_mid.copy_from_host_f32(&g_host)?;
+                }
+            }
             ops.f32_to_half(&self.d_ffn_mid, &self.d_ffn_mid_f16, (t * f) as u32)?;
-            ops.gemm_tc_splitk_async(
-                &self.d_ffn_mid_f16,
-                &self.layers[l].down_t_f16,
-                0,
-                0,
-                None,
-                &self.d_ffn_out,
-                t as u32,
-                f as u32,
-                d as u32,
-                1,
-                0,
-            )?;
+            let down_scales = match &self.layers[l].down_w {
+                GpuMat::Fp16 { w_t_f16 } => {
+                    ops.gemm_tc_splitk_async(
+                        &self.d_ffn_mid_f16,
+                        w_t_f16,
+                        0,
+                        0,
+                        None,
+                        &self.d_ffn_out,
+                        t as u32,
+                        f as u32,
+                        d as u32,
+                        1,
+                        0,
+                    )?;
+                    None
+                }
+                GpuMat::Ternary2Bit { w_t_u8, row_scales } => {
+                    ops.t158_twobit_tc(
+                        &self.d_ffn_mid_f16,
+                        w_t_u8,
+                        &self.d_ffn_out,
+                        t as u32,
+                        f as u32,
+                        d as u32,
+                    )?;
+                    Some(row_scales.as_slice())
+                }
+            };
             self.session.synchronize()?;
             let add_ffn = self.d_ffn_out.copy_to_host_f32(t * d)?;
-            for i in 0..t * d {
-                x_host[i] += res_scale * add_ffn[i];
+            if let Some(ds) = down_scales {
+                for ti in 0..t {
+                    let base = ti * d;
+                    for j in 0..d {
+                        x_host[base + j] += res_scale * ds[j] * add_ffn[base + j];
+                    }
+                }
+            } else {
+                for i in 0..t * d {
+                    x_host[i] += res_scale * add_ffn[i];
+                }
             }
 
             self.d_x.copy_from_host_f32(&x_host)?;

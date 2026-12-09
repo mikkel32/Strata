@@ -18,7 +18,9 @@ use std::sync::Mutex;
 use strata_runtime::RuntimeError;
 use strata_runtime::cpu_cold_moe::f16_bits_to_f32;
 use strata_runtime::model_loader::{ModelArchConfig, StpkFile};
-use strata_runtime::ngram_prefetch::{ENGRAM_HEADER_BYTES, ENGRAM_SHARD_MAGIC, engram_row_indices};
+use strata_runtime::ngram_prefetch::{
+    ENGRAM_HEADER_BYTES, ENGRAM_SHARD_MAGIC, engram_row_indices_n,
+};
 
 use super::{
     FamilyState, load_norm_or_ones, load_tensor_opt, load_tensor_or_det, matvec, rmsnorm, sigmoid,
@@ -56,6 +58,7 @@ struct HostEngramL2 {
     layer_idx: usize,
     num_rows: u64,
     d_engram: usize,
+    num_heads: usize,
     /// Raw FP16 bits `[num_rows * d_engram]` strictly in CPU Host RAM (`0 B` GPU VRAM!).
     rows_f16: Vec<u16>,
     proj: Vec<f32>,   // [d_model, d_engram]
@@ -443,6 +446,14 @@ impl Genesis1Model {
         for &chunk in payload[..expected_elems * 2].as_chunks::<2>().0 {
             rows_f16.push(u16::from_le_bytes(chunk));
         }
+        let hdr_heads = u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]) as usize;
+        let num_heads = if hdr_heads > 0 {
+            hdr_heads
+        } else if self.cfg.engram_heads > 0 {
+            self.cfg.engram_heads
+        } else {
+            16
+        };
         let layer_idx = self
             .cfg
             .engram_layer
@@ -451,6 +462,7 @@ impl Genesis1Model {
             layer_idx,
             num_rows,
             d_engram,
+            num_heads,
             rows_f16,
             proj,
             gate_w,
@@ -553,7 +565,7 @@ impl Genesis1Model {
             if let Some(eng) = &self.engram_l2
                 && l == eng.layer_idx
             {
-                let row_ids = engram_row_indices(hist, eng.num_rows);
+                let row_ids = engram_row_indices_n(hist, eng.num_rows, eng.num_heads);
                 let mut gathered = vec![0.0_f32; eng.d_engram];
                 for &rid in &row_ids {
                     let base = (rid as usize) * eng.d_engram;
@@ -665,24 +677,31 @@ impl Genesis1Model {
                     .contains("genesis3");
                 let half_h = self.n_heads / 2;
 
+                let eta_fast_cfg = if self.cfg.eta_max_fast > 0.0 {
+                    self.cfg.eta_max_fast
+                } else {
+                    GENESIS_ETA_MAX_V2
+                };
+                let eta_slow_cfg = if self.cfg.eta_max_slow > 0.0 {
+                    self.cfg.eta_max_slow
+                } else {
+                    GENESIS_ETA_MAX_SLOW_V3
+                };
+
                 let ssm = &mut state.ssm_state[l];
                 for h in 0..self.n_heads {
                     let (eta_max, lam_min, lam_max) = if is_dual_v3 && half_h > 0 {
                         if h >= half_h {
                             (
-                                GENESIS_ETA_MAX_SLOW_V3,
+                                eta_slow_cfg,
                                 GENESIS_LAM_MIN_SLOW_V3,
                                 GENESIS_LAM_MAX_SLOW_V3,
                             )
                         } else {
-                            (
-                                GENESIS_ETA_MAX_V2,
-                                GENESIS_LAM_MIN_FAST_V3,
-                                GENESIS_LAM_MAX_V2,
-                            )
+                            (eta_fast_cfg, GENESIS_LAM_MIN_FAST_V3, GENESIS_LAM_MAX_V2)
                         }
                     } else if is_v2 {
-                        (GENESIS_ETA_MAX_V2, GENESIS_LAM_MIN_V2, GENESIS_LAM_MAX_V2)
+                        (eta_fast_cfg, GENESIS_LAM_MIN_V2, GENESIS_LAM_MAX_V2)
                     } else {
                         (
                             GENESIS_ETA_MAX_LEGACY,

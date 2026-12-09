@@ -1,0 +1,49 @@
+{
+  "milestone": "M91",
+  "production_350m": {
+    "virtual_params_m": 328.66,
+    "gpu_serialized_mib": 206.3,
+    "host_engram_mib": 256.0,
+    "living_layers": [
+      3,
+      7,
+      11,
+      15,
+      19,
+      23
+    ],
+    "aliased_bytes": 0
+  },
+  "save_resume_step5_diff": 0.0,
+  "save_resume_step8_diff": 0.002286,
+  "smoke_60_steps": {
+    "global_step": 60,
+    "phase": 3,
+    "nan_skips": 0,
+    "stpk_bytes": 20932647,
+    "engram_bytes": 8388672
+  },
+  "rust_gpu_parity": {
+    "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 70.4 MiB VRAM, 8.0 MiB 0-VRAM Engram)",
+    "pt_nll": 5.337087,
+    "rust_nll": 5.337012,
+    "nll_diff": 7.4e-05,
+    "pt_top1": 198,
+    "rust_top1": 198,
+    "exact_top1_match": true
+  },
+  "dry_run_cloud": {
+    "mode": "dry_run_cloud",
+    "preset": "350m",
+    "target_tokens": 2000000000,
+    "phase1_tokens": 1500000000,
+    "phase2_tokens": 400000000,
+    "phase3_tokens": 100000000,
+    "max_wall_hours": 8.0,
+    "cu_per_hour": 11.0,
+    "max_cu_spend": 120.0,
+    "estimated_max_cu": 88.0,
+    "within_cu_cap": true,
+    "ckpt_interval_min": 15.0
+  }
+}

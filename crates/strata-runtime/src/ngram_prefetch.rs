@@ -94,6 +94,28 @@ pub fn engram_row_indices(history: [u32; 3], num_rows: u64) -> [u64; ENGRAM_HEAD
     out
 }
 
+/// Compute `num_heads` Engram row indices (`num_heads / 2` bigram + `num_heads / 2` trigram)
+/// matching both legacy 16-head `GENESIS-2` and 4-head `GENESIS-3` bit-for-bit.
+#[must_use]
+pub fn engram_row_indices_n(history: [u32; 3], num_rows: u64, num_heads: usize) -> Vec<u64> {
+    let n = if num_heads == 0 {
+        ENGRAM_HEADS_PER_TOKEN
+    } else {
+        num_heads.min(ENGRAM_HEADS_PER_TOKEN)
+    };
+    let half = n / 2;
+    let mut out = Vec::with_capacity(n);
+    for h in 0..n {
+        let row = if h < half {
+            engram_bigram_row(h, history[1], history[2], num_rows)
+        } else {
+            engram_trigram_row(h, history[0], history[1], history[2], num_rows)
+        };
+        out.push(row);
+    }
+    out
+}
+
 /// Write a deterministic `.engram` shard file (64B header + raw FP16 `[num_rows, d_engram]` bytes).
 pub fn write_engram_shard(
     path: &Path,

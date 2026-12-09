@@ -251,8 +251,28 @@ pub(crate) fn parse_hf_tokenizer_json(text: &str) -> Result<ParsedHfTokenizer, R
             RuntimeError::InvalidArgument("HF tokenizer.json missing `model.vocab`".to_owned())
         })?;
 
-    // Determine max_digit_run from pre_tokenizer regex (Qwen2 uses `\p{N}`, Llama-3 uses `\p{N}{1,3}`).
-    let max_digit_run = if text.contains("\\p{N}{1,3}") { 3 } else { 1 };
+    // Determine max_digit_run from pre_tokenizer regex:
+    // - Llama-3 uses `\p{N}{1,3}` (3),
+    // - Pure GPT-2 ByteLevel (`"type": "ByteLevel"` + `"use_regex": true`, no `\p{N}` split) uses `\p{N}+` (255),
+    // - Qwen2 / default uses single-digit `\p{N}` (1).
+    let max_digit_run = if text.contains("\\p{N}{1,3}") {
+        3
+    } else if root
+        .get("pre_tokenizer")
+        .and_then(|pt| pt.get("type"))
+        .and_then(JsonValue::as_str)
+        == Some("ByteLevel")
+        && root
+            .get("pre_tokenizer")
+            .and_then(|pt| pt.get("use_regex"))
+            .and_then(JsonValue::as_bool)
+            == Some(true)
+        && !text.contains("\\p{N}")
+    {
+        255
+    } else {
+        1
+    };
     let is_spm = root
         .get("decoder")
         .and_then(|d| d.get("type"))

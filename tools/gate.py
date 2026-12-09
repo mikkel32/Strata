@@ -162,11 +162,15 @@ def check_python_baselines() -> bool:
         "python/strata_torch/alchemy.py",
         "python/strata_torch/genesis2.py",
         "python/strata_torch/genesis3.py",
+        "python/strata_torch/genesis3_350m.py",
         "python/strata_torch/sleep_consolidate.py",
         "python/strata_torch/sleep_consolidate_v3.py",
+        "tools/genesis_data_stream.py",
+        "tools/train_genesis3_350m.py",
         "bench/race_genesis3_scaling.py",
         "bench/m89_dual_timescale_retention.py",
         "bench/m90_ten_cycle_continual_sleep.py",
+        "bench/m91_genesis3_350m_smoke.py",
     ]
     for rel in scripts:
         p = ROOT / rel

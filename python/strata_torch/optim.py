@@ -173,12 +173,17 @@ class StrataFusedAdamW(Optimizer):
         self._mt_has_ternary = False
 
         chunks: list[tuple[int, int]] = []
+        restored_step = 0
         for idx, p in enumerate(ps):
             st = self.state[p]
             if len(st) == 0:
                 st["step"] = 0
                 st["exp_avg"] = torch.zeros_like(p)
                 st["exp_avg_sq"] = torch.zeros_like(p)
+            else:
+                st["exp_avg"] = st["exp_avg"].to(device=dev, dtype=torch.float32).contiguous()
+                st["exp_avg_sq"] = st["exp_avg_sq"].to(device=dev, dtype=torch.float32).contiguous()
+                restored_step = max(restored_step, int(st.get("step", 0)))
             self._mt_params.append(p)
             self._mt_m.append(st["exp_avg"])
             self._mt_v.append(st["exp_avg_sq"])
@@ -217,7 +222,31 @@ class StrataFusedAdamW(Optimizer):
         self._mt_sched_gpu = torch.zeros((8,), dtype=torch.float32, device=dev)
         self._mt_sched_ring = torch.zeros((16, 8), dtype=torch.float32, pin_memory=True)
         self._mt_sched_events = [None] * 16
+        if restored_step > 0 and self._mt_step == 0:
+            self._mt_step = restored_step
         self._mt_ready = True
+
+    def state_dict(self) -> dict:
+        if self._mt_ready and self._mt_step > 0:
+            for p in self._mt_params:
+                if p in self.state:
+                    self.state[p]["step"] = self._mt_step
+        return super().state_dict()
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        super().load_state_dict(state_dict)
+        self._mt_ready = False
+        max_step = 0
+        for group in self.param_groups:
+            for p in group["params"]:
+                st = self.state.get(p)
+                if st:
+                    max_step = max(max_step, int(st.get("step", 0)))
+                    if "exp_avg" in st:
+                        st["exp_avg"] = st["exp_avg"].to(device=p.device, dtype=torch.float32).contiguous()
+                    if "exp_avg_sq" in st:
+                        st["exp_avg_sq"] = st["exp_avg_sq"].to(device=p.device, dtype=torch.float32).contiguous()
+        self._mt_step = max_step
 
     def _sync_multi_descriptors(self) -> None:
         cur_ptrs = [

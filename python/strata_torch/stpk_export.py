@@ -38,8 +38,12 @@ def _gpt2_bytes_to_unicode() -> dict[int, str]:
     return {b: chr(c) for b, c in zip(bs, cs)}
 
 
-def build_gpt2_hf_tokenizer_json(out_path: Path) -> Path:
-    """Synthesize an exact HuggingFace `tokenizer.json` from `tiktoken.get_encoding('gpt2')`."""
+def build_gpt2_hf_tokenizer_json(out_path: Path, vocab_size: int = 50_257) -> Path:
+    """Synthesize an exact HuggingFace `tokenizer.json` from `tiktoken.get_encoding('gpt2')`.
+
+    When `vocab_size > 50_257` (`GENESIS-3-350M` uses `50_304`), also registers atomic ChatML &
+    Fill-in-the-Middle special tokens (`50257..50262`) cleanly in `added_tokens` and `vocab`.
+    """
     import tiktoken
 
     enc = tiktoken.get_encoding("gpt2")
@@ -77,21 +81,44 @@ def build_gpt2_hf_tokenizer_json(out_path: Path) -> Path:
             merges.append(f"{bytes_to_piece(best_pair[0])} {bytes_to_piece(best_pair[1])}")
 
     eot_id = enc.eot_token
+    added_tokens: list[dict[str, Any]] = [
+        {
+            "id": int(eot_id),
+            "content": "<|endoftext|>",
+            "single_word": False,
+            "lstrip": False,
+            "rstrip": False,
+            "normalized": False,
+            "special": True,
+        }
+    ]
+    if vocab_size > 50_257:
+        for tid, tok_str in (
+            (50_257, "<|im_start|>"),
+            (50_258, "<|im_end|>"),
+            (50_259, "<|fim_prefix|>"),
+            (50_260, "<|fim_suffix|>"),
+            (50_261, "<|fim_middle|>"),
+            (50_262, "<|file_sep|>"),
+        ):
+            if tid < vocab_size:
+                vocab[tok_str] = tid
+                added_tokens.append(
+                    {
+                        "id": tid,
+                        "content": tok_str,
+                        "single_word": False,
+                        "lstrip": False,
+                        "rstrip": False,
+                        "normalized": False,
+                        "special": True,
+                    }
+                )
     doc = {
         "version": "1.0",
         "truncation": None,
         "padding": None,
-        "added_tokens": [
-            {
-                "id": int(eot_id),
-                "content": "<|endoftext|>",
-                "single_word": False,
-                "lstrip": False,
-                "rstrip": False,
-                "normalized": False,
-                "special": True,
-            }
-        ],
+        "added_tokens": added_tokens,
         "normalizer": None,
         "pre_tokenizer": {
             "type": "ByteLevel",
@@ -170,8 +197,12 @@ def write_safetensors(tensors: dict[str, torch.Tensor], out_path: Path, metadata
             f.write(chunk)
 
 
-def write_engram_shard(host_table_f32: torch.Tensor, out_path: Path) -> int:
-    """Write exact `STENGM01` 64B-header + FP16 `[num_rows, d_engram]` shard (matches `ngram_prefetch.rs`)."""
+def write_engram_shard(host_table_f32: torch.Tensor, out_path: Path, num_heads: int = 16) -> int:
+    """Write exact `STENGM01` 64B-header + FP16 `[num_rows, d_engram]` shard (matches `ngram_prefetch.rs`).
+
+    Header bytes `[28..32]` record `num_heads` (`4` for `GENESIS-3`, `16` for legacy `GENESIS-2`,
+    backward-compatible with readers that treat `0` as `16`).
+    """
     t = host_table_f32.detach().cpu().to(torch.float16).contiguous()
     if t.ndim != 2:
         raise ValueError(f"Expected 2D host_table, got {tuple(t.shape)}")
@@ -182,6 +213,7 @@ def write_engram_shard(host_table_f32: torch.Tensor, out_path: Path) -> int:
     struct.pack_into("<I", header, 12, d_engram)
     struct.pack_into("<Q", header, 16, num_rows)
     struct.pack_into("<I", header, 24, 1)  # dtype = 1 (FP16)
+    struct.pack_into("<I", header, 28, int(num_heads))  # num_heads (0/16 legacy, 4 GENESIS-3)
     raw = t.numpy().astype("<f2", copy=False).tobytes()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("wb") as f:
@@ -277,6 +309,7 @@ def export_genesis_model_to_stpk(
 
     engram_path: Path | None = None
     engram_bytes = 0
+    engram_heads = int(getattr(model.engram, "num_heads", 16)) if has_engram else 0
     if has_engram:
         # Store tiny GPU projection & gate under `model.mem_l2.*` (never colliding with `is_engram_name`!)
         tensors["model.mem_l2.proj.weight"] = model.engram.proj.weight.detach().float().cpu().to(w_dtype)
@@ -284,10 +317,19 @@ def export_genesis_model_to_stpk(
         tensors["model.mem_l2.gate.bias"] = model.engram.gate.bias.detach().float().cpu()
         # Write the 0-VRAM Host-RAM Engram table directly as companion `<stem>.engram` (`STENGM01`)
         engram_path = out_stpk.with_suffix(".engram")
-        engram_bytes = write_engram_shard(model.engram.host_table, engram_path)
+        engram_bytes = write_engram_shard(model.engram.host_table, engram_path, num_heads=engram_heads)
 
     is_dual = bool(getattr(model, "dual_timescale", False))
-    cfg = {
+    eta_max_fast = 0.0
+    eta_max_slow = 0.0
+    for blk in model.layers:
+        if getattr(blk, "is_living_block", False) and hasattr(blk, "_eta_max"):
+            em = blk._eta_max.detach().float().reshape(-1)
+            eta_max_fast = float(em[0].item())
+            eta_max_slow = float(em[-1].item())
+            break
+    eos_ids = [50_256, 50_258] if vocab_size > 50_258 else [50_256]
+    cfg: dict[str, Any] = {
         "model_type": "genesis3" if is_dual else ("genesis2" if has_engram else "genesis1"),
         "vocab_size": vocab_size,
         "hidden_size": d_model,
@@ -296,18 +338,23 @@ def export_genesis_model_to_stpk(
         "num_key_value_heads": max(1, d_model // 32),
         "head_dim": 32,
         "intermediate_size": d_ffn,
-        "engram_layer": min(2, max(1, n_layers - 1)) if has_engram else 0,
+        "engram_layer": int(getattr(model, "engram_layer", min(2, max(1, n_layers - 1)))) if has_engram else 0,
         "engram_dim": engram_dim,
+        "engram_heads": engram_heads,
         "rms_norm_eps": 1e-6,
         "tie_word_embeddings": True,
         "bos_token_id": 50256,
-        "eos_token_id": [50256],
+        "eos_token_id": eos_ids,
     }
+    if eta_max_fast > 0.0:
+        cfg["eta_max_fast"] = eta_max_fast
+    if eta_max_slow > 0.0:
+        cfg["eta_max_slow"] = eta_max_slow
 
     with tempfile.TemporaryDirectory(prefix="strata_genesis_export_") as tmp:
         stage = Path(tmp)
         (stage / "config.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-        build_gpt2_hf_tokenizer_json(stage / "tokenizer.json")
+        build_gpt2_hf_tokenizer_json(stage / "tokenizer.json", vocab_size=vocab_size)
         write_safetensors(
             tensors,
             stage / "model.safetensors",
