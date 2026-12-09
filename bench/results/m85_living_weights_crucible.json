@@ -1,0 +1,153 @@
+{
+  "milestone": "M85",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "l1": {
+    "checkpoints": [
+      16,
+      64,
+      256,
+      1024,
+      4096,
+      8192
+    ],
+    "curves": {
+      "TTT-SwiGLU+MuonNS2": {
+        "16": 1.0533,
+        "64": 0.7136,
+        "256": 0.3158,
+        "1024": 0.2214,
+        "4096": 0.197,
+        "8192": 0.2116
+      },
+      "TTT-MLP+SGD-Mom": {
+        "16": 0.8196,
+        "64": 0.6031,
+        "256": 0.283,
+        "1024": 0.1883,
+        "4096": 0.1675,
+        "8192": 0.1538
+      },
+      "Linear Gated DeltaNet": {
+        "16": 0.9799,
+        "64": 0.8282,
+        "256": 0.7531,
+        "1024": 0.7392,
+        "4096": 0.7092,
+        "8192": 0.7045
+      },
+      "Sliding-Window Attn (W=64)": {
+        "16": 1.4866,
+        "64": 0.4491,
+        "256": 0.4265,
+        "1024": 0.4142,
+        "4096": 0.4021,
+        "8192": 0.3871
+      },
+      "Plasticity-OFF (Same Weights)": {
+        "16": 1.1763,
+        "64": 1.0886,
+        "256": 1.167,
+        "1024": 1.1315,
+        "4096": 1.0911,
+        "8192": 1.0725
+      }
+    },
+    "best_ttt_mse_8192": 0.1538,
+    "plasticity_off_mse_8192": 1.0725,
+    "linear_deltanet_mse_8192": 0.7045,
+    "sliding_attn_mse_8192": 0.3871
+  },
+  "l2": {
+    "n_unseen_docs": 9,
+    "doc_names": [
+      "crates\\strata-codegen-ptx\\src\\emit_ttt_sram.rs",
+      "crates\\strata-codegen-ptx\\src\\emit_procedural_gemm.rs",
+      "crates\\strata-codegen-ptx\\src\\emit_lut_vq.rs",
+      "crates\\strata-codegen-ptx\\src\\emit_flash_mla.rs",
+      "crates\\strata-codegen-ptx\\src\\emit_dit_kernels.rs",
+      "crates\\strata-codegen-ptx\\src\\emit_qwen4_deltanet.rs",
+      "gpu_ops_vision.rs[sec0]",
+      "gpu_ops_vision.rs[sec1]",
+      "gpu_ops_vision.rs[sec2]"
+    ],
+    "state_kib_o1": 384,
+    "plasticity_on_q_nll": [
+      4.4634,
+      4.3648,
+      4.358,
+      4.3552
+    ],
+    "plasticity_on_q_ppl": [
+      86.78,
+      78.63,
+      78.1,
+      77.89
+    ],
+    "plasticity_off_q_nll": [
+      5.0426,
+      5.0426,
+      5.0426,
+      5.0426
+    ],
+    "plasticity_off_q_ppl": [
+      154.88,
+      154.88,
+      154.88,
+      154.88
+    ],
+    "delta_on_minus_off_nll": [
+      -0.5793,
+      -0.6779,
+      -0.6846,
+      -0.6874
+    ],
+    "monotonic_q1_to_q4_ppl": true,
+    "eval_peak_vram_mib": 19.36
+  },
+  "l3": {
+    "n_needles": 12,
+    "state_kib_per_head": 16,
+    "runs": [
+      {
+        "total_t": 65536,
+        "mode": "TTT-MLP+MuonNS2",
+        "top1_recall": 1.0,
+        "mean_cosine": 0.7349,
+        "finite": true,
+        "max_abs_weight": 0.7147,
+        "state_kib_per_head": 16,
+        "wall_ms": 359.14
+      },
+      {
+        "total_t": 65536,
+        "mode": "TTT-MLP+SGD-Mom",
+        "top1_recall": 0.9167,
+        "mean_cosine": 0.4863,
+        "finite": true,
+        "max_abs_weight": 0.7112,
+        "state_kib_per_head": 16,
+        "wall_ms": 307.02
+      },
+      {
+        "total_t": 131072,
+        "mode": "TTT-MLP+MuonNS2",
+        "top1_recall": 1.0,
+        "mean_cosine": 0.7157,
+        "finite": true,
+        "max_abs_weight": 0.5954,
+        "state_kib_per_head": 16,
+        "wall_ms": 681.47
+      },
+      {
+        "total_t": 131072,
+        "mode": "TTT-MLP+SGD-Mom",
+        "top1_recall": 0.9375,
+        "mean_cosine": 0.5076,
+        "finite": true,
+        "max_abs_weight": 0.5701,
+        "state_kib_per_head": 16,
+        "wall_ms": 643.19
+      }
+    ]
+  }
+}

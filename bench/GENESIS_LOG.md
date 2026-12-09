@@ -171,3 +171,22 @@ Every scientific discovery, null result, failure diagnosis, bug caught on live R
   - **Live Speed & Peak-VRAM Race (`BH=32, T=512, D=32`):**
     - `MLP-SiLU + SGD-Mom (b=1, S=16)`: **`23.07 ms` vs `2,388.09 ms` (`103.53×` faster!)** and **`25.38 MiB` vs `412.31 MiB` (`16.25×` lower VRAM — down `20.6×` from Iteration 1's `521.62 MiB`!)**.
     - `SwiGLU + MuonNS2 (b=16, S=8)`: **`17.88 ms` vs `300.58 ms` (`16.81×` faster!)** and **`11.38 MiB` vs `103.97 MiB` (`9.14×` lower VRAM!)**.
+
+---
+
+## Milestone 85 — The Living-Weights Adaptation Crucible (`L1`, `L2`, `L3`)
+
+### Iteration 1–3 (`L1` Unseen Nonlinear Ciphers `t = 16 .. 8,192`) — Discovering Muon Operator-Norm Scaling & Decoupled Decay Equilibrium!
+- **Iteration 1 Falsification (`MSE ~ 1.0` across all models):** Dense 32D quadratic ciphers had `16,896` unknowns (unlearnable in 256 samples by any model), AND misaligned random `Q/K/V/O` projections trapped fast weights in random rotated spaces.
+- **Iteration 2 Falsification (`TTT-SwiGLU+MuonNS2`: `t=1024: 0.2289 -> t=8192: 0.4106`, `TTT-MLP+SGD`: `NaN`):** On a learnable 6D-manifold nonlinear SwiGLU cipher, `TTT-SwiGLU+MuonNS2` crushed `Linear Gated DeltaNet` (`0.7392`), `Sliding-Window Attn` (`0.4142`), and `Plasticity-OFF` (`1.1177`) at `t = 1,024`, but **drifted back up at `t = 8,192`**! Root cause: fixed weight decay `lam = 0.996` combined with decaying `eta_c = eta_0 / sqrt(c)` caused steady-state norm `||W_eq|| = eta_c / (1 - lam)` to shrink toward 0, while `TTT-SGD` with `eta_max = 0.90` exceeded `2/L` stability!
+- **Iteration 3 Refinement (Decoupled `lam_c = 1 - wd * eta_c` + Aligned Inner/Outer Readout + Calibrated `eta_max`):**
+  - **`TTT-MLP+SGD-Mom`:** **`0.8196 -> 0.6031 -> 0.2830 -> 0.1883 -> 0.1675 -> 0.1538`** at `t = 8,192` (**`6.97×`** lower MSE than `Plasticity-OFF 1.0725`, **`4.58×`** lower than `Linear Gated DeltaNet 0.7045`, **`2.52×`** lower than `Sliding-Window Attn (W=64) 0.3871`!).
+  - **`TTT-SwiGLU+MuonNS2`:** **`1.0533 -> 0.7136 -> 0.3158 -> 0.2214 -> 0.1970 -> 0.2116`** (**`5.07×`** lower than `Plasticity-OFF`, **`3.33×`** lower than `Linear DeltaNet`, **`1.83×`** lower than `Sliding-Window Attn`!).
+
+### Iteration 4–6 (`L2` Unseen Technical/Code Document Absorption & `L3` `64K–128K` Multi-Needle Recall)
+- **Iteration 4 Falsification (`Delta(ON-OFF) = +0.005` with `W=32` attention crutch; then `-0.1094` in Q1 -> `+0.2242` in Q4 without post-TTT norm):**
+  1. Putting a `W=32` sliding-window attention layer in series with `StrataLivingWeights` allowed first-order attention gradients to silence `TTT` during short training. Removing the crutch immediately yielded `-0.1094` nats in Q1!
+  2. Extrapolating `4×` past the `512`-tok training horizon without per-head post-TTT `LayerNorm(32)` caused `||W||_F` growth to push Q3/Q4 logits out-of-distribution (`+0.2242`). Adding per-head `LayerNorm(32)` + stateful `1,024`-tok BPTT fixed norm drift (`+0.0049`).
+- **Iteration 6 Breakthrough (Strictly Causal Next-Token Embedding Inner Target `k = ctx[t-b-1] -> v = norm(emb[t-b])`, ZERO Intra-Chunk Leakage, Cyclic Quartile-Balanced Eval on 9 Strictly Unseen Rust Files):**
+  - **`L2` (`384 KiB` $O(1)$ SRAM State, `19.36 MiB` Peak):** **`Plasticity-ON`** dropped **strictly monotonically `Q1 86.78 -> Q2 78.63 -> Q3 78.10 -> Q4 77.89`** vs **`Plasticity-OFF 154.88`** on the **EXACT SAME weights** (`Delta = -0.5793 -> -0.6779 -> -0.6846 -> -0.6874` nats — **`1.99×` lower perplexity** on unseen Rust source files!).
+  - **`L3` (`64K & 128K` 12-Needle Bursty Recall at Strict `16.0 KiB/head` $O(1)$ Memory):** **`TTT-MLP+MuonNS2`** achieved **`100.0%` Top-1 Recall at BOTH `65,536` (`Cos=+0.7349`, `359.1 ms`) AND `131,072` (`Cos=+0.7157`, `681.5 ms`, `max|W|=0.595`)**, beating `TTT-MLP+SGD-Mom` (`91.7%` / `Cos=+0.4863` at `64K`, `93.8%` / `Cos=+0.5076` at `128K`) by `+0.21..+0.25` cosine fidelity!

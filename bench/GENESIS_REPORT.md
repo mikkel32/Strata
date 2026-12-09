@@ -140,4 +140,14 @@ Compiling exact reverse-over-reverse second-order bilevel gradients `(dQ, dK, dV
 - **Live CUDA `torch.autograd.gradcheck`:** **PASS on ALL 6 inputs `(Q, K, V, eta, lam, state_in)` across ALL 4 modes** (`vs create_graph max_err = 7.15e-7 .. 1.91e-6`, FP64 CPU golden oracle parity `3.73e-9 .. 1.91e-6`).
 - **6-Arch `cuLink*` ELF64 CUBINs:** `sm_75, sm_80, sm_89, sm_90, sm_90a, sm_100a` ALL **`0 B` spills / `0 B` lmem / `0 B` stack** (`max_regs = 96..106`).
 
-*(Milestones 85–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*
+### Milestone 85 — The Living-Weights Adaptation Crucible (`L1`, `L2`, `L3`)
+
+Live empirical proof on RTX 2070 SUPER (`bench/results/m85_living_weights_crucible.json`) that SRAM-resident nonlinear Living Weights genuinely learn online at test time with **strict $O(1)$ memory** and **zero causal leakage**:
+
+| Crucible | Metric / Evaluation | Baseline / Ablation | **Strata Living Weights** | Proof Outcome |
+|---|---|---:|---:|---|
+| **`L1` Unseen Nonlinear Ciphers (`t=16..8,192`)** | `t = 8,192` Held-Out MSE (`16×` Extrap.) | `Plasticity-OFF`: `1.0725` · `DeltaNet`: `0.7045` · `Attn(W=64)`: `0.3871` | **`TTT-MLP+SGD`: `0.1538` · `TTT-SwiGLU+Muon`: `0.2116`** | **`6.97×`** vs OFF, **`4.58×`** vs DeltaNet, **`2.52×`** vs Attn |
+| **`L2` Unseen Rust Code Absorption (`9` Files)** | `Q1 -> Q2 -> Q3 -> Q4` PPL (`384 KiB` $O(1)$) | `Plasticity-OFF` (Same Weights): `154.88` flat | **`86.78 -> 78.63 -> 78.10 -> 77.89`** | **Strictly monotonic `Q1>Q2>Q3>Q4`**, **`-0.6874` nats (`1.99×` lower PPL!)** |
+| **`L3` `64K` & `128K` 12-Needle Recall (`16 KiB/H`)** | Top-1 Recall & Cosine Fidelity under `18×` Bursts | `TTT-SGD-Mom`: `91.7%` (`+0.486`) / `93.8%` (`+0.508`) | **`TTT-MuonNS2`: `100.0%` (`+0.735`) / `100.0%` (`+0.716`)** | **`100.0%` recall at `131,072` tokens (`681.5 ms`), `max|W|=0.595`** |
+
+*(Milestones 86–88 sections are appended live as each milestone passes its hardware crucible and verification gate.)*

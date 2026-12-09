@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 154
+TOTAL_STEPS = 155
 
 
 def check_no_stubs() -> bool:
@@ -1417,6 +1417,10 @@ def main() -> int:
         (
             f"[148/{TOTAL_STEPS}] M84 Live CUDA 6-Input Gradcheck (All 4 Modes) & 103.5x Speed / 16.25x VRAM Bilevel Arena Gate",
             [torch_python, "bench/m84_ttt_bilevel_arena.py", "--gate"],
+        ),
+        (
+            f"[149/{TOTAL_STEPS}] M85 Living-Weights Adaptation Crucible (L1 8K Ciphers, L2 Unseen Code Q1->Q4 PPL & L3 128K Muon 100% Recall)",
+            [torch_python, "bench/m85_living_weights_crucible.py", "--gate"],
         ),
     ]
 
