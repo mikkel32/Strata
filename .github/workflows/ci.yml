@@ -150,6 +150,7 @@ jobs:
           --test m67_roofline_llm_and_pack
           --test m87_genesis_living_session
           --test m88_genesis_4backend_export
+          --test genesis2_engram_and_consolidate
 
       - name: Run CPU-compatible M62-M79 SPIR-V, PipeLink, Language 2.0, SoloZeRO & strata-invent tests
         shell: bash
