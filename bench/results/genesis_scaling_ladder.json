@@ -641,6 +641,79 @@
             5.9046
           ]
         ]
+      },
+      "genesis3_zerotax": {
+        "contender": "GENESIS-3 (Zero-Tax)",
+        "serialized_mib": 26.405,
+        "host_engram_mib": 128.0,
+        "virtual_params_m": 43.42,
+        "optimizer_state_mib": 335.39,
+        "peak_vram_mib": 4006.4,
+        "aliased_bytes": 0,
+        "steps": 599,
+        "wake_step": 459,
+        "tokens_seen": 4907008,
+        "wall_s": 156.04,
+        "tok_s": 31446.9,
+        "val_fw_nll": 5.9528,
+        "val_fw_ppl": 384.83,
+        "val_code_nll": 3.4282,
+        "val_code_ppl": 30.82,
+        "val_mix_nll": 5.3216,
+        "val_mix_ppl": 204.72,
+        "val_fw_ppl_plasticity_off": 384.85,
+        "val_code_ppl_plasticity_off": 30.82,
+        "zero_shot": null,
+        "loss_curve": [
+          [
+            1,
+            10.2516
+          ],
+          [
+            50,
+            6.9995
+          ],
+          [
+            100,
+            5.7633
+          ],
+          [
+            150,
+            5.798
+          ],
+          [
+            200,
+            6.3973
+          ],
+          [
+            250,
+            5.9589
+          ],
+          [
+            300,
+            5.6362
+          ],
+          [
+            350,
+            5.4933
+          ],
+          [
+            400,
+            5.6717
+          ],
+          [
+            450,
+            5.6484
+          ],
+          [
+            500,
+            5.7558
+          ],
+          [
+            550,
+            5.0864
+          ]
+        ]
       }
     },
     "scale3_mid": {
@@ -1056,6 +1129,105 @@
             5.2506
           ]
         ]
+      },
+      "genesis3_zerotax": {
+        "contender": "GENESIS-3 (Zero-Tax)",
+        "serialized_mib": 78.024,
+        "host_engram_mib": 128.0,
+        "virtual_params_m": 115.82,
+        "optimizer_state_mib": 895.01,
+        "peak_vram_mib": 4991.9,
+        "aliased_bytes": 0,
+        "steps": 819,
+        "wake_step": 625,
+        "tokens_seen": 3354624,
+        "wall_s": 195.02,
+        "tok_s": 17201.1,
+        "val_fw_nll": 6.0739,
+        "val_fw_ppl": 434.35,
+        "val_code_nll": 3.5293,
+        "val_code_ppl": 34.1,
+        "val_mix_nll": 5.4377,
+        "val_mix_ppl": 229.91,
+        "val_fw_ppl_plasticity_off": 434.39,
+        "val_code_ppl_plasticity_off": 34.1,
+        "zero_shot": {
+          "hellaswag_acc_norm": 0.23,
+          "hellaswag_n": 100,
+          "arc_easy_acc_norm": 0.24,
+          "arc_easy_n": 100,
+          "code_top1_acc": 0.505
+        },
+        "loss_curve": [
+          [
+            1,
+            11.4244
+          ],
+          [
+            50,
+            7.3124
+          ],
+          [
+            100,
+            6.3591
+          ],
+          [
+            150,
+            6.2064
+          ],
+          [
+            200,
+            5.9549
+          ],
+          [
+            250,
+            6.3723
+          ],
+          [
+            300,
+            5.2816
+          ],
+          [
+            350,
+            5.8818
+          ],
+          [
+            400,
+            5.3902
+          ],
+          [
+            450,
+            6.1602
+          ],
+          [
+            500,
+            5.6707
+          ],
+          [
+            550,
+            4.9355
+          ],
+          [
+            600,
+            5.4005
+          ],
+          [
+            650,
+            5.4607
+          ],
+          [
+            700,
+            5.1367
+          ],
+          [
+            750,
+            5.6623
+          ],
+          [
+            800,
+            5.772
+          ]
+        ]
       }
     }
   },
@@ -1063,6 +1235,7 @@
     "genesis1": -0.1508,
     "genesis2_engram": -0.0896,
     "genesis25_hybrid": -0.0153,
+    "genesis3_zerotax": -0.0199,
     "dense_transformer": -0.0394,
     "deltanet_bitcos": 0.0025
   }

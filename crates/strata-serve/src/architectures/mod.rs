@@ -18,6 +18,8 @@ pub mod llama;
 pub mod mamba2;
 pub mod qwen_family;
 
+use std::collections::BTreeMap;
+
 use strata_runtime::RuntimeError;
 use strata_runtime::model_loader::{ModelArchConfig, StpkFile, normalize_tensor_name};
 
@@ -80,6 +82,10 @@ pub struct FamilyState {
     /// Per-layer causal Conv1D ring state.
     pub conv_state: Vec<Vec<f32>>,
     pub seq_len: usize,
+    /// `GENESIS-3` strictly causal 4-token context ring for 0-VRAM episodic recall.
+    pub episodic_ctx: [u32; 4],
+    /// `GENESIS-3` 0-VRAM Host-RAM zero-decay session episodic index (`STGP0002`).
+    pub episodic_ngrams: BTreeMap<u64, Vec<(u32, u16)>>,
 }
 
 impl FamilyState {
@@ -94,6 +100,8 @@ impl FamilyState {
             ssm_state: (0..n_layers).map(|_| Vec::new()).collect(),
             conv_state: (0..n_layers).map(|_| Vec::new()).collect(),
             seq_len: 0,
+            episodic_ctx: [0; 4],
+            episodic_ngrams: BTreeMap::new(),
         }
     }
 
@@ -114,6 +122,8 @@ impl FamilyState {
             v.fill(0.0);
         }
         self.seq_len = 0;
+        self.episodic_ctx = [0; 4];
+        self.episodic_ngrams.clear();
     }
 }
 

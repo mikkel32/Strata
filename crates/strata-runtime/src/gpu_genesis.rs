@@ -10,6 +10,7 @@
 //! weights at tens of thousands of tokens/sec on consumer GPUs while serving interactive
 //! Plasticity-ON / Plasticity-OFF generation through `strata-serve`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -19,13 +20,17 @@ use std::thread;
 use crate::cpu_cold_moe::{f16_bits_to_f32, f32_to_f16_bits};
 use crate::gpu_ops::GpuKernelLib;
 use crate::model_loader::{ModelArchConfig, StpkFile, normalize_tensor_name};
-use crate::ngram_prefetch::{ENGRAM_HEADER_BYTES, ENGRAM_SHARD_MAGIC, engram_row_indices};
+use crate::ngram_prefetch::{
+    ENGRAM_HEADER_BYTES, ENGRAM_SHARD_MAGIC, engram_row_indices, splitmix64,
+};
 use crate::{CudaSession, DeviceBuffer, RuntimeError};
 
 /// Fast-weight head dimension (`32x32` nonlinear residual MLP per head, `16 KiB/head` FP32).
 pub const GPU_GENESIS_HEAD_DIM: usize = 32;
 /// Maximum tokens processed per GPU chunk (`512` balances Tensor Core efficiency & VRAM).
 const MAX_CHUNK_TOKENS: usize = 512;
+/// Bounded 0-VRAM Host-RAM session episodic index capacity (~4 MiB host RAM, 0 B GPU VRAM).
+const MAX_EPISODIC_KEYS: usize = 262_144;
 
 /// M86 autonomously discovered `genesis_plasticity_v1` constants.
 const GENESIS_MU: f32 = 0.80;
@@ -37,11 +42,15 @@ const GENESIS_ANCHOR_KAPPA: f32 = 0.50;
 const GENESIS_ETA_MAX_V2: f32 = 0.08;
 const GENESIS_LAM_MIN_V2: f32 = 0.95;
 const GENESIS_LAM_MAX_V2: f32 = 0.992;
+const GENESIS_LAM_MIN_FAST_V3: f32 = 0.94;
+const GENESIS_ETA_MAX_SLOW_V3: f32 = 0.025;
+const GENESIS_LAM_MIN_SLOW_V3: f32 = 0.9992;
+const GENESIS_LAM_MAX_SLOW_V3: f32 = 0.99998;
 const GENESIS_ETA_MAX_LEGACY: f32 = 0.10;
 const GENESIS_LAM_MIN_LEGACY: f32 = 0.994;
 const GENESIS_LAM_MAX_LEGACY: f32 = 0.9998;
 
-/// Serializable session state mirroring `strata-serve::FamilyState` (`STGP0001` compatible).
+/// Serializable session state mirroring `strata-serve::FamilyState` (`STGP0001` / `STGP0002` compatible).
 #[derive(Debug, Clone)]
 pub struct GpuGenesisState {
     pub ssm_state: Vec<Vec<f32>>,
@@ -49,6 +58,10 @@ pub struct GpuGenesisState {
     pub hidden: Vec<f32>,
     pub logits: Vec<f32>,
     pub seq_len: usize,
+    /// Last 4 token IDs observed in this living session (for strictly causal episodic memory).
+    pub episodic_ctx: [u32; 4],
+    /// 0-VRAM Host-RAM zero-decay episodic associative index (`key -> [(next_tok, count)]`).
+    pub episodic_ngrams: BTreeMap<u64, Vec<(u32, u16)>>,
 }
 
 /// Output of advancing a living session on GPU over one or more tokens.
@@ -74,6 +87,8 @@ enum WorkerCmd {
         tokens: Vec<u32>,
         state: GpuGenesisState,
         plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
         compute_all_logits: bool,
         reply: mpsc::Sender<Result<GpuGenesisStepResult, RuntimeError>>,
     },
@@ -85,6 +100,8 @@ enum WorkerCmd {
         top_p: f32,
         seed: u64,
         plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
         eos_ids: Vec<u32>,
         reply: mpsc::Sender<Result<GpuGenesisGenResult, RuntimeError>>,
     },
@@ -207,6 +224,19 @@ impl GpuGenesisHandle {
         plasticity: bool,
         compute_all_logits: bool,
     ) -> Result<GpuGenesisStepResult, RuntimeError> {
+        self.step_chunk_with_episodic(tokens, state, plasticity, false, false, compute_all_logits)
+    }
+
+    /// Process tokens on GPU with explicit `GENESIS-3` 0-VRAM episodic cache control.
+    pub fn step_chunk_with_episodic(
+        &self,
+        tokens: &[u32],
+        state: GpuGenesisState,
+        plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
+        compute_all_logits: bool,
+    ) -> Result<GpuGenesisStepResult, RuntimeError> {
         let (reply_tx, reply_rx) = mpsc::channel();
         {
             let guard = self.tx.lock().map_err(|_| {
@@ -217,6 +247,8 @@ impl GpuGenesisHandle {
                     tokens: tokens.to_vec(),
                     state,
                     plasticity,
+                    episodic_cache,
+                    record_episodic,
                     compute_all_logits,
                     reply: reply_tx,
                 })
@@ -242,6 +274,35 @@ impl GpuGenesisHandle {
         plasticity: bool,
         eos_ids: &[u32],
     ) -> Result<GpuGenesisGenResult, RuntimeError> {
+        self.generate_with_episodic(
+            prompt_tokens,
+            state,
+            max_new_tokens,
+            temperature,
+            top_p,
+            seed,
+            plasticity,
+            false,
+            false,
+            eos_ids,
+        )
+    }
+
+    /// Autoregressive GPU generation with explicit `GENESIS-3` 0-VRAM episodic recall control.
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_with_episodic(
+        &self,
+        prompt_tokens: &[u32],
+        state: GpuGenesisState,
+        max_new_tokens: usize,
+        temperature: f32,
+        top_p: f32,
+        seed: u64,
+        plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
+        eos_ids: &[u32],
+    ) -> Result<GpuGenesisGenResult, RuntimeError> {
         let (reply_tx, reply_rx) = mpsc::channel();
         {
             let guard = self.tx.lock().map_err(|_| {
@@ -256,6 +317,8 @@ impl GpuGenesisHandle {
                     top_p,
                     seed,
                     plasticity,
+                    episodic_cache,
+                    record_episodic,
                     eos_ids: eos_ids.to_vec(),
                     reply: reply_tx,
                 })
@@ -326,6 +389,7 @@ struct GpuGenesisWorker {
     n_heads: usize,
     d_ffn: usize,
     is_v2: bool,
+    dual_timescale: bool,
     embed: GpuEmbed,
     norm_f_w: DeviceBuffer,
     layers: Vec<GpuLayer>,
@@ -868,6 +932,7 @@ impl GpuGenesisWorker {
         let d_h_bot_f16 = alloc_scratch(max_t * max_emb_dim * 2)?;
         let d_logits = alloc_scratch(max_t * v_pad * 4)?;
 
+        let dual_timescale = cfg.model_type.to_ascii_lowercase().contains("genesis3");
         Ok(Self {
             session,
             device_name,
@@ -877,6 +942,7 @@ impl GpuGenesisWorker {
             n_heads,
             d_ffn,
             is_v2,
+            dual_timescale,
             embed,
             norm_f_w,
             layers,
@@ -922,11 +988,20 @@ impl GpuGenesisWorker {
                     tokens,
                     mut state,
                     plasticity,
+                    episodic_cache,
+                    record_episodic,
                     compute_all_logits,
                     reply,
                 } => {
-                    let res =
-                        self.run_tokens(&ops, &tokens, &mut state, plasticity, compute_all_logits);
+                    let res = self.run_tokens(
+                        &ops,
+                        &tokens,
+                        &mut state,
+                        plasticity,
+                        episodic_cache,
+                        record_episodic,
+                        compute_all_logits,
+                    );
                     let out = res.map(|(last_logits, nll_sum, nll_count)| GpuGenesisStepResult {
                         last_logits,
                         nll_sum,
@@ -943,6 +1018,8 @@ impl GpuGenesisWorker {
                     top_p,
                     seed,
                     plasticity,
+                    episodic_cache,
+                    record_episodic,
                     eos_ids,
                     reply,
                 } => {
@@ -955,6 +1032,8 @@ impl GpuGenesisWorker {
                         top_p,
                         seed,
                         plasticity,
+                        episodic_cache,
+                        record_episodic,
                         &eos_ids,
                     );
                     let _ = reply.send(out.map(
@@ -983,10 +1062,20 @@ impl GpuGenesisWorker {
         top_p: f32,
         seed: u64,
         plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
         eos_ids: &[u32],
     ) -> Result<(Vec<u32>, f64, usize), RuntimeError> {
         let (mut last_logits, prompt_nll_sum, prompt_nll_count) = if !prompt_tokens.is_empty() {
-            self.run_tokens(ops, prompt_tokens, state, plasticity, true)?
+            self.run_tokens(
+                ops,
+                prompt_tokens,
+                state,
+                plasticity,
+                episodic_cache,
+                record_episodic,
+                true,
+            )?
         } else {
             (state.logits.clone(), 0.0, 0)
         };
@@ -999,7 +1088,15 @@ impl GpuGenesisWorker {
             }
             generated.push(nxt);
             if step + 1 < max_new_tokens {
-                let (logits_next, _, _) = self.run_tokens(ops, &[nxt], state, plasticity, false)?;
+                let (logits_next, _, _) = self.run_tokens(
+                    ops,
+                    &[nxt],
+                    state,
+                    plasticity,
+                    episodic_cache,
+                    record_episodic,
+                    false,
+                )?;
                 last_logits = logits_next;
             }
         }
@@ -1007,12 +1104,15 @@ impl GpuGenesisWorker {
         Ok((generated, prompt_nll_sum, prompt_nll_count))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_tokens(
         &self,
         ops: &GpuKernelLib<'_>,
         tokens: &[u32],
         state: &mut GpuGenesisState,
         plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
         compute_all_logits: bool,
     ) -> Result<(Vec<f32>, f64, usize), RuntimeError> {
         if tokens.is_empty() {
@@ -1033,6 +1133,8 @@ impl GpuGenesisWorker {
                 next_after,
                 state,
                 plasticity,
+                episodic_cache,
+                record_episodic,
                 compute_all_logits,
             )?;
             last_logits = logits_last;
@@ -1044,6 +1146,7 @@ impl GpuGenesisWorker {
         Ok((last_logits, total_nll, total_cnt))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_single_chunk(
         &self,
         ops: &GpuKernelLib<'_>,
@@ -1051,6 +1154,8 @@ impl GpuGenesisWorker {
         next_after_chunk: Option<u32>,
         state: &mut GpuGenesisState,
         plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
         compute_all_logits: bool,
     ) -> Result<(Vec<f32>, f64, usize), RuntimeError> {
         let t = tokens.len();
@@ -1450,17 +1555,32 @@ impl GpuGenesisWorker {
                     Vec::new()
                 };
 
-                // 2d. Format `[H, T, 32]` L2-normalized Q/K/V + adaptive `eta`/`lam`.
-                let (eta_max, lam_min, lam_max) = if is_v2_layer {
-                    (GENESIS_ETA_MAX_V2, GENESIS_LAM_MIN_V2, GENESIS_LAM_MAX_V2)
-                } else {
-                    (
-                        GENESIS_ETA_MAX_LEGACY,
-                        GENESIS_LAM_MIN_LEGACY,
-                        GENESIS_LAM_MAX_LEGACY,
-                    )
-                };
+                // 2d. Format `[H, T, 32]` L2-normalized Q/K/V + adaptive (or Dual-Timescale GENESIS-3) `eta`/`lam`.
+                let half_h = h / 2;
                 for hi in 0..h {
+                    let (eta_max, lam_min, lam_max) = if self.dual_timescale && half_h > 0 {
+                        if hi >= half_h {
+                            (
+                                GENESIS_ETA_MAX_SLOW_V3,
+                                GENESIS_LAM_MIN_SLOW_V3,
+                                GENESIS_LAM_MAX_SLOW_V3,
+                            )
+                        } else {
+                            (
+                                GENESIS_ETA_MAX_V2,
+                                GENESIS_LAM_MIN_FAST_V3,
+                                GENESIS_LAM_MAX_V2,
+                            )
+                        }
+                    } else if is_v2_layer {
+                        (GENESIS_ETA_MAX_V2, GENESIS_LAM_MIN_V2, GENESIS_LAM_MAX_V2)
+                    } else {
+                        (
+                            GENESIS_ETA_MAX_LEGACY,
+                            GENESIS_LAM_MIN_LEGACY,
+                            GENESIS_LAM_MAX_LEGACY,
+                        )
+                    };
                     let h_off = hi * GPU_GENESIS_HEAD_DIM;
                     let eta_w_row = &self.layers[l].eta_w[hi * d..(hi + 1) * d];
                     let lam_w_row = &self.layers[l].lam_w[hi * d..(hi + 1) * d];
@@ -1717,23 +1837,54 @@ impl GpuGenesisWorker {
         };
 
         self.session.synchronize()?;
-        let all_logits = self.d_logits.copy_to_host_f32(rows_for_logits * v_pad)?;
+        let mut all_logits = self.d_logits.copy_to_host_f32(rows_for_logits * v_pad)?;
 
+        let use_episodic = plasticity && episodic_cache;
+        let do_record = use_episodic && record_episodic;
         let mut nll_sum = 0.0_f64;
         let mut nll_count = 0_usize;
-        if compute_all_logits {
-            for ti in 0..t {
-                let target_opt = if ti + 1 < t {
-                    Some(tokens[ti + 1] as usize)
-                } else {
-                    next_after_chunk.map(|x| x as usize)
-                };
-                if let Some(tgt) = target_opt
-                    && tgt < v
-                {
-                    let row = &all_logits[ti * v_pad..ti * v_pad + v];
-                    nll_sum += cross_entropy_row(row, tgt);
-                    nll_count += 1;
+
+        for (ti, &tok) in tokens.iter().enumerate() {
+            let abs_pos = base_pos + ti;
+            // Strictly causal: record `prev_ctx -> tok` ONLY when mutating session & prior context exists!
+            if do_record && abs_pos >= 3 {
+                record_episodic_token(
+                    &mut state.episodic_ngrams,
+                    state.episodic_ctx,
+                    tok,
+                    abs_pos >= 4,
+                );
+            }
+            // Shift `tok` into the 4-token context ring `[c0, c1, c2, c3]`
+            state.episodic_ctx[0] = state.episodic_ctx[1];
+            state.episodic_ctx[1] = state.episodic_ctx[2];
+            state.episodic_ctx[2] = state.episodic_ctx[3];
+            state.episodic_ctx[3] = tok;
+
+            let row_idx_opt = if compute_all_logits {
+                Some(ti)
+            } else if ti + 1 == t {
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(r_idx) = row_idx_opt {
+                let row = &mut all_logits[r_idx * v_pad..r_idx * v_pad + v];
+                if use_episodic && !state.episodic_ngrams.is_empty() {
+                    blend_episodic_logits(&state.episodic_ngrams, state.episodic_ctx, row);
+                }
+                if compute_all_logits {
+                    let target_opt = if ti + 1 < t {
+                        Some(tokens[ti + 1] as usize)
+                    } else {
+                        next_after_chunk.map(|x| x as usize)
+                    };
+                    if let Some(tgt) = target_opt
+                        && tgt < v
+                    {
+                        nll_sum += cross_entropy_row(row, tgt);
+                        nll_count += 1;
+                    }
                 }
             }
         }
@@ -1741,6 +1892,97 @@ impl GpuGenesisWorker {
         let last_logits = all_logits[last_off..last_off + v].to_vec();
         state.seq_len += t;
         Ok((last_logits, nll_sum, nll_count))
+    }
+}
+
+/// Exact SplitMix64 4-gram and 3-gram context hashes for 0-VRAM session episodic recall.
+#[inline]
+pub fn episodic_keys_4_and_3(ctx: [u32; 4]) -> (u64, u64) {
+    let k01 = (u64::from(ctx[0]) << 32) ^ u64::from(ctx[1]);
+    let k23 = (u64::from(ctx[2]) << 32) ^ u64::from(ctx[3]);
+    let key4 = splitmix64(k01 ^ splitmix64(k23) ^ 0x4745_4e33_4550_3447) | 1;
+    let key3 = splitmix64(
+        (u64::from(ctx[1]) << 32)
+            ^ u64::from(ctx[2])
+            ^ u64::from(ctx[3]).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ 0x4745_4e33_4550_3347,
+    ) & !1u64;
+    (key4, key3)
+}
+
+/// Strictly causal update of the bounded 0-VRAM Host-RAM session episodic associative table.
+pub fn record_episodic_token(
+    table: &mut BTreeMap<u64, Vec<(u32, u16)>>,
+    ctx: [u32; 4],
+    next_tok: u32,
+    has_4gram: bool,
+) {
+    let (key4, key3) = episodic_keys_4_and_3(ctx);
+    let keys: [Option<u64>; 2] = [if has_4gram { Some(key4) } else { None }, Some(key3)];
+    for k_opt in keys {
+        let Some(key) = k_opt else { continue };
+        if !table.contains_key(&key) && table.len() >= MAX_EPISODIC_KEYS {
+            continue;
+        }
+        let entry = table.entry(key).or_default();
+        if let Some((_, cnt)) = entry.iter_mut().find(|(t, _)| *t == next_tok) {
+            *cnt = cnt.saturating_add(1);
+        } else if entry.len() < 4 {
+            entry.push((next_tok, 1));
+        } else if let Some(min_slot) = entry.iter_mut().min_by_key(|(_, c)| *c)
+            && min_slot.1 <= 1
+        {
+            *min_slot = (next_tok, 1);
+        }
+    }
+}
+
+/// Exact Neural-Cache log-probability interpolation (`p_eff = (1 - alpha) * p_neural + alpha * p_ep`)
+/// over matched 4-gram / 3-gram prior session continuations (0 B GPU VRAM, strictly causal!).
+pub fn blend_episodic_logits(
+    table: &BTreeMap<u64, Vec<(u32, u16)>>,
+    ctx: [u32; 4],
+    logits: &mut [f32],
+) {
+    let (key4, key3) = episodic_keys_4_and_3(ctx);
+    let (hits, alpha_cap, smooth) = if let Some(h4) = table.get(&key4) {
+        (h4, 0.72_f64, 1.0_f64)
+    } else if let Some(h3) = table.get(&key3) {
+        (h3, 0.45_f64, 2.0_f64)
+    } else {
+        return;
+    };
+    let tot_cnt: f64 = hits.iter().map(|(_, c)| f64::from(*c)).sum();
+    if tot_cnt <= 0.0 || logits.is_empty() {
+        return;
+    }
+    let alpha = alpha_cap * (tot_cnt / (tot_cnt + smooth));
+    let one_minus = 1.0 - alpha;
+
+    let mut max_v = f32::NEG_INFINITY;
+    for &x in logits.iter() {
+        if x > max_v {
+            max_v = x;
+        }
+    }
+    let mut sum_exp = 0.0_f64;
+    for &x in logits.iter() {
+        sum_exp += f64::from((x - max_v).exp());
+    }
+    let lse = f64::from(max_v) + sum_exp.max(1e-30).ln();
+    let log_one_minus = one_minus.ln();
+
+    // Scale all neural log-probs by `(1 - alpha)` in log-space, then add `alpha * p_ep` for matched tokens!
+    for x in logits.iter_mut() {
+        *x = (f64::from(*x) - lse + log_one_minus) as f32;
+    }
+    for &(tok, cnt) in hits {
+        let idx = tok as usize;
+        if idx < logits.len() {
+            let p_n = f64::from(logits[idx]).exp();
+            let p_e = alpha * (f64::from(cnt) / tot_cnt);
+            logits[idx] = (p_n + p_e).max(1e-30).ln() as f32;
+        }
     }
 }
 

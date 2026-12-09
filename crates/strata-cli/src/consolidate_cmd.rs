@@ -18,6 +18,7 @@ use strata_runtime::RuntimeError;
 use strata_runtime::model_loader::{STPK_ALIGN, StpkEncoding, StpkFile, StpkTensorEntry};
 
 const PLASTIC_STATE_MAGIC: &[u8; 8] = b"STGP0001";
+const PLASTIC_STATE_MAGIC_V2: &[u8; 8] = b"STGP0002";
 const HEAD_DIM: usize = 32;
 
 struct ParsedStgp {
@@ -31,12 +32,22 @@ fn parse_stgp_file(path: &Path) -> Result<ParsedStgp, RuntimeError> {
     let blob = fs::read(path).map_err(|e| {
         RuntimeError::InvalidArgument(format!("failed to read `{}`: {e}", path.display()))
     })?;
-    if blob.len() < 28 || &blob[..8] != PLASTIC_STATE_MAGIC {
+    if blob.len() < 28 {
         return Err(RuntimeError::InvalidArgument(format!(
-            "invalid STGP0001 plastic state header in `{}`",
+            "invalid STGP0001/STGP0002 plastic state header in `{}`",
             path.display()
         )));
     }
+    let is_v2_blob = if &blob[..8] == PLASTIC_STATE_MAGIC {
+        false
+    } else if &blob[..8] == PLASTIC_STATE_MAGIC_V2 {
+        true
+    } else {
+        return Err(RuntimeError::InvalidArgument(format!(
+            "invalid STGP0001/STGP0002 plastic state header in `{}`",
+            path.display()
+        )));
+    };
     let mut pos = 8usize;
     let read_u32 = |buf: &[u8], p: &mut usize| -> Result<u32, RuntimeError> {
         let end = p.saturating_add(4);
@@ -84,9 +95,25 @@ fn parse_stgp_file(path: &Path) -> Result<ParsedStgp, RuntimeError> {
     }
     let _hidden = read_f32s(&blob, &mut pos, hidden_len)?;
     let _logits = read_f32s(&blob, &mut pos, logits_len)?;
+    if is_v2_blob {
+        // Validate STGP0002 episodic suffix (`[u32; 4]` ctx + `u32` count + `count * 14` bytes)
+        let _c0 = read_u32(&blob, &mut pos)?;
+        let _c1 = read_u32(&blob, &mut pos)?;
+        let _c2 = read_u32(&blob, &mut pos)?;
+        let _c3 = read_u32(&blob, &mut pos)?;
+        let n_ep = read_u32(&blob, &mut pos)? as usize;
+        let ep_bytes = n_ep.saturating_mul(14);
+        let end = pos.saturating_add(ep_bytes);
+        if end > blob.len() {
+            return Err(RuntimeError::InvalidArgument(
+                "truncated STGP0002 episodic table".to_owned(),
+            ));
+        }
+        pos = end;
+    }
     if pos != blob.len() {
         return Err(RuntimeError::InvalidArgument(format!(
-            "trailing bytes in STGP0001: parsed {pos} / {}",
+            "trailing bytes in STGP blob: parsed {pos} / {}",
             blob.len()
         )));
     }
@@ -367,10 +394,13 @@ pub fn cmd_consolidate(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    if mode == "full-distill" || model.extension().and_then(|s| s.to_str()) == Some("pt") {
+    if mode == "full-distill"
+        || mode == "zero-forget"
+        || model.extension().and_then(|s| s.to_str()) == Some("pt")
+    {
         let (Some(corpus), Some(replay)) = (corpus_path, replay_path) else {
             eprintln!(
-                "error: `--mode full-distill` requires `--corpus <dir>` and `--replay <shard.bin>`"
+                "error: `--mode {mode}` requires `--corpus <dir>` and `--replay <shard.bin>`"
             );
             return ExitCode::from(2);
         };
@@ -394,8 +424,13 @@ pub fn cmd_consolidate(args: &[String]) -> ExitCode {
         } else {
             "python"
         };
+        let script = if mode == "zero-forget" {
+            "python/strata_torch/sleep_consolidate_v3.py"
+        } else {
+            "python/strata_torch/sleep_consolidate.py"
+        };
         let mut cmd = Command::new(python);
-        cmd.arg("python/strata_torch/sleep_consolidate.py")
+        cmd.arg(script)
             .arg("--model")
             .arg(&model)
             .arg("--corpus")

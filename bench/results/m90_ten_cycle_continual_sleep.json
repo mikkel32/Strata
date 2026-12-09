@@ -1,0 +1,383 @@
+{
+  "crates": [
+    "strata-syntax",
+    "strata-types",
+    "strata-ir",
+    "strata-autodiff",
+    "strata-opt",
+    "strata-invent",
+    "strata-codegen-cpu",
+    "strata-codegen-ptx",
+    "strata-runtime",
+    "strata-serve"
+  ],
+  "steps_per_cycle": 45,
+  "base_gen_ppl": 414.335,
+  "base_crate_ppls": {
+    "strata-syntax": 94.534,
+    "strata-types": 30.667,
+    "strata-ir": 47.634,
+    "strata-autodiff": 30.188,
+    "strata-opt": 49.273,
+    "strata-invent": 104.417,
+    "strata-codegen-cpu": 41.793,
+    "strata-codegen-ptx": 160.167,
+    "strata-runtime": 58.551,
+    "strata-serve": 36.801
+  },
+  "naive_sft": {
+    "mode": "naive_sft",
+    "wall_s": 158.69,
+    "final_gen_ppl": 1850.898,
+    "cumulative_gen_drift_pct": 346.72,
+    "c1_base_ppl": 94.534,
+    "c1_after_c1_ppl": 27.036,
+    "c1_after_c10_ppl": 22.713,
+    "c1_retention_pct": 106.4,
+    "mean_10crate_base_ppl": 56.111,
+    "mean_10crate_final_ppl": 12.837,
+    "mean_10crate_gain_pct": 77.12,
+    "per_crate_final_ppl": {
+      "strata-syntax": 22.713,
+      "strata-types": 9.007,
+      "strata-ir": 11.35,
+      "strata-autodiff": 11.063,
+      "strata-opt": 13.206,
+      "strata-invent": 31.369,
+      "strata-codegen-cpu": 7.712,
+      "strata-codegen-ptx": 17.736,
+      "strata-runtime": 11.057,
+      "strata-serve": 7.553
+    },
+    "history": [
+      {
+        "cycle": 1,
+        "crate": "strata-syntax",
+        "gen_ppl": 507.586,
+        "gen_drift_pct": 22.51,
+        "c1_ppl": 27.036,
+        "cur_crate_ppl": 27.036
+      },
+      {
+        "cycle": 2,
+        "crate": "strata-types",
+        "gen_ppl": 619.347,
+        "gen_drift_pct": 49.48,
+        "c1_ppl": 21.79,
+        "cur_crate_ppl": 5.545
+      },
+      {
+        "cycle": 3,
+        "crate": "strata-ir",
+        "gen_ppl": 967.186,
+        "gen_drift_pct": 133.43,
+        "c1_ppl": 18.286,
+        "cur_crate_ppl": 8.565
+      },
+      {
+        "cycle": 4,
+        "crate": "strata-autodiff",
+        "gen_ppl": 1184.838,
+        "gen_drift_pct": 185.96,
+        "c1_ppl": 23.474,
+        "cur_crate_ppl": 8.804
+      },
+      {
+        "cycle": 5,
+        "crate": "strata-opt",
+        "gen_ppl": 941.093,
+        "gen_drift_pct": 127.13,
+        "c1_ppl": 18.338,
+        "cur_crate_ppl": 12.004
+      },
+      {
+        "cycle": 6,
+        "crate": "strata-invent",
+        "gen_ppl": 1115.227,
+        "gen_drift_pct": 169.16,
+        "c1_ppl": 18.374,
+        "cur_crate_ppl": 15.006
+      },
+      {
+        "cycle": 7,
+        "crate": "strata-codegen-cpu",
+        "gen_ppl": 1329.315,
+        "gen_drift_pct": 220.83,
+        "c1_ppl": 21.097,
+        "cur_crate_ppl": 4.705
+      },
+      {
+        "cycle": 8,
+        "crate": "strata-codegen-ptx",
+        "gen_ppl": 1964.323,
+        "gen_drift_pct": 374.09,
+        "c1_ppl": 27.563,
+        "cur_crate_ppl": 6.618
+      },
+      {
+        "cycle": 9,
+        "crate": "strata-runtime",
+        "gen_ppl": 1713.538,
+        "gen_drift_pct": 313.56,
+        "c1_ppl": 20.597,
+        "cur_crate_ppl": 7.575
+      },
+      {
+        "cycle": 10,
+        "crate": "strata-serve",
+        "gen_ppl": 1850.898,
+        "gen_drift_pct": 346.72,
+        "c1_ppl": 22.713,
+        "cur_crate_ppl": 7.553
+      }
+    ]
+  },
+  "v21_sleep": {
+    "mode": "v21_sleep",
+    "wall_s": 291.28,
+    "final_gen_ppl": 674.04,
+    "cumulative_gen_drift_pct": 62.68,
+    "c1_base_ppl": 94.534,
+    "c1_after_c1_ppl": 31.191,
+    "c1_after_c10_ppl": 22.802,
+    "c1_retention_pct": 113.24,
+    "mean_10crate_base_ppl": 56.111,
+    "mean_10crate_final_ppl": 13.149,
+    "mean_10crate_gain_pct": 76.57,
+    "per_crate_final_ppl": {
+      "strata-syntax": 22.802,
+      "strata-types": 9.284,
+      "strata-ir": 11.313,
+      "strata-autodiff": 11.379,
+      "strata-opt": 13.629,
+      "strata-invent": 30.832,
+      "strata-codegen-cpu": 7.794,
+      "strata-codegen-ptx": 18.842,
+      "strata-runtime": 11.473,
+      "strata-serve": 8.009
+    },
+    "history": [
+      {
+        "cycle": 1,
+        "crate": "strata-syntax",
+        "gen_ppl": 391.874,
+        "gen_drift_pct": -5.42,
+        "c1_ppl": 31.191,
+        "cur_crate_ppl": 31.191
+      },
+      {
+        "cycle": 2,
+        "crate": "strata-types",
+        "gen_ppl": 427.544,
+        "gen_drift_pct": 3.19,
+        "c1_ppl": 25.342,
+        "cur_crate_ppl": 6.747
+      },
+      {
+        "cycle": 3,
+        "crate": "strata-ir",
+        "gen_ppl": 450.898,
+        "gen_drift_pct": 8.82,
+        "c1_ppl": 21.698,
+        "cur_crate_ppl": 10.226
+      },
+      {
+        "cycle": 4,
+        "crate": "strata-autodiff",
+        "gen_ppl": 482.701,
+        "gen_drift_pct": 16.5,
+        "c1_ppl": 26.106,
+        "cur_crate_ppl": 9.513
+      },
+      {
+        "cycle": 5,
+        "crate": "strata-opt",
+        "gen_ppl": 512.615,
+        "gen_drift_pct": 23.72,
+        "c1_ppl": 21.599,
+        "cur_crate_ppl": 13.214
+      },
+      {
+        "cycle": 6,
+        "crate": "strata-invent",
+        "gen_ppl": 546.438,
+        "gen_drift_pct": 31.88,
+        "c1_ppl": 20.391,
+        "cur_crate_ppl": 16.333
+      },
+      {
+        "cycle": 7,
+        "crate": "strata-codegen-cpu",
+        "gen_ppl": 579.827,
+        "gen_drift_pct": 39.94,
+        "c1_ppl": 20.825,
+        "cur_crate_ppl": 4.97
+      },
+      {
+        "cycle": 8,
+        "crate": "strata-codegen-ptx",
+        "gen_ppl": 607.437,
+        "gen_drift_pct": 46.61,
+        "c1_ppl": 28.07,
+        "cur_crate_ppl": 7.45
+      },
+      {
+        "cycle": 9,
+        "crate": "strata-runtime",
+        "gen_ppl": 639.052,
+        "gen_drift_pct": 54.24,
+        "c1_ppl": 21.602,
+        "cur_crate_ppl": 8.221
+      },
+      {
+        "cycle": 10,
+        "crate": "strata-serve",
+        "gen_ppl": 674.04,
+        "gen_drift_pct": 62.68,
+        "c1_ppl": 22.802,
+        "cur_crate_ppl": 8.009
+      }
+    ]
+  },
+  "genesis3_zero_forget": {
+    "mode": "genesis3_zero_forget",
+    "wall_s": 336.98,
+    "final_gen_ppl": 417.302,
+    "cumulative_gen_drift_pct": 0.72,
+    "c1_base_ppl": 94.534,
+    "c1_after_c1_ppl": 60.333,
+    "c1_after_c10_ppl": 18.481,
+    "c1_retention_pct": 222.37,
+    "mean_10crate_base_ppl": 56.111,
+    "mean_10crate_final_ppl": 12.525,
+    "mean_10crate_gain_pct": 77.68,
+    "per_crate_final_ppl": {
+      "strata-syntax": 18.481,
+      "strata-types": 7.745,
+      "strata-ir": 10.04,
+      "strata-autodiff": 11.169,
+      "strata-opt": 15.297,
+      "strata-invent": 23.561,
+      "strata-codegen-cpu": 7.129,
+      "strata-codegen-ptx": 13.2,
+      "strata-runtime": 15.654,
+      "strata-serve": 11.149
+    },
+    "history": [
+      {
+        "cycle": 1,
+        "crate": "strata-syntax",
+        "gen_ppl": 412.653,
+        "gen_drift_pct": -0.41,
+        "c1_ppl": 60.333,
+        "cur_crate_ppl": 60.333,
+        "kl_base": 0.005,
+        "wall_s": 22.88
+      },
+      {
+        "cycle": 2,
+        "crate": "strata-types",
+        "gen_ppl": 416.07,
+        "gen_drift_pct": 0.42,
+        "c1_ppl": 40.85,
+        "cur_crate_ppl": 13.042,
+        "kl_base": 0.0143,
+        "wall_s": 30.3
+      },
+      {
+        "cycle": 3,
+        "crate": "strata-ir",
+        "gen_ppl": 414.991,
+        "gen_drift_pct": 0.16,
+        "c1_ppl": 32.361,
+        "cur_crate_ppl": 17.911,
+        "kl_base": 0.0178,
+        "wall_s": 31.27
+      },
+      {
+        "cycle": 4,
+        "crate": "strata-autodiff",
+        "gen_ppl": 419.475,
+        "gen_drift_pct": 1.24,
+        "c1_ppl": 26.606,
+        "cur_crate_ppl": 14.333,
+        "kl_base": 0.0147,
+        "wall_s": 30.16
+      },
+      {
+        "cycle": 5,
+        "crate": "strata-opt",
+        "gen_ppl": 415.473,
+        "gen_drift_pct": 0.27,
+        "c1_ppl": 22.809,
+        "cur_crate_ppl": 19.587,
+        "kl_base": 0.0177,
+        "wall_s": 30.53
+      },
+      {
+        "cycle": 6,
+        "crate": "strata-invent",
+        "gen_ppl": 412.599,
+        "gen_drift_pct": -0.42,
+        "c1_ppl": 20.221,
+        "cur_crate_ppl": 29.636,
+        "kl_base": 0.018,
+        "wall_s": 29.02
+      },
+      {
+        "cycle": 7,
+        "crate": "strata-codegen-cpu",
+        "gen_ppl": 415.144,
+        "gen_drift_pct": 0.2,
+        "c1_ppl": 20.179,
+        "cur_crate_ppl": 7.278,
+        "kl_base": 0.0518,
+        "wall_s": 29.14
+      },
+      {
+        "cycle": 8,
+        "crate": "strata-codegen-ptx",
+        "gen_ppl": 420.341,
+        "gen_drift_pct": 1.45,
+        "c1_ppl": 19.63,
+        "cur_crate_ppl": 11.795,
+        "kl_base": 0.0272,
+        "wall_s": 29.29
+      },
+      {
+        "cycle": 9,
+        "crate": "strata-runtime",
+        "gen_ppl": 418.086,
+        "gen_drift_pct": 0.91,
+        "c1_ppl": 19.331,
+        "cur_crate_ppl": 14.694,
+        "kl_base": 0.0168,
+        "wall_s": 28.81
+      },
+      {
+        "cycle": 10,
+        "crate": "strata-serve",
+        "gen_ppl": 417.302,
+        "gen_drift_pct": 0.72,
+        "c1_ppl": 18.481,
+        "cur_crate_ppl": 11.149,
+        "kl_base": 0.0209,
+        "wall_s": 28.78
+      }
+    ],
+    "export": {
+      "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_10cycle_consolidated.stpk",
+      "stpk_bytes": 196268565,
+      "engram_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_10cycle_consolidated.engram",
+      "engram_bytes": 67108928,
+      "model_type": "genesis2",
+      "vocab_size": 50257,
+      "d_emb": 256,
+      "d_model": 768,
+      "n_layers": 12,
+      "d_ffn": 2048,
+      "engram_rows": 524288,
+      "engram_dim": 64
+    }
+  }
+}

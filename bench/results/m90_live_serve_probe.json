@@ -1,0 +1,20 @@
+{
+  "base_c0": {
+    "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 315.1 MiB VRAM, 64.0 MiB 0-VRAM Engram)",
+    "vram_mib": 315.14,
+    "probes": {
+      "C1_strata_syntax_heldout": 117.04,
+      "C10_strata_serve_heldout": 2578.28,
+      "General_English": 1244.64
+    }
+  },
+  "g3_10cycle": {
+    "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 315.1 MiB VRAM, 64.0 MiB 0-VRAM Engram)",
+    "vram_mib": 315.14,
+    "probes": {
+      "C1_strata_syntax_heldout": 15.93,
+      "C10_strata_serve_heldout": 795.9,
+      "General_English": 1262.45
+    }
+  }
+}

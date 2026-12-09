@@ -477,11 +477,30 @@ impl StrataServeEngine {
 
     /// Advance a persistent living session with explicit `plasticity` control and optional exact
     /// chunk NLL/PPL reporting (automatically GPU-accelerated when `GpuGenesisHandle` is active!).
+    /// Advance a living session with explicit `plasticity`, `compute_nll`, and `episodic_cache` controls.
     pub fn session_step_tokens_ex(
         &self,
         session_id: &str,
         tokens: &[u32],
         plasticity: bool,
+        compute_nll: bool,
+    ) -> Result<PlasticStepResult, RuntimeError> {
+        let default_ep = self.gpu_genesis.as_ref().is_some_and(|g| {
+            g.config()
+                .model_type
+                .to_ascii_lowercase()
+                .contains("genesis3")
+        });
+        self.session_step_tokens_v3(session_id, tokens, plasticity, default_ep, compute_nll)
+    }
+
+    /// Advance a living session with explicit `GENESIS-3` 0-VRAM episodic associative cache toggle.
+    pub fn session_step_tokens_v3(
+        &self,
+        session_id: &str,
+        tokens: &[u32],
+        plasticity: bool,
+        episodic_cache: bool,
         compute_nll: bool,
     ) -> Result<PlasticStepResult, RuntimeError> {
         let t0 = Instant::now();
@@ -504,14 +523,25 @@ impl StrataServeEngine {
                         hidden: st.hidden.clone(),
                         logits: st.logits.clone(),
                         seq_len: st.seq_len,
+                        episodic_ctx: st.episodic_ctx,
+                        episodic_ngrams: st.episodic_ngrams.clone(),
                     };
-                    match gg.step_chunk(tokens, gstate, plasticity, compute_nll) {
+                    match gg.step_chunk_with_episodic(
+                        tokens,
+                        gstate,
+                        plasticity,
+                        episodic_cache,
+                        plasticity && episodic_cache,
+                        compute_nll,
+                    ) {
                         Ok(res) => {
                             st.ssm_state = res.state.ssm_state;
                             st.conv_state = res.state.conv_state;
                             st.hidden = res.state.hidden;
                             st.logits = res.last_logits;
                             st.seq_len = res.state.seq_len;
+                            st.episodic_ctx = res.state.episodic_ctx;
+                            st.episodic_ngrams = res.state.episodic_ngrams;
                             nll_sum = res.nll_sum;
                             nll_cnt = res.nll_count;
                         }
@@ -522,7 +552,26 @@ impl StrataServeEngine {
                 } else {
                     for (idx, &tok) in tokens.iter().enumerate() {
                         let pos = st.seq_len;
+                        if plasticity && episodic_cache && pos >= 3 {
+                            strata_runtime::gpu_genesis::record_episodic_token(
+                                &mut st.episodic_ngrams,
+                                st.episodic_ctx,
+                                tok,
+                                pos >= 4,
+                            );
+                        }
+                        st.episodic_ctx[0] = st.episodic_ctx[1];
+                        st.episodic_ctx[1] = st.episodic_ctx[2];
+                        st.episodic_ctx[2] = st.episodic_ctx[3];
+                        st.episodic_ctx[3] = tok;
                         fm.forward_token_with_plasticity(tok, pos, st, plasticity);
+                        if plasticity && episodic_cache && !st.episodic_ngrams.is_empty() {
+                            strata_runtime::gpu_genesis::blend_episodic_logits(
+                                &st.episodic_ngrams,
+                                st.episodic_ctx,
+                                &mut st.logits,
+                            );
+                        }
                         if compute_nll
                             && idx + 1 < tokens.len()
                             && (tokens[idx + 1] as usize) < st.logits.len()
@@ -574,6 +623,38 @@ impl StrataServeEngine {
         plasticity: bool,
         mutate_session: bool,
     ) -> Result<PlasticGenerateResult, RuntimeError> {
+        let default_ep = self.gpu_genesis.as_ref().is_some_and(|g| {
+            g.config()
+                .model_type
+                .to_ascii_lowercase()
+                .contains("genesis3")
+        });
+        self.session_generate_v3(
+            session_id,
+            prompt,
+            max_tokens,
+            temperature,
+            top_p,
+            seed,
+            plasticity,
+            default_ep,
+            mutate_session,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn session_generate_v3(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        max_tokens: usize,
+        temperature: f32,
+        top_p: f32,
+        seed: u64,
+        plasticity: bool,
+        episodic_cache: bool,
+        mutate_session: bool,
+    ) -> Result<PlasticGenerateResult, RuntimeError> {
         let t0 = Instant::now();
         let fm = self.family_model.as_ref().ok_or_else(|| {
             RuntimeError::InvalidArgument(
@@ -592,8 +673,10 @@ impl StrataServeEngine {
                     hidden: st.hidden.clone(),
                     logits: st.logits.clone(),
                     seq_len: st.seq_len,
+                    episodic_ctx: st.episodic_ctx,
+                    episodic_ngrams: st.episodic_ngrams.clone(),
                 };
-                let res = gg.generate(
+                let res = gg.generate_with_episodic(
                     &prompt_ids,
                     gstate,
                     max_gen,
@@ -601,6 +684,8 @@ impl StrataServeEngine {
                     top_p,
                     seed,
                     plasticity,
+                    episodic_cache,
+                    mutate_session && plasticity && episodic_cache,
                     &eos_ids,
                 )?;
                 st.ssm_state = res.state.ssm_state;
@@ -608,6 +693,8 @@ impl StrataServeEngine {
                 st.hidden = res.state.hidden;
                 st.logits = res.state.logits;
                 st.seq_len = res.state.seq_len;
+                st.episodic_ctx = res.state.episodic_ctx;
+                st.episodic_ngrams = res.state.episodic_ngrams;
                 return Ok((
                     res.generated_tokens,
                     res.prompt_nll_sum,
@@ -618,7 +705,26 @@ impl StrataServeEngine {
             let mut nll_cnt = 0_usize;
             for (idx, &tok) in prompt_ids.iter().enumerate() {
                 let pos = st.seq_len;
+                if mutate_session && plasticity && episodic_cache && pos >= 3 {
+                    strata_runtime::gpu_genesis::record_episodic_token(
+                        &mut st.episodic_ngrams,
+                        st.episodic_ctx,
+                        tok,
+                        pos >= 4,
+                    );
+                }
+                st.episodic_ctx[0] = st.episodic_ctx[1];
+                st.episodic_ctx[1] = st.episodic_ctx[2];
+                st.episodic_ctx[2] = st.episodic_ctx[3];
+                st.episodic_ctx[3] = tok;
                 fm.forward_token_with_plasticity(tok, pos, st, plasticity);
+                if plasticity && episodic_cache && !st.episodic_ngrams.is_empty() {
+                    strata_runtime::gpu_genesis::blend_episodic_logits(
+                        &st.episodic_ngrams,
+                        st.episodic_ctx,
+                        &mut st.logits,
+                    );
+                }
                 if idx + 1 < prompt_ids.len() && (prompt_ids[idx + 1] as usize) < st.logits.len() {
                     nll_sum += cross_entropy_logits(&st.logits, prompt_ids[idx + 1] as usize);
                     nll_cnt += 1;
@@ -633,7 +739,18 @@ impl StrataServeEngine {
                 generated.push(nxt);
                 if step + 1 < max_gen {
                     let pos = st.seq_len;
+                    st.episodic_ctx[0] = st.episodic_ctx[1];
+                    st.episodic_ctx[1] = st.episodic_ctx[2];
+                    st.episodic_ctx[2] = st.episodic_ctx[3];
+                    st.episodic_ctx[3] = nxt;
                     fm.forward_token_with_plasticity(nxt, pos, st, plasticity);
+                    if plasticity && episodic_cache && !st.episodic_ngrams.is_empty() {
+                        strata_runtime::gpu_genesis::blend_episodic_logits(
+                            &st.episodic_ngrams,
+                            st.episodic_ctx,
+                            &mut st.logits,
+                        );
+                    }
                 }
             }
             Ok((generated, nll_sum, nll_cnt))

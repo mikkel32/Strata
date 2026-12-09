@@ -1030,7 +1030,14 @@ fn handle_living_session(
                 .get("compute_nll")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false);
-            match engine.session_step_tokens_ex(session_id, &tokens, plasticity, compute_nll) {
+            let episodic_opt = json.get("episodic_cache").and_then(JsonValue::as_bool);
+            let step_res = match episodic_opt {
+                Some(ep) => {
+                    engine.session_step_tokens_v3(session_id, &tokens, plasticity, ep, compute_nll)
+                }
+                None => engine.session_step_tokens_ex(session_id, &tokens, plasticity, compute_nll),
+            };
+            match step_res {
                 Ok(res) => {
                     let mut m = BTreeMap::new();
                     m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
@@ -1110,16 +1117,31 @@ fn handle_living_session(
                 .get("mutate_session")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false);
-            match engine.session_generate(
-                session_id,
-                prompt,
-                max_tokens,
-                temperature,
-                top_p,
-                seed,
-                plasticity,
-                mutate_session,
-            ) {
+            let episodic_opt = json.get("episodic_cache").and_then(JsonValue::as_bool);
+            let gen_res = match episodic_opt {
+                Some(ep) => engine.session_generate_v3(
+                    session_id,
+                    prompt,
+                    max_tokens,
+                    temperature,
+                    top_p,
+                    seed,
+                    plasticity,
+                    ep,
+                    mutate_session,
+                ),
+                None => engine.session_generate(
+                    session_id,
+                    prompt,
+                    max_tokens,
+                    temperature,
+                    top_p,
+                    seed,
+                    plasticity,
+                    mutate_session,
+                ),
+            };
+            match gen_res {
                 Ok(res) => {
                     let mut m = BTreeMap::new();
                     m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));

@@ -286,8 +286,9 @@ def export_genesis_model_to_stpk(
         engram_path = out_stpk.with_suffix(".engram")
         engram_bytes = write_engram_shard(model.engram.host_table, engram_path)
 
+    is_dual = bool(getattr(model, "dual_timescale", False))
     cfg = {
-        "model_type": "genesis2" if has_engram else "genesis1",
+        "model_type": "genesis3" if is_dual else ("genesis2" if has_engram else "genesis1"),
         "vocab_size": vocab_size,
         "hidden_size": d_model,
         "num_hidden_layers": n_layers,
@@ -357,10 +358,11 @@ def export_genesis_model_to_stpk(
 
 
 def read_stgp_plastic_state(path: Path | str) -> dict[str, Any]:
-    """Read an exact `STGP0001` living-session plastic-state binary written by `strata-serve`."""
+    """Read an exact `STGP0001` or `STGP0002` living-session plastic-state binary written by `strata-serve`."""
     blob = Path(path).read_bytes()
-    if len(blob) < 28 or blob[:8] != PLASTIC_STATE_MAGIC:
-        raise ValueError(f"Invalid STGP0001 header in {path}")
+    if len(blob) < 28 or blob[:8] not in (PLASTIC_STATE_MAGIC, b"STGP0002"):
+        raise ValueError(f"Invalid STGP0001/STGP0002 header in {path}")
+    is_v2_blob = blob[:8] == b"STGP0002"
     pos = 8
     n_layers, seq_len, hidden_len, logits_len = struct.unpack_from("<IQII", blob, pos)
     pos += 20
@@ -379,8 +381,13 @@ def read_stgp_plastic_state(path: Path | str) -> dict[str, Any]:
     pos += hidden_len * 4
     logits = np.frombuffer(blob, dtype="<f4", count=logits_len, offset=pos).copy()
     pos += logits_len * 4
+    episodic_entries = 0
+    if is_v2_blob:
+        pos += 16  # episodic_ctx [u32; 4]
+        (episodic_entries,) = struct.unpack_from("<I", blob, pos)
+        pos += 4 + episodic_entries * 14
     if pos != len(blob):
-        raise ValueError(f"Trailing bytes in STGP0001: parsed {pos} / {len(blob)}")
+        raise ValueError(f"Trailing bytes in STGP blob: parsed {pos} / {len(blob)}")
     return {
         "n_layers": n_layers,
         "seq_len": seq_len,
@@ -388,6 +395,7 @@ def read_stgp_plastic_state(path: Path | str) -> dict[str, Any]:
         "conv_layers": conv_layers,
         "hidden": hidden,
         "logits": logits,
+        "episodic_entries": episodic_entries,
         "sha256": hashlib.sha256(blob).hexdigest(),
         "bytes": len(blob),
     }

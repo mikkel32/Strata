@@ -190,6 +190,8 @@ impl PrefillHandoffPacket {
                     ssm_state,
                     conv_state,
                     seq_len,
+                    episodic_ctx: [0; 4],
+                    episodic_ngrams: std::collections::BTreeMap::new(),
                 },
             },
             actual_csum,

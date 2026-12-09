@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 164
+TOTAL_STEPS = 165
 
 
 def check_no_stubs() -> bool:
@@ -160,6 +160,13 @@ def check_python_baselines() -> bool:
         "bench/m80_lut_vq_arena.py",
         "python/strata_torch/invented_mixer.py",
         "python/strata_torch/alchemy.py",
+        "python/strata_torch/genesis2.py",
+        "python/strata_torch/genesis3.py",
+        "python/strata_torch/sleep_consolidate.py",
+        "python/strata_torch/sleep_consolidate_v3.py",
+        "bench/race_genesis3_scaling.py",
+        "bench/m89_dual_timescale_retention.py",
+        "bench/m90_ten_cycle_continual_sleep.py",
     ]
     for rel in scripts:
         p = ROOT / rel
@@ -1494,6 +1501,20 @@ def main() -> int:
                 "strata-cli",
                 "--test",
                 "genesis2_engram_and_consolidate",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[159/{TOTAL_STEPS}] GENESIS-3 Zero-Tax Pretraining, Dual-Timescale STGP0002 Episodic Working Memory & Zero-Forgetting Sleep CLI",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "genesis3_continual_learning",
                 "--",
                 "--test-threads=1",
             ],

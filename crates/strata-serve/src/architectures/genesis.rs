@@ -27,8 +27,10 @@ use super::{
 
 /// Fast-weight head dimension (`32x32` nonlinear residual MLP per head, `16 KiB/head` FP32).
 pub const GENESIS_HEAD_DIM: usize = 32;
-/// Binary magic for bit-exact persisted GENESIS-1/GENESIS-2 living-session plastic states.
+/// Binary magic for bit-exact persisted GENESIS-1/GENESIS-2 living-session plastic states (v1).
 pub const PLASTIC_STATE_MAGIC: &[u8; 8] = b"STGP0001";
+/// Binary magic for `GENESIS-3` dual-timescale + 0-VRAM episodic living-session state (v2).
+pub const PLASTIC_STATE_MAGIC_V2: &[u8; 8] = b"STGP0002";
 
 /// M86 autonomously discovered `genesis_plasticity_v1` constants.
 const GENESIS_MU: f32 = 0.80;
@@ -43,6 +45,10 @@ const GENESIS_LAM_MAX_LEGACY: f32 = 0.9998;
 const GENESIS_ETA_MAX_V2: f32 = 0.08;
 const GENESIS_LAM_MIN_V2: f32 = 0.95;
 const GENESIS_LAM_MAX_V2: f32 = 0.992;
+const GENESIS_LAM_MIN_FAST_V3: f32 = 0.94;
+const GENESIS_ETA_MAX_SLOW_V3: f32 = 0.025;
+const GENESIS_LAM_MIN_SLOW_V3: f32 = 0.9992;
+const GENESIS_LAM_MAX_SLOW_V3: f32 = 0.99998;
 
 /// Optional M49 / `GENESIS-2` 0-VRAM Host-RAM Layer-2 Engram N-Gram table (`STENGM01`).
 #[derive(Debug)]
@@ -652,18 +658,38 @@ impl Genesis1Model {
                     matvec(&layer.lam_w, &h_mix, &mut lam_raw, self.n_heads, d);
                 }
 
-                let (eta_max, lam_min, lam_max) = if is_v2 {
-                    (GENESIS_ETA_MAX_V2, GENESIS_LAM_MIN_V2, GENESIS_LAM_MAX_V2)
-                } else {
-                    (
-                        GENESIS_ETA_MAX_LEGACY,
-                        GENESIS_LAM_MIN_LEGACY,
-                        GENESIS_LAM_MAX_LEGACY,
-                    )
-                };
+                let is_dual_v3 = self
+                    .cfg
+                    .model_type
+                    .to_ascii_lowercase()
+                    .contains("genesis3");
+                let half_h = self.n_heads / 2;
 
                 let ssm = &mut state.ssm_state[l];
                 for h in 0..self.n_heads {
+                    let (eta_max, lam_min, lam_max) = if is_dual_v3 && half_h > 0 {
+                        if h >= half_h {
+                            (
+                                GENESIS_ETA_MAX_SLOW_V3,
+                                GENESIS_LAM_MIN_SLOW_V3,
+                                GENESIS_LAM_MAX_SLOW_V3,
+                            )
+                        } else {
+                            (
+                                GENESIS_ETA_MAX_V2,
+                                GENESIS_LAM_MIN_FAST_V3,
+                                GENESIS_LAM_MAX_V2,
+                            )
+                        }
+                    } else if is_v2 {
+                        (GENESIS_ETA_MAX_V2, GENESIS_LAM_MIN_V2, GENESIS_LAM_MAX_V2)
+                    } else {
+                        (
+                            GENESIS_ETA_MAX_LEGACY,
+                            GENESIS_LAM_MIN_LEGACY,
+                            GENESIS_LAM_MAX_LEGACY,
+                        )
+                    };
                     let qh =
                         l2_normalize_32(&q_all[h * GENESIS_HEAD_DIM..(h + 1) * GENESIS_HEAD_DIM]);
                     let h_off = h * 4 * mat;
@@ -1232,16 +1258,32 @@ fn validate_session_id(session_id: &str) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-/// Encode `FamilyState` fast-weight & conv buffers into exact IEEE-754 little-endian binary bytes.
+/// Encode `FamilyState` fast-weight, conv, and optional `GENESIS-3` 0-VRAM episodic buffers into
+/// exact IEEE-754 little-endian binary bytes (`STGP0001` when episodic map is empty, `STGP0002` otherwise).
 #[must_use]
 pub fn encode_plastic_state_bytes(state: &FamilyState) -> Vec<u8> {
     let n_layers = state.ssm_state.len();
+    let has_episodic = !state.episodic_ngrams.is_empty();
+    let ep_entries: usize = state.episodic_ngrams.values().map(Vec::len).sum();
     let total_floats: usize = state.ssm_state.iter().map(Vec::len).sum::<usize>()
         + state.conv_state.iter().map(Vec::len).sum::<usize>()
         + state.hidden.len()
         + state.logits.len();
-    let mut out = Vec::with_capacity(8 + 16 + n_layers * 8 + total_floats * 4);
-    out.extend_from_slice(PLASTIC_STATE_MAGIC);
+    let mut out = Vec::with_capacity(
+        8 + 20
+            + n_layers * 8
+            + total_floats * 4
+            + if has_episodic {
+                20 + ep_entries * 14
+            } else {
+                0
+            },
+    );
+    out.extend_from_slice(if has_episodic {
+        PLASTIC_STATE_MAGIC_V2
+    } else {
+        PLASTIC_STATE_MAGIC
+    });
     out.extend_from_slice(&(n_layers as u32).to_le_bytes());
     out.extend_from_slice(&(state.seq_len as u64).to_le_bytes());
     out.extend_from_slice(&(state.hidden.len() as u32).to_le_bytes());
@@ -1264,20 +1306,53 @@ pub fn encode_plastic_state_bytes(state: &FamilyState) -> Vec<u8> {
     for &v in &state.logits {
         out.extend_from_slice(&v.to_bits().to_le_bytes());
     }
+    if has_episodic {
+        for &c in &state.episodic_ctx {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out.extend_from_slice(&(ep_entries as u32).to_le_bytes());
+        for (&key, vals) in &state.episodic_ngrams {
+            let mut sorted = vals.clone();
+            sorted.sort_unstable_by_key(|&(tok, _)| tok);
+            for (tok, cnt) in sorted {
+                out.extend_from_slice(&key.to_le_bytes());
+                out.extend_from_slice(&tok.to_le_bytes());
+                out.extend_from_slice(&cnt.to_le_bytes());
+            }
+        }
+    }
     out
 }
 
-/// Decode exact IEEE-754 little-endian binary bytes back into `state` (`0.00e0` bitwise parity).
+/// Decode exact IEEE-754 little-endian binary bytes (`STGP0001` or `STGP0002`) back into `state`
+/// (`0.00e0` bitwise parity).
 pub fn decode_plastic_state_bytes(
     blob: &[u8],
     state: &mut FamilyState,
 ) -> Result<(), RuntimeError> {
-    if blob.len() < 28 || &blob[..8] != PLASTIC_STATE_MAGIC {
+    if blob.len() < 28 {
         return Err(RuntimeError::InvalidArgument(
-            "invalid plastic state binary header (expected STGP0001)".to_owned(),
+            "invalid plastic state binary header (expected STGP0001 or STGP0002)".to_owned(),
         ));
     }
+    let is_v2_blob = if &blob[..8] == PLASTIC_STATE_MAGIC {
+        false
+    } else if &blob[..8] == PLASTIC_STATE_MAGIC_V2 {
+        true
+    } else {
+        return Err(RuntimeError::InvalidArgument(
+            "invalid plastic state binary header (expected STGP0001 or STGP0002)".to_owned(),
+        ));
+    };
     let mut pos = 8usize;
+    let read_u16 = |buf: &[u8], p: &mut usize| -> Result<u16, RuntimeError> {
+        let end = p.saturating_add(2);
+        let slice = buf.get(*p..end).ok_or_else(|| {
+            RuntimeError::InvalidArgument("truncated plastic state u16 field".to_owned())
+        })?;
+        *p = end;
+        Ok(u16::from_le_bytes([slice[0], slice[1]]))
+    };
     let read_u32 = |buf: &[u8], p: &mut usize| -> Result<u32, RuntimeError> {
         let end = p.saturating_add(4);
         let slice = buf.get(*p..end).ok_or_else(|| {
@@ -1330,6 +1405,24 @@ pub fn decode_plastic_state_bytes(
     state.hidden = read_f32_vec(blob, &mut pos, hidden_len)?;
     state.logits = read_f32_vec(blob, &mut pos, logits_len)?;
     state.seq_len = seq_len;
+    state.episodic_ctx = [0; 4];
+    state.episodic_ngrams.clear();
+    if is_v2_blob {
+        for c in &mut state.episodic_ctx {
+            *c = read_u32(blob, &mut pos)?;
+        }
+        let n_ep = read_u32(blob, &mut pos)? as usize;
+        for _ in 0..n_ep {
+            let key = read_u64(blob, &mut pos)?;
+            let tok = read_u32(blob, &mut pos)?;
+            let cnt = read_u16(blob, &mut pos)?;
+            state
+                .episodic_ngrams
+                .entry(key)
+                .or_default()
+                .push((tok, cnt));
+        }
+    }
     if pos != blob.len() {
         return Err(RuntimeError::InvalidArgument(format!(
             "trailing bytes in plastic state blob: parsed {pos} / {}",

@@ -1,0 +1,98 @@
+{
+  "health": {
+    "active_slots": 0,
+    "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 315.1 MiB VRAM, 64.0 MiB 0-VRAM Engram)",
+    "model": "genesis_brain",
+    "status": "ok",
+    "vram_bytes": 330445824
+  },
+  "early_tokens": 53151,
+  "distractor_tokens": 500324,
+  "late_tokens": 17473,
+  "total_tokens": 570948,
+  "ingest_wall_s": 270.18,
+  "ingest_tok_s": 2113.2,
+  "stgp_magic": "STGP0002",
+  "stgp_bytes": 6667736,
+  "stgp_sha256": "262ca8e999812c8023e2ae3212930a4d0d246f0b4ebda70b574ebd673729467b",
+  "reload_exact_match": true,
+  "early_mean_ppl": {
+    "off": 994.884,
+    "sram_only": 1058.532,
+    "genesis3_full": 18.307,
+    "gain_pct": 98.16
+  },
+  "late_mean_ppl": {
+    "off": 140.085,
+    "sram_only": 136.901,
+    "genesis3_full": 15.354,
+    "gain_pct": 89.04
+  },
+  "all_mean_ppl": {
+    "off": 373.321,
+    "genesis3_full": 16.766,
+    "gain_pct": 95.51
+  },
+  "probes": [
+    {
+      "name": "ir_verify_sig",
+      "bucket": "early",
+      "ppl_off": 583.551,
+      "ppl_sram_only": 699.918,
+      "ppl_genesis3_full": 116.211,
+      "gain_g3_vs_off_pct": 80.09,
+      "gen_off": "\n                               ",
+      "gen_genesis3": " RuntimeError> {\n                           "
+    },
+    {
+      "name": "plastic_magic",
+      "bucket": "early",
+      "ppl_off": 1780.722,
+      "ppl_sram_only": 1664.646,
+      "ppl_genesis3_full": 8.401,
+      "gain_g3_vs_off_pct": 99.53,
+      "gen_off": " 0\n                              ",
+      "gen_genesis3": " b\"STGP0002` otherwise).\n                    "
+    },
+    {
+      "name": "model_family_enum",
+      "bucket": "late",
+      "ppl_off": 115.477,
+      "ppl_sram_only": 143.127,
+      "ppl_genesis3_full": 15.381,
+      "gain_g3_vs_off_pct": 86.68,
+      "gen_off": "                                ",
+      "gen_genesis3": "                                "
+    },
+    {
+      "name": "engram_magic",
+      "bucket": "early",
+      "ppl_off": 947.639,
+      "ppl_sram_only": 1017.989,
+      "ppl_genesis3_full": 6.285,
+      "gain_g3_vs_off_pct": 99.34,
+      "gen_off": " 0\n                              ",
+      "gen_genesis3": " b\"STGP0002` otherwise).\n#[must_use]\n             "
+    },
+    {
+      "name": "cli_subcommands",
+      "bucket": "late",
+      "ppl_off": 331.899,
+      "ppl_sram_only": 260.782,
+      "ppl_genesis3_full": 4.724,
+      "gain_g3_vs_off_pct": 98.58,
+      "gen_off": "\n                               ",
+      "gen_genesis3": " cmd_check_check_check_check_check_check_check_check_check_check_check_check_check_check_check_"
+    },
+    {
+      "name": "strata_types_tier",
+      "bucket": "late",
+      "ppl_off": 71.726,
+      "ppl_sram_only": 68.742,
+      "ppl_genesis3_full": 49.816,
+      "gain_g3_vs_off_pct": 30.55,
+      "gen_off": "                                ",
+      "gen_genesis3": "                                "
+    }
+  ]
+}
