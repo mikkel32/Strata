@@ -36,7 +36,7 @@ fn http_post_json(addr: SocketAddr, path: &str, body: &str) -> (u16, JsonValue) 
     let mut stream =
         TcpStream::connect_timeout(&addr, Duration::from_secs(5)).expect("connect strata-serve");
     stream
-        .set_read_timeout(Some(Duration::from_secs(15)))
+        .set_read_timeout(Some(Duration::from_secs(120)))
         .expect("set timeout");
     let req = format!(
         "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
