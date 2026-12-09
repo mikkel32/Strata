@@ -132,11 +132,15 @@ pub struct CudaDeviceInfo {
 
 impl CudaDeviceInfo {
     /// Highest Strata PTX target directly executable on this GPU.
+    ///
+    /// Note: `sm_100a` architecture-accelerated PTX (`tcgen05` / TMEM) is strictly valid on
+    /// datacenter Blackwell `sm_100` (`10.0`). Consumer Blackwell (`sm_120`, e.g., RTX 5090) and
+    /// other `>= 9.x` compute capabilities safely target forward-compatible `sm_90`.
     #[must_use]
     pub const fn best_ptx_target(&self) -> Option<PtxTarget> {
-        if self.compute_major >= 10 {
+        if self.compute_major == 10 && self.compute_minor == 0 {
             Some(PtxTarget::Sm100a)
-        } else if self.compute_major == 9 {
+        } else if self.compute_major >= 9 {
             Some(PtxTarget::Sm90)
         } else if self.compute_major == 8 && self.compute_minor >= 9 {
             Some(PtxTarget::Sm89)
@@ -3230,5 +3234,27 @@ mod tests {
             fwd_us[fwd_us.len() / 2] / 1000.0,
             bwd_us[bwd_us.len() / 2] / 1000.0
         );
+    }
+
+    #[test]
+    fn best_ptx_target_routes_datacenter_sm100_vs_consumer_sm120() {
+        use super::{CudaDeviceInfo, PtxTarget};
+        let mk = |major: i32, minor: i32| CudaDeviceInfo {
+            ordinal: 0,
+            name: format!("Mock sm_{major}{minor}"),
+            compute_major: major,
+            compute_minor: minor,
+            total_vram_bytes: 0,
+            sm_count: 1,
+        };
+        assert_eq!(mk(7, 0).best_ptx_target(), None);
+        assert_eq!(mk(7, 5).best_ptx_target(), Some(PtxTarget::Sm75));
+        assert_eq!(mk(8, 0).best_ptx_target(), Some(PtxTarget::Sm80));
+        assert_eq!(mk(8, 6).best_ptx_target(), Some(PtxTarget::Sm80));
+        assert_eq!(mk(8, 9).best_ptx_target(), Some(PtxTarget::Sm89));
+        assert_eq!(mk(9, 0).best_ptx_target(), Some(PtxTarget::Sm90));
+        assert_eq!(mk(10, 0).best_ptx_target(), Some(PtxTarget::Sm100a));
+        assert_eq!(mk(10, 3).best_ptx_target(), Some(PtxTarget::Sm90));
+        assert_eq!(mk(12, 0).best_ptx_target(), Some(PtxTarget::Sm90));
     }
 }
