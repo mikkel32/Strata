@@ -1,0 +1,176 @@
+{
+  "milestone": "M93",
+  "backend_base": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 356.5 MiB VRAM, 256.0 MiB 0-VRAM Engram)",
+  "backend_chat": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 356.5 MiB VRAM, 256.0 MiB 0-VRAM Engram)",
+  "zero_shot_benchmarks": {
+    "n_items_per_benchmark": 100,
+    "hellaswag": {
+      "acc_pct": 37.0,
+      "acc_norm_pct": 43.0,
+      "random_pct": 25.0
+    },
+    "arc_easy": {
+      "acc_pct": 39.0,
+      "acc_norm_pct": 36.0,
+      "random_pct": 25.0
+    },
+    "lambada": {
+      "exact_acc_pct": 1.0,
+      "word_ppl": 2969.82
+    },
+    "published_dense_refs": [
+      {
+        "model": "GPT-2 Medium (355M FP16, ~40B tok)",
+        "gpu_vram_mib": 710,
+        "hellaswag_norm": 43.3,
+        "arc_easy": 43.6,
+        "lambada_acc": 43.0
+      },
+      {
+        "model": "SmolLM-360M (BF16, 600B tok)",
+        "gpu_vram_mib": 725,
+        "hellaswag_norm": 53.8,
+        "arc_easy": 60.5,
+        "lambada_acc": 46.1
+      },
+      {
+        "model": "Qwen2.5-0.5B (BF16, 18T tok)",
+        "gpu_vram_mib": 990,
+        "hellaswag_norm": 52.1,
+        "arc_easy": 58.3,
+        "lambada_acc": 51.8
+      }
+    ]
+  },
+  "executable_code_fim_40": {
+    "fim_tags": {
+      "python_20": {
+        "syntax_valid_pct": 40.0,
+        "exact_match_pct": 0.0,
+        "pass_at_1_pct": 0.0,
+        "passed": 0
+      },
+      "rust_20": {
+        "syntax_valid_pct": 0.0,
+        "exact_match_pct": 0.0,
+        "pass_at_1_pct": 0.0,
+        "passed": 0
+      },
+      "combined_40": {
+        "syntax_valid_pct": 20.0,
+        "exact_match_pct": 0.0,
+        "pass_at_1_pct": 0.0,
+        "passed": 0
+      }
+    },
+    "prefix_completion": {
+      "python_20": {
+        "syntax_valid_pct": 95.0,
+        "exact_match_pct": 20.0,
+        "pass_at_1_pct": 25.0,
+        "passed": 5
+      },
+      "rust_20": {
+        "syntax_valid_pct": 5.0,
+        "exact_match_pct": 5.0,
+        "pass_at_1_pct": 5.0,
+        "passed": 1
+      },
+      "combined_40": {
+        "syntax_valid_pct": 50.0,
+        "exact_match_pct": 12.5,
+        "pass_at_1_pct": 15.0,
+        "passed": 6
+      }
+    }
+  },
+  "long_context_262k_ablation": {
+    "stream_tokens": 262144,
+    "flat_gpu_vram_mib": 356.5,
+    "ingest_wall_s": 480.63,
+    "ppl_off_off": 129.162,
+    "ppl_sram_only": 164.706,
+    "ppl_full_genesis3": 47.261,
+    "full_vs_off_gain_pct": 63.41,
+    "full_vs_off_ratio_x": 2.73,
+    "stgp_mib": 9.28,
+    "stgp_reload_diff": 0.0
+  },
+  "verbatim_10_generations": [
+    {
+      "category": "general_qa_prose",
+      "prompt": "<|im_start|>user\nExplain how gravity keeps planets in orbit around the Sun.<|im_end|>\n<|im_start|>assistant\n",
+      "raw_output": "Gravity is a powerful force that can be used to control the Sun's rotation. The Sun's rotation is a force that can be controlled by the Sun's rotation. The Sun's rotation is a force that forces the Sun to rotate its rotation. The force of gravity is the"
+    },
+    {
+      "category": "general_qa_prose",
+      "prompt": "<|im_start|>user\nWhat is the difference between a stack and a queue in computer science?<|im_end|>\n<|im_start|>assistant\n",
+      "raw_output": "A stack is a continuous stream of data that is stored in a computer program. A stack is a set of data that is stored in a computer program. A stack is a set of data that is stored in a computer program. A stack is a set of data that is stored"
+    },
+    {
+      "category": "general_qa_prose",
+      "prompt": "The Industrial Revolution transformed human society during the eighteenth century by",
+      "raw_output": " introducing new technologies to the production of food.\nThe Industrial Revolution was a period of rapid growth and development, with the advent of the industrial revolution. The Industrial Revolution was a period of rapid growth, and the industrial revolution was a period of growth.\nIn the 19th century"
+    },
+    {
+      "category": "code_python",
+      "task_id": "py01_add",
+      "prompt": "def add(a, b):\n    return ",
+      "raw_output": " a + b\n    \ndef add(a, b):",
+      "extracted": " a + b",
+      "syntax_valid": true,
+      "exec_pass": true
+    },
+    {
+      "category": "code_python",
+      "task_id": "py10_fact",
+      "prompt": "def factorial(n):\n    if n <= 1:\n        return 1\n    return n * ",
+      "raw_output": " n\n```\n\nThe `n` function is a function that takes",
+      "extracted": " n",
+      "syntax_valid": true,
+      "exec_pass": false
+    },
+    {
+      "category": "code_rust",
+      "task_id": "rs01_add",
+      "prompt": "fn add(a: i32, b: i32) -> i32 {\n    ",
+      "raw_output": "                ",
+      "extracted": "",
+      "syntax_valid": false,
+      "exec_pass": false
+    },
+    {
+      "category": "code_rust",
+      "task_id": "rs10_fact",
+      "prompt": "fn factorial(n: u64) -> u64 {\n    if n <= 1 { 1 } else { n * factorial(n - ",
+      "raw_output": " 0, n) {\n          ",
+      "extracted": " 0, n",
+      "syntax_valid": false,
+      "exec_pass": false
+    },
+    {
+      "category": "post_260k_qa",
+      "spec": "KestrelTelemetryCodec",
+      "buried_at_tok": 5000,
+      "prompt": "In module kestrel_telemetry.rs, KestrelTelemetryCodec sets KESTREL_RING_SLOTS to",
+      "off_output": " the\n                      ",
+      "full_genesis3_on_output": "\n                       "
+    },
+    {
+      "category": "post_260k_qa",
+      "spec": "ValkyrieShardRouter",
+      "buried_at_tok": 50000,
+      "prompt": "In valkyrie_router.rs, ValkyrieShardRouter binds VALKYRIE_EPOCH_PORT to",
+      "off_output": "",
+      "full_genesis3_on_output": "\n                       "
+    },
+    {
+      "category": "post_260k_qa",
+      "spec": "HyperionQuotaGovernor",
+      "buried_at_tok": 100000,
+      "prompt": "In hyperion_quota.rs, the slab admission function hyperion_admit_slab enforces HYPERION_BURST_CAP_MIB =",
+      "off_output": " \\\n                      ",
+      "full_genesis3_on_output": " \\\n                      "
+    }
+  ]
+}

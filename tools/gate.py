@@ -172,6 +172,7 @@ def check_python_baselines() -> bool:
         "bench/m90_ten_cycle_continual_sleep.py",
         "bench/m91_genesis3_350m_smoke.py",
         "bench/m92_export_and_verify.py",
+        "bench/m93_behavioral_eval_suite.py",
     ]
     for rel in scripts:
         p = ROOT / rel
