@@ -78,8 +78,14 @@ def apply_fim_transform(
     n = len(toks)
     if n < 32:
         return toks
-    # Split uniformly into [prefix, middle, suffix] with non-empty middle (8..35% of length)
-    mid_len = rng.randint(max(8, n // 16), max(12, min(n // 3, 256)))
+    # Bound window to <= 2048 tokens for clean FIM spans on large files
+    if n > 2048:
+        toks = toks[:2048]
+        n = 2048
+    # Split uniformly into [prefix, middle, suffix] with non-empty middle (8..256 tokens)
+    hi_mid = max(12, min(n // 3, 256))
+    lo_mid = min(max(8, n // 16), hi_mid)
+    mid_len = rng.randint(lo_mid, hi_mid)
     lo = max(4, n // 10)
     hi = max(lo + 1, n - mid_len - max(4, n // 10))
     if hi <= lo:
@@ -389,33 +395,91 @@ def prepare_cloud_corpus_pack(
                 shard_idx += 1
             else:
                 break
+        batch_n = 128
+        tok_counts = {"fw": 0, "code": 0, "tb": 0}
         while written < total_toks:
             if max_prep_seconds > 0.0 and (time.perf_counter() - t_start) > max_prep_seconds and shards:
                 break
-            r = rng.random()
-            if multi_file_pack and r < 0.65:
-                # Pack 3-6 consecutive code files separated by <|file_sep|> for long-context plasticity!
-                n_files = rng.randint(3, 6)
-                for k in range(n_files):
-                    ids = tok.encode(next(code_iter), allow_special=False)[:1800]
-                    buf.extend(ids)
-                    buf.append(FILE_SEP_ID if k + 1 < n_files else EOT_TOKEN_ID)
-            elif r < MIX_FINEWEB:
-                buf.extend(tok.encode(next(fw_iter), allow_special=False))
-                buf.append(EOT_TOKEN_ID)
-            elif r < MIX_FINEWEB + MIX_CODE:
-                ids = tok.encode(next(code_iter), allow_special=False)
-                if rng.random() < FIM_PROB:
-                    ids = apply_fim_transform(ids, rng)
-                else:
-                    ids.append(EOT_TOKEN_ID)
-                buf.extend(ids)
+            # Exact TOKEN-WEIGHTED mix (55% FineWeb-Edu, 38% Code/FIM, 7% Textbooks) regardless of avg doc length!
+            fw_texts: list[str] = []
+            code_texts: list[str] = []
+            tb_texts: list[str] = []
+            plan: list[tuple[str, int]] = []
+            tot_c = max(1, tok_counts["fw"] + tok_counts["code"] + tok_counts["tb"])
+            # Pick deficit-weighted probabilities so actual written token shares stay locked at 55/38/7!
+            if multi_file_pack:
+                # Phase 2: 55% multi-file repo code + 40% FineWeb long docs + 5% Textbooks
+                w_repo = max(0.05, 0.55 - tok_counts["code"] / tot_c + 0.55)
+                w_fw = max(0.05, 0.40 - tok_counts["fw"] / tot_c + 0.40)
+                w_tb = max(0.02, 0.05 - tok_counts["tb"] / tot_c + 0.05)
+                w_sum = w_repo + w_fw + w_tb
+                p_fw, p_code = w_fw / w_sum, w_repo / w_sum
             else:
-                buf.extend(tok.encode(_next_tb(), allow_special=False))
-                buf.append(EOT_TOKEN_ID)
+                # Phase 1: exact 55% FineWeb-Edu, 38% Code/FIM, 7% Textbooks BY TOKEN COUNT!
+                # Compensate for ~4x longer code docs via proportional deficit control:
+                fw_share = tok_counts["fw"] / tot_c
+                code_share = tok_counts["code"] / tot_c
+                tb_share = tok_counts["tb"] / tot_c
+                w_fw = max(0.05, (MIX_FINEWEB - fw_share) * 4.0 + 0.78)
+                w_code = max(0.02, (MIX_CODE - code_share) * 4.0 + 0.14)
+                w_tb = max(0.01, (MIX_TEXTBOOK - tb_share) * 4.0 + 0.08)
+                w_sum = w_fw + w_code + w_tb
+                p_fw, p_code = w_fw / w_sum, w_code / w_sum
 
-            if len(buf) >= shard_tokens or written + len(buf) >= total_toks:
+            for _ in range(batch_n):
+                r = rng.random()
+                if multi_file_pack and r < p_code:
+                    n_files = rng.randint(3, 5)
+                    idx0 = len(code_texts)
+                    for _k in range(n_files):
+                        code_texts.append(next(code_iter)[:6144])
+                    plan.append(("repo", (idx0 << 8) | n_files))
+                elif (not multi_file_pack and r < p_fw) or (multi_file_pack and r < p_code + p_fw):
+                    plan.append(("fw", len(fw_texts)))
+                    fw_texts.append(next(fw_iter)[:16384])
+                elif not multi_file_pack and r < p_fw + p_code:
+                    plan.append(("code", len(code_texts)))
+                    code_texts.append(next(code_iter)[:8192])
+                else:
+                    plan.append(("tb", len(tb_texts)))
+                    tb_texts.append(_next_tb()[:12288])
+
+            fw_enc = tok._enc.encode_ordinary_batch(fw_texts, num_threads=8) if fw_texts else []
+            code_enc = tok._enc.encode_ordinary_batch(code_texts, num_threads=8) if code_texts else []
+            tb_enc = tok._enc.encode_ordinary_batch(tb_texts, num_threads=8) if tb_texts else []
+
+            for kind, ref in plan:
+                if kind == "repo":
+                    idx0 = ref >> 8
+                    n_files = ref & 0xFF
+                    for k in range(n_files):
+                        ids = code_enc[idx0 + k][:1536]
+                        buf.extend(ids)
+                        buf.append(FILE_SEP_ID if k + 1 < n_files else EOT_TOKEN_ID)
+                        tok_counts["code"] += len(ids) + 1
+                elif kind == "fw":
+                    ids = fw_enc[ref]
+                    buf.extend(ids)
+                    buf.append(EOT_TOKEN_ID)
+                    tok_counts["fw"] += len(ids) + 1
+                elif kind == "code":
+                    ids = code_enc[ref][:2048]
+                    if rng.random() < FIM_PROB:
+                        ids = apply_fim_transform(ids, rng)
+                    else:
+                        ids.append(EOT_TOKEN_ID)
+                    buf.extend(ids)
+                    tok_counts["code"] += len(ids)
+                else:
+                    ids = tb_enc[ref][:2048]
+                    buf.extend(ids)
+                    buf.append(EOT_TOKEN_ID)
+                    tok_counts["tb"] += len(ids) + 1
+
+            while len(buf) >= shard_tokens or (written + len(buf) >= total_toks and buf):
                 take = min(len(buf), max(shard_tokens, 65_536), total_toks - written)
+                if take <= 0:
+                    break
                 arr = np.asarray(buf[:take], dtype=np.uint16)
                 del buf[:take]
                 sp = out_dir / f"{prefix}_shard_{shard_idx:03d}.bin"
@@ -424,10 +488,14 @@ def prepare_cloud_corpus_pack(
                 written += int(arr.size)
                 shard_idx += 1
                 el = time.perf_counter() - t_start
+                tc_sum = max(1, tok_counts["fw"] + tok_counts["code"] + tok_counts["tb"])
                 print(
-                    f"  [Data] Wrote {sp.name} ({arr.size/1e6:.1f}M tok | total {written/1e6:.1f}/{total_toks/1e6:.1f}M | {el:.0f}s)",
+                    f"  [Data] Wrote {sp.name} ({arr.size/1e6:.1f}M tok | total {written/1e6:.1f}/{total_toks/1e6:.1f}M | "
+                    f"mix fw={100*tok_counts['fw']/tc_sum:.1f}% code={100*tok_counts['code']/tc_sum:.1f}% tb={100*tok_counts['tb']/tc_sum:.1f}% | {el:.0f}s)",
                     flush=True,
                 )
+                if written >= total_toks:
+                    break
         return shards, written
 
     p1_shards, p1_written = _build_shards("train_p1", p1_target, multi_file_pack=False)

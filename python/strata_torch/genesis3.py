@@ -33,7 +33,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .genesis import GENESIS_PLASTICITY_V1_PARAMS
-from .genesis2 import BitcosLinear, FactorizedW4TiedEmbedding, Genesis2RecBlock, _splitmix64_np
+from .genesis2 import BitcosLinear, FactorizedW4TiedEmbedding, Genesis2RecBlock, _SteSubstituteFn, _splitmix64_np
 from .living_weights import TTT_HEAD_DIM, _ttt_plastic_op, ttt_plastic_living_weights
 from .nn import StrataRMSNorm
 
@@ -394,7 +394,7 @@ class Genesis3LivingBlock(nn.Module):
         self.lam_proj = nn.Linear(d_model, self.n_heads, bias=True)
         nn.init.zeros_(self.eta_proj.weight)
         nn.init.zeros_(self.lam_proj.weight)
-        nn.init.constant_(self.eta_proj.bias, -0.3)
+        nn.init.constant_(self.eta_proj.bias, 0.2)
         nn.init.constant_(self.lam_proj.bias, 0.4)
 
         self.w1_init = nn.Parameter(torch.empty(self.n_heads, 32, 32))
@@ -440,9 +440,13 @@ class Genesis3LivingBlock(nn.Module):
         k_src = hist_h[:, :seq_len, :]
         v_src = hist_e[:, 1 : seq_len + 1, :]
 
-        # Share quantized ternary K weight across Q and K in one STE pass!
-        wq_k = self.k_proj.effective_weight()
-        wk_eff = (self.k_proj.weight + (wq_k - self.k_proj.weight).detach() if self.training else wq_k).to(h_mix.dtype)
+        # Share version-cached quantized ternary K weight across Q and K in one zero-alloc STE pass!
+        wq_k = self.k_proj.get_quantized_weight(h_mix.dtype)
+        wk_eff = (
+            _SteSubstituteFn.apply(self.k_proj.weight, wq_k)
+            if (self.training and self.k_proj.weight.requires_grad)
+            else wq_k
+        )
         q_raw = F.linear(h_mix, wk_eff).float()
         k_raw = F.linear(k_src, wk_eff).float()
         v_raw = self.v_proj(v_src).float()
@@ -467,9 +471,9 @@ class Genesis3LivingBlock(nn.Module):
 
         p_mu, p_ec, p_sg, p_sb, p_sr, p_ak = GENESIS_PLASTICITY_V1_PARAMS
         if self.training and self.wake_mode == "fast_pretrain":
-            # Phase-1 Zero-Tax Pretraining: exact M86 SRAM forward with larger chunk (`b=32`, `spec_rho=0.0`
-            # skipping NS_2 cube matmuls during noisy early pretraining) + Tensor Core First-Order Implicit Bwd!
-            b_fast = max(b_use, 32)
+            # Phase-1 Zero-Tax Pretraining: exact M86 SRAM forward with larger chunk (`b=128` for T>=1024)
+            # + Tensor Core First-Order Implicit Bwd!
+            b_fast = max(b_use, 128) if seq_len >= 1024 else max(b_use, 32)
             y_bh, _ = ttt_plastic_first_order(
                 q, k, v, eta_raw, lam_raw, st_in,
                 b_ttt=b_fast, act_mode=0,

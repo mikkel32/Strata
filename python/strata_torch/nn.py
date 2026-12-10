@@ -44,6 +44,8 @@ def _cur_stream(tensor: torch.Tensor) -> int:
 
 
 def _rms_norm(x: torch.Tensor, weight: torch.Tensor | None = None, eps: float = 1e-6) -> torch.Tensor:
+    if hasattr(F, "rms_norm"):
+        return F.rms_norm(x, (x.shape[-1],), weight, eps)
     inv = torch.rsqrt(x.float().pow(2).mean(dim=-1, keepdim=True) + eps)
     y = (x.float() * inv).to(x.dtype)
     return y if weight is None else y * weight
@@ -545,14 +547,17 @@ class StrataGatedRecurrence(nn.Module):
         self, x: torch.Tensor, h0: torch.Tensor | None = None
     ) -> torch.Tensor:
         b, t, _ = x.shape
-        xw = x.to(self.q_proj.weight.dtype)
+        # Preserve active AMP autocast dtype (`bf16`/`fp16` Tensor Cores!) when enabled; else match weight dtype.
+        xw = x if torch.is_autocast_enabled() else x.to(self.q_proj.weight.dtype)
         q = _rms_norm(self.q_proj(xw).view(b, t, self.num_heads, self.head_dim)).transpose(1, 2).contiguous() * 0.25
         k = _rms_norm(self.k_proj(xw).view(b, t, self.num_heads, self.head_dim)).transpose(1, 2).contiguous() * 0.25
         v = self.v_proj(xw).view(b, t, self.num_heads, self.head_dim).transpose(1, 2).contiguous()
         # Smooth bounded forget gate in (0.65, 0.98) for stable long-horizon recurrence training
         g = (torch.sigmoid(self.g_proj(xw)).transpose(1, 2).contiguous() * 0.33 + 0.65).float()
         y, _ = ops.gated_recurrence(q.float(), k.float(), v.float(), g, h0=h0, use_tc=self.use_tc)
-        y_flat = y.transpose(1, 2).reshape(b, t, self.d_model).to(self.o_proj.weight.dtype)
+        y_flat = y.transpose(1, 2).reshape(b, t, self.d_model)
+        if not torch.is_autocast_enabled():
+            y_flat = y_flat.to(self.o_proj.weight.dtype)
         return self.o_proj(y_flat).to(x.dtype)
 
 

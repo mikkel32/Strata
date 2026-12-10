@@ -45,7 +45,7 @@ from genesis_data_stream import (  # noqa: E402
 )
 from strata_torch.genesis3_350m import Genesis3Config350M, Genesis3Model350M  # noqa: E402
 from strata_torch.optim import StrataFusedAdamW  # noqa: E402
-from strata_torch.stpk_export import export_genesis_model_to_stpk  # noqa: E402
+from strata_torch.stpk_export import export_genesis_model_to_stpk, write_engram_shard  # noqa: E402
 
 
 @torch.no_grad()
@@ -126,6 +126,7 @@ def load_resumable_checkpoint(
     """Restore full resumable training state cleanly in a fresh process."""
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     model.load_state_dict(payload["model"], strict=True)
+    model.invalidate_quant_caches_()
     opt.load_state_dict(payload["optimizer"])
     if model.engram is not None and payload.get("engram_host_table") is not None:
         model.engram.host_table.copy_(payload["engram_host_table"].float())
@@ -206,7 +207,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     assert alias["aliased_bytes"] == 0, f"Aliased weights detected: {alias}"
     model.set_grad_checkpointing(args.grad_ckpt)
 
-    opt = StrataFusedAdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    opt = StrataFusedAdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay, modules=model)
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -311,7 +312,19 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 if prev_phase == 2 and cur_phase == 3 and not state.get("phase2_base_exported", False):
                     model.flush_engram_async_()
                     base_pt = out_dir / "genesis3_350m_base.pt"
-                    torch.save({"cfg": cfg.to_dict(), "model": model.state_dict()}, base_pt)
+                    torch.save(
+                        {
+                            "cfg": cfg.to_dict(),
+                            "model": {k: v.detach().cpu().to(torch.bfloat16) if v.dtype == torch.float32 and v.ndim >= 2 else v.detach().cpu() for k, v in model.state_dict().items()},
+                        },
+                        base_pt,
+                    )
+                    if model.engram is not None:
+                        write_engram_shard(
+                            model.engram.host_table,
+                            out_dir / "genesis3_350m_base.engram",
+                            num_heads=cfg.engram_heads,
+                        )
                     if args.export_stpk:
                         export_genesis_model_to_stpk(
                             model,
@@ -322,16 +335,19 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
             model.train()
             if cur_phase == 1:
+                model.set_grad_checkpointing(args.grad_ckpt)
                 model.set_wake_mode("fast_pretrain")
                 model.set_plasticity(True)
                 xs_np, ys_np = s_p1.next_batch()
                 ga = args.grad_accum
             elif cur_phase == 2:
+                model.set_grad_checkpointing(True)
                 model.set_wake_mode("bilevel_wake")
                 model.set_plasticity(True)
                 xs_np, ys_np = s_p2.next_batch()
                 ga = args.grad_accum_p2
             else:
+                model.set_grad_checkpointing(args.grad_ckpt)
                 model.set_wake_mode("fast_pretrain")
                 model.set_plasticity(True)
                 xs_np, ys_np = s_p3.next_batch()
@@ -353,9 +369,13 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 model.prefetch_engram_cpu_(xs_np)
                 if use_bf16:
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                        loss = model.forward_loss(xb, yb, ignore_index=-100, include_z_loss=(cur_phase != 3))
+                        loss = model.forward_loss(
+                            xb, yb, ignore_index=-100, include_z_loss=(cur_phase != 3), masked=(cur_phase == 3)
+                        )
                 else:
-                    loss = model.forward_loss(xb, yb, ignore_index=-100, include_z_loss=(cur_phase != 3))
+                    loss = model.forward_loss(
+                        xb, yb, ignore_index=-100, include_z_loss=(cur_phase != 3), masked=(cur_phase == 3)
+                    )
                 lv = float(loss.detach().item())
                 if not math.isfinite(lv):
                     finite_ok = False
@@ -387,9 +407,23 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 continue
 
             state["consec_spikes"] = 0
+            if cur_phase == 2:
+                # Boost Living-block plastic gradients (`1.8x`) during Phase-2 bilevel late-wake so
+                # SRAM Living Weights engage decisively on top of the converged Phase-1 spine!
+                for blk in model.layers:
+                    if getattr(blk, "is_living_block", False):
+                        for p_liv in blk.parameters():
+                            if p_liv.grad is not None:
+                                p_liv.grad.mul_(1.8)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            pre_ver = int(model.emb.tok_weight._version)
             opt.step()
-            if state["global_step"] % 2 == 0:
+            model.invalidate_quant_caches_()
+            if state["global_step"] == 0:
+                assert int(model.emb.tok_weight._version) > pre_ver, (
+                    "StrataFusedAdamW failed to increment parameter _version on step 0!"
+                )
+            if ga > 1 or state["global_step"] % 2 == 0:
                 model.step_host_engram_()
             elif model.engram is not None:
                 model.engram._last_gather_gpu = None
@@ -462,14 +496,28 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         s_p3.close()
         model.flush_engram_async_()
 
-    # Final checkpoint & export
+    # Final checkpoint & compact BF16 + `.engram` export (always written cleanly even before `strata pack`)
     now = time.perf_counter()
     state["elapsed_wall_s"] = float(state["elapsed_wall_s"]) + (now - t_session)
     save_resumable_checkpoint(ckpt_path, model, opt, state)
+    final_stem = "genesis3_350m_chat" if state["phase"] >= 3 else "genesis3_350m_base"
+    torch.save(
+        {
+            "cfg": cfg.to_dict(),
+            "model": {k: v.detach().cpu().to(torch.bfloat16) if v.dtype == torch.float32 and v.ndim >= 2 else v.detach().cpu() for k, v in model.state_dict().items()},
+        },
+        out_dir / f"{final_stem}.pt",
+    )
+    if model.engram is not None:
+        write_engram_shard(
+            model.engram.host_table,
+            out_dir / f"{final_stem}.engram",
+            num_heads=cfg.engram_heads,
+        )
 
     export_info: dict[str, Any] | None = None
     if args.export_stpk:
-        stem = "genesis3_350m_chat.stpk" if state["phase"] >= 3 else "genesis3_350m_base.stpk"
+        stem = f"{final_stem}.stpk"
         export_info = export_genesis_model_to_stpk(model, out_dir / stem, preset=args.stpk_preset)
         print(
             f"[Export] Exported {stem} ({export_info['stpk_bytes']/(1024**2):.2f} MiB) + "

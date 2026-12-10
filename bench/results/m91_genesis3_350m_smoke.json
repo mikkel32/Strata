@@ -15,7 +15,7 @@
     "aliased_bytes": 0
   },
   "save_resume_step5_diff": 0.0,
-  "save_resume_step8_diff": 0.002286,
+  "save_resume_step8_diff": 0.002107,
   "smoke_60_steps": {
     "global_step": 60,
     "phase": 3,
@@ -25,11 +25,11 @@
   },
   "rust_gpu_parity": {
     "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 70.4 MiB VRAM, 8.0 MiB 0-VRAM Engram)",
-    "pt_nll": 5.337087,
-    "rust_nll": 5.337012,
-    "nll_diff": 7.4e-05,
-    "pt_top1": 198,
-    "rust_top1": 198,
+    "pt_nll": 5.890842,
+    "rust_nll": 5.891031,
+    "nll_diff": 0.000189,
+    "pt_top1": 220,
+    "rust_top1": 220,
     "exact_top1_match": true
   },
   "dry_run_cloud": {

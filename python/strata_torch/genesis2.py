@@ -32,8 +32,21 @@ from .nn import StrataGatedRecurrence, StrataRMSNorm
 VOCAB_SIZE = 50_257
 
 
+class _SteSubstituteFn(torch.autograd.Function):
+    """Zero-allocation STE weight substitution (`forward` returns cached quantized half/bf16, `backward` passes grad to FP32 master)."""
+
+    @staticmethod
+    def forward(ctx, w_master: torch.Tensor, wq_cast: torch.Tensor) -> torch.Tensor:  # type: ignore[override]
+        ctx.master_dtype = w_master.dtype
+        return wq_cast
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        return grad_out.to(ctx.master_dtype), None
+
+
 class BitcosLinear(nn.Module):
-    """Exact `1.585 bpw` BitcosSparse ternary STE linear layer (clean gradient flow at all scales!)."""
+    """Exact `1.585 bpw` BitcosSparse ternary STE linear layer with `_version`-cached quantization across grad-accum microbatches."""
 
     def __init__(self, in_f: int, out_f: int) -> None:
         super().__init__()
@@ -41,15 +54,40 @@ class BitcosLinear(nn.Module):
         self.out_features = int(out_f)
         self.weight = nn.Parameter(torch.empty((out_f, in_f), dtype=torch.float32))
         nn.init.normal_(self.weight, mean=0.0, std=0.02)
+        self._c_ver: int = -1
+        self._c_ptr: int = 0
+        self._c_dtype: torch.dtype | None = None
+        self._c_wq: torch.Tensor | None = None
 
     def effective_weight(self) -> torch.Tensor:
         sc = self.weight.abs().mean(dim=-1, keepdim=True).clamp_min(1e-6)
         return torch.clamp(torch.round(self.weight / sc), -1.0, 1.0) * sc
 
+    def mark_dirty(self) -> None:
+        self._c_ver = -1
+        self._c_wq = None
+
+    def get_quantized_weight(self, dtype: torch.dtype) -> torch.Tensor:
+        ver = int(self.weight._version)
+        ptr = int(self.weight.data_ptr())
+        if (
+            self._c_wq is None
+            or self._c_ver != ver
+            or self._c_ptr != ptr
+            or self._c_dtype != dtype
+            or self._c_wq.device != self.weight.device
+        ):
+            with torch.no_grad():
+                self._c_wq = self.effective_weight().to(dtype)
+            self._c_ver = ver
+            self._c_ptr = ptr
+            self._c_dtype = dtype
+        return self._c_wq
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        wq = self.effective_weight()
-        w_eff = self.weight + (wq - self.weight).detach() if self.training else wq
-        return F.linear(x, w_eff.to(x.dtype))
+        wq = self.get_quantized_weight(x.dtype)
+        w_eff = _SteSubstituteFn.apply(self.weight, wq) if (self.training and self.weight.requires_grad) else wq
+        return F.linear(x, w_eff)
 
     def serialized_bytes(self) -> int:
         return int(math.ceil(self.out_features * self.in_features * 1.585 / 8.0)) + self.out_features * 2
@@ -212,7 +250,8 @@ class Genesis2RecBlock(nn.Module):
         self.res_scale = 1.0 / math.sqrt(2.0 * max(n_layers, 1))
 
     def forward(self, x: torch.Tensor, _tok_emb: torch.Tensor) -> torch.Tensor:
-        x = x + self.res_scale * self.rec(self.norm1(x).float()).to(x.dtype)
+        n1 = self.norm1(x)
+        x = x + self.res_scale * self.rec(n1).to(x.dtype)
         n2 = self.norm2(x)
         x = x + self.res_scale * self.down_proj(F.silu(self.gate_proj(n2)) * self.up_proj(n2))
         return x

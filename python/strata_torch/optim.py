@@ -410,6 +410,15 @@ class StrataFusedAdamW(Optimizer):
                 )
                 for mod in self._mt_fused_moe_mods:
                     mod._pack_count += 1  # type: ignore[attr-defined]
+            # Critical: multi-tensor C FFI mutates `p.data_ptr()` directly, bypassing PyTorch's
+            # in-place version bump — increment every parameter's `_version` on CPU (0 GPU overhead!)
+            # so ANY `_version`-keyed quantized/half weight cache always invalidates cleanly!
+            inc_ver = getattr(torch._C, "_increment_version", None)
+            if inc_ver is not None:
+                inc_ver(self._mt_params)
+            else:
+                for p in self._mt_params:
+                    p.detach().view(-1)[:0].zero_()
             for mod in self._mt_external_dirty:
                 mod.mark_dirty()
             return loss

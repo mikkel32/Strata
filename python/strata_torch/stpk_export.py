@@ -197,12 +197,13 @@ def write_safetensors(tensors: dict[str, torch.Tensor], out_path: Path, metadata
             f.write(chunk)
 
 
-def write_engram_shard(host_table_f32: torch.Tensor, out_path: Path, num_heads: int = 16) -> int:
+def write_engram_shard(host_table_f32: torch.Tensor, out_path: Path | str, num_heads: int = 16) -> int:
     """Write exact `STENGM01` 64B-header + FP16 `[num_rows, d_engram]` shard (matches `ngram_prefetch.rs`).
 
     Header bytes `[28..32]` record `num_heads` (`4` for `GENESIS-3`, `16` for legacy `GENESIS-2`,
     backward-compatible with readers that treat `0` as `16`).
     """
+    out_path = Path(out_path)
     t = host_table_f32.detach().cpu().to(torch.float16).contiguous()
     if t.ndim != 2:
         raise ValueError(f"Expected 2D host_table, got {tuple(t.shape)}")

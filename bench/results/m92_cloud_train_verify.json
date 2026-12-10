@@ -1,0 +1,47 @@
+{
+  "milestone": "M92",
+  "cloud_gpu": "NVIDIA L4 (sm_89, 22.03 GiB, 2.73 CU/hr)",
+  "tokens_trained": 340000768,
+  "global_steps": 13281,
+  "nan_skips": 0,
+  "colab_remaining_cu": 313.04,
+  "colab_active_sessions": 0,
+  "linux_wheel": {
+    "path": "dist\\strata_torch-2.3.0-py3-none-manylinux_2_17_x86_64.whl",
+    "mib": 2.75
+  },
+  "exports": {
+    "genesis3_350m_base": {
+      "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_350m_base.stpk",
+      "stpk_mib": 201.7,
+      "engram_mib": 256.0,
+      "aliased_bytes": 0,
+      "virtual_params_m": 328.66,
+      "export_s": 0.0
+    },
+    "genesis3_350m_chat": {
+      "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_350m_chat.stpk",
+      "stpk_mib": 201.7,
+      "engram_mib": 256.0,
+      "aliased_bytes": 0,
+      "virtual_params_m": 328.66,
+      "export_s": 0.0
+    }
+  },
+  "rtx2070_super_live_parity": {
+    "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 356.5 MiB VRAM, 256.0 MiB 0-VRAM Engram)",
+    "gpu_vram_mib": 356.5,
+    "pt_nll": 5.253889,
+    "rust_tok_nll": 5.275262,
+    "rust_prompt_nll": 5.275262,
+    "nll_diff": 0.021374,
+    "toks_matched": "21/21",
+    "exact_top1_match": true
+  },
+  "unseen_strata_codebase_live": {
+    "ppl_off": 10.289,
+    "ppl_on": 4.419,
+    "gain_pct": 57.06,
+    "ratio_x": 2.33
+  }
+}

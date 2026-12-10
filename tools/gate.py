@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 165
+TOTAL_STEPS = 166
 
 
 def check_no_stubs() -> bool:
@@ -171,6 +171,7 @@ def check_python_baselines() -> bool:
         "bench/m89_dual_timescale_retention.py",
         "bench/m90_ten_cycle_continual_sleep.py",
         "bench/m91_genesis3_350m_smoke.py",
+        "bench/m92_export_and_verify.py",
     ]
     for rel in scripts:
         p = ROOT / rel
@@ -1521,6 +1522,17 @@ def main() -> int:
                 "genesis3_continual_learning",
                 "--",
                 "--test-threads=1",
+            ],
+        ),
+        (
+            f"[160/{TOTAL_STEPS}] M92 GENESIS-3-350M Cloud Export & Live RTX 2070 SUPER Parity (skipped if checkpoints/ absent)",
+            [
+                sys.executable,
+                "-c",
+                "import pathlib, subprocess, sys; "
+                "p = pathlib.Path('checkpoints/genesis3_350m_chat.pt'); "
+                "sys.exit(0 if not p.is_file() else subprocess.call([sys.argv[1], 'bench/m92_export_and_verify.py']))",
+                torch_python,
             ],
         ),
     ]

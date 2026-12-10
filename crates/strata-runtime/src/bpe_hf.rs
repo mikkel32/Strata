@@ -136,7 +136,10 @@ pub(crate) fn pretokenize_byte_level(text: &str, max_digits: u8) -> Vec<&str> {
             }
         }
 
-        // Branch 2: [^\r\n\p{L}\p{N}]?\p{L}+
+        // Branch 2:
+        // - Pure GPT-2 ByteLevel (`max_digit_run == 255`): ` ?\p{L}+` (only optional space attaches to letters!)
+        // - Qwen2 / Llama-3 (`max_digit_run != 255`): `[^\r\n\p{L}\p{N}]?\p{L}+`
+        let is_gpt2_regex = max_digits == 255;
         if c.is_alphabetic() {
             let mut j = i + 1;
             while j < n && chars[j].1.is_alphabetic() {
@@ -146,8 +149,12 @@ pub(crate) fn pretokenize_byte_level(text: &str, max_digits: u8) -> Vec<&str> {
             i = j;
             continue;
         }
-        if c != '\r' && c != '\n' && !c.is_numeric() && i + 1 < n && chars[i + 1].1.is_alphabetic()
-        {
+        let letter_prefix_ok = if is_gpt2_regex {
+            c == ' '
+        } else {
+            c != '\r' && c != '\n' && !c.is_numeric()
+        };
+        if letter_prefix_ok && i + 1 < n && chars[i + 1].1.is_alphabetic() {
             let mut j = i + 2;
             while j < n && chars[j].1.is_alphabetic() {
                 j += 1;
@@ -157,10 +164,14 @@ pub(crate) fn pretokenize_byte_level(text: &str, max_digits: u8) -> Vec<&str> {
             continue;
         }
 
-        // Branch 3: \p{N}{1,max_d}
-        if c.is_numeric() {
-            let mut j = i + 1;
-            while j < n && (j - i) < max_d && chars[j].1.is_numeric() {
+        // Branch 3:
+        // - Pure GPT-2 ByteLevel (`max_digit_run == 255`): ` ?\p{N}+` (optional leading space attaches to digits!)
+        // - Qwen2 / Llama-3 (`max_digit_run != 255`): `\p{N}{1,max_d}`
+        if c.is_numeric() || (is_gpt2_regex && c == ' ' && i + 1 < n && chars[i + 1].1.is_numeric())
+        {
+            let digit_start = if c == ' ' { i + 1 } else { i };
+            let mut j = digit_start + 1;
+            while j < n && (j - digit_start) < max_d && chars[j].1.is_numeric() {
                 j += 1;
             }
             pieces.push(&text[start_b..end_byte(j, &chars)]);
@@ -168,15 +179,17 @@ pub(crate) fn pretokenize_byte_level(text: &str, max_digits: u8) -> Vec<&str> {
             continue;
         }
 
-        // Branch 4: ` ?[^\s\p{L}\p{N}]+[\r\n]*`
+        // Branch 4: ` ?[^\s\p{L}\p{N}]+[\r\n]*` (GPT-2 omits trailing `[\r\n]*` so `}\n` splits cleanly!)
         let is_punct = |ch: char| !ch.is_whitespace() && !ch.is_alphabetic() && !ch.is_numeric();
         if is_punct(c) || (c == ' ' && i + 1 < n && is_punct(chars[i + 1].1)) {
             let mut j = if c == ' ' { i + 2 } else { i + 1 };
             while j < n && is_punct(chars[j].1) {
                 j += 1;
             }
-            while j < n && matches!(chars[j].1, '\r' | '\n') {
-                j += 1;
+            if !is_gpt2_regex {
+                while j < n && matches!(chars[j].1, '\r' | '\n') {
+                    j += 1;
+                }
             }
             pieces.push(&text[start_b..end_byte(j, &chars)]);
             i = j;
