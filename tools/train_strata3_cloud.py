@@ -546,6 +546,9 @@ def main() -> None:
 
     model.train()
     while state["tokens_seen"] < p3_toks and (time.perf_counter() - t_run_start) < max_wall_s:
+        if (out_dir / "STOP_GRACEFUL").is_file():
+            print("[Strata-3] STOP_GRACEFUL file detected; exiting training loop cleanly for export!", flush=True)
+            break
         tok_seen = int(state["tokens_seen"])
         if tok_seen < p1_toks:
             phase = 1
