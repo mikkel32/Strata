@@ -35,10 +35,23 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "python"))
-sys.path.insert(0, str(REPO_ROOT / "bench"))
 
-from genesis_scaling_ladder import eval_val_ppl  # noqa: E402
+
+@torch.no_grad()
+def eval_val_ppl(model: nn.Module, batcher: Any, batch_size: int, n_batches: int, device: torch.device) -> tuple[float, float]:
+    """Evaluate exact mean validation NLL and perplexity on a deterministic batcher (standalone, zero bench/ dependency)."""
+    model.eval()
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    loss_sum = 0.0
+    for _ in range(n_batches):
+        xb, yb = batcher.sample(batch_size, device)
+        if use_bf16:
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                loss_sum += float(model.forward_loss(xb, yb).item())
+        else:
+            loss_sum += float(model.forward_loss(xb, yb).item())
+    nll = loss_sum / max(1, n_batches)
+    return nll, math.exp(min(nll, 20.0))
 from strata_torch.genesis import StrataInventedOptimizer  # noqa: E402
 from strata_torch.genesis2 import BitcosLinear  # noqa: E402
 from strata_torch.sleep_consolidate import (  # noqa: E402

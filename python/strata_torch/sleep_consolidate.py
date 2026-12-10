@@ -29,14 +29,33 @@ import torch
 import torch.nn.functional as F
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "python"))
-sys.path.insert(0, str(REPO_ROOT / "bench"))
+if (REPO_ROOT / "bench").is_dir() and str(REPO_ROOT / "bench") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "bench"))
 
-from genesis_scaling_ladder import (  # noqa: E402
-    GenesisScaleModel,
-    MemmapBatcher,
-    eval_val_ppl,
-)
+try:
+    from genesis_scaling_ladder import (  # noqa: E402
+        GenesisScaleModel,
+        MemmapBatcher,
+        eval_val_ppl,
+    )
+except ImportError:
+    GenesisScaleModel = None  # type: ignore[assignment,misc]
+    MemmapBatcher = None  # type: ignore[assignment,misc]
+
+    @torch.no_grad()
+    def eval_val_ppl(model: Any, batcher: Any, batch_size: int, n_batches: int, device: torch.device) -> tuple[float, float]:
+        model.eval()
+        use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+        loss_sum = 0.0
+        for _ in range(n_batches):
+            xb, yb = batcher.sample(batch_size, device)
+            if use_bf16:
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                    loss_sum += float(model.forward_loss(xb, yb).item())
+            else:
+                loss_sum += float(model.forward_loss(xb, yb).item())
+        nll = loss_sum / max(1, n_batches)
+        return nll, math.exp(min(nll, 20.0))
 from strata_torch.genesis import StrataInventedOptimizer  # noqa: E402
 from strata_torch.genesis2 import Genesis2HybridModel  # noqa: E402
 from strata_torch.stpk_export import (  # noqa: E402
