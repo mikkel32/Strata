@@ -363,6 +363,13 @@ if TORCH_OPS_REGISTERED:
         mm_vision_patch_u8,
         parse_rust_ast_graph_py,
     )
+    from . import invent_v2
+    from .invent_v2 import (
+        Strata3DiscoveredCore,
+        Strata3DiscoveredLoss,
+        invent_v2_core_ptx,
+        invent_v2_loss_weight_ptx,
+    )
     from .profiler import (
         ProfileRegionRecord,
         RooflineProfiler,
@@ -662,4 +669,9 @@ if TORCH_OPS_REGISTERED:
         "mm_audio_patch",
         "mm_vision_patch_u8",
         "parse_rust_ast_graph_py",
+        "invent_v2",
+        "Strata3DiscoveredCore",
+        "Strata3DiscoveredLoss",
+        "invent_v2_core_ptx",
+        "invent_v2_loss_weight_ptx",
     ]

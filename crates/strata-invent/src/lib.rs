@@ -13,6 +13,7 @@ pub mod emit_str;
 pub mod opt_space;
 pub mod search;
 pub mod ttt_space;
+pub mod v2_space;
 
 pub use ast::{
     BinaryMathOp, ExprRank, InputSpec, InventDomain, InventGraph, MathExpr, NodeId, ParamDomain,
@@ -41,6 +42,10 @@ pub use ttt_space::{
     ErrorClipRule, SpectralRule, SurpriseLrRule, SynapseAnchorRule, TttActRule,
     TttPlasticityEquation, TttPlasticityGenerator, compile_ttt_plasticity_str,
     emit_ttt_plasticity_str_source,
+};
+pub use v2_space::{
+    ArchCouplingRule, AuxRepLossRule, FwhtGateRule, JointV2Equation, JointV2Generator,
+    LogitShapeRule, TokenWeightRule, compile_joint_v2_str, emit_joint_v2_str_source,
 };
 
 #[cfg(test)]

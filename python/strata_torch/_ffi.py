@@ -1553,6 +1553,29 @@ class StrataLib:
         ]
         c.strata_py_mm_ast_pool_bwd.restype = _C_I32
 
+        # M103 — `strata invent v2` Joint Micro-Architecture + Training Loss Co-Discovery
+        c.strata_py_invent_v2_core_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_invent_v2_core_fwd.restype = _C_I32
+
+        c.strata_py_invent_v2_core_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_invent_v2_core_bwd.restype = _C_I32
+
+        c.strata_py_invent_v2_loss_weight_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_invent_v2_loss_weight_fwd.restype = _C_I32
+
+        c.strata_py_invent_v2_loss_weight_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_invent_v2_loss_weight_bwd.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

@@ -36,6 +36,7 @@ mod emit_gram_anchoring_128;
 mod emit_grammar_mask;
 mod emit_hot_cold_ffn;
 mod emit_hw_probe;
+mod emit_invent_v2;
 mod emit_invented_mixer;
 mod emit_invented_opt;
 mod emit_jagged_bitcos_mma;
@@ -122,6 +123,7 @@ pub use emit_gram_anchoring::emit_gram_anchoring_only_ptx;
 pub use emit_grammar_mask::emit_grammar_mask_only_ptx;
 pub use emit_hot_cold_ffn::emit_hot_cold_ffn_only_ptx;
 pub use emit_hw_probe::emit_hw_probe_only_ptx;
+pub use emit_invent_v2::emit_invent_v2_only_ptx;
 pub use emit_invented_mixer::{MIXER_CKPT_STRIDE, emit_invented_mixer_only_ptx};
 pub use emit_invented_opt::{
     InventedOptPtxSpec, emit_invented_opt_only_ptx, emit_specialized_invented_opt_ptx,
@@ -232,6 +234,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_jepa_value::emit_jepa_value_kernels(target, &mut out);
     out.push('\n');
     emit_multimodal_patch::emit_multimodal_patch_kernels(target, &mut out);
+    out.push('\n');
+    emit_invent_v2::emit_invent_v2_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

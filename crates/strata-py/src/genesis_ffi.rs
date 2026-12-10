@@ -2351,3 +2351,166 @@ pub unsafe extern "C" fn strata_py_mm_ast_pool_bwd(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// M103 `strata invent v2` Discovered Core Forward (`.v4.f32`, 0 spills across 8 SMs).
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_invent_v2_core_fwd(
+    x: u64,
+    u: u64,
+    g: u64,
+    fast: u64,
+    y: u64,
+    n_rows: u32,
+    d_dim: u32,
+    alpha_gate: f32,
+    bias_gate: f32,
+    couple_beta: f32,
+    fwht_mix: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bu = unsafe { s.borrow_device_ptr(u, 1) };
+        let bg = unsafe { s.borrow_device_ptr(g, 1) };
+        let bf = unsafe { s.borrow_device_ptr(fast, 1) };
+        let by = unsafe { s.borrow_device_ptr(y, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.invent_v2_core_fwd_async(
+            &bx,
+            &bu,
+            &bg,
+            &bf,
+            &by,
+            n_rows,
+            d_dim,
+            alpha_gate,
+            bias_gate,
+            couple_beta,
+            fwht_mix,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M103 `strata invent v2` Discovered Core Exact Analytical Backward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_invent_v2_core_bwd(
+    dy: u64,
+    x: u64,
+    u: u64,
+    g: u64,
+    dx: u64,
+    du: u64,
+    dg: u64,
+    dfast: u64,
+    n_rows: u32,
+    d_dim: u32,
+    alpha_gate: f32,
+    bias_gate: f32,
+    couple_beta: f32,
+    fwht_mix: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bu = unsafe { s.borrow_device_ptr(u, 1) };
+        let bg = unsafe { s.borrow_device_ptr(g, 1) };
+        let bdx = unsafe { s.borrow_device_ptr(dx, 1) };
+        let bdu = unsafe { s.borrow_device_ptr(du, 1) };
+        let bdg = unsafe { s.borrow_device_ptr(dg, 1) };
+        let bdf = unsafe { s.borrow_device_ptr(dfast, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.invent_v2_core_bwd_async(
+            &bdy,
+            &bx,
+            &bu,
+            &bg,
+            &bdx,
+            &bdu,
+            &bdg,
+            &bdf,
+            n_rows,
+            d_dim,
+            alpha_gate,
+            bias_gate,
+            couple_beta,
+            fwht_mix,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M103 `strata invent v2` Surprise-Adaptive Token Loss Shaper Forward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_invent_v2_loss_weight_fwd(
+    ce: u64,
+    out: u64,
+    n: u32,
+    surp_w: f32,
+    scale: f32,
+    anchor: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bc = unsafe { s.borrow_device_ptr(ce, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .invent_v2_loss_weight_fwd_async(&bc, &bo, n, surp_w, scale, anchor);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M103 `strata invent v2` Surprise-Adaptive Token Loss Shaper Exact Backward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_invent_v2_loss_weight_bwd(
+    dout: u64,
+    ce: u64,
+    dce: u64,
+    n: u32,
+    surp_w: f32,
+    scale: f32,
+    anchor: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bd = unsafe { s.borrow_device_ptr(dout, 1) };
+        let bc = unsafe { s.borrow_device_ptr(ce, 1) };
+        let bdc = unsafe { s.borrow_device_ptr(dce, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .invent_v2_loss_weight_bwd_async(&bd, &bc, &bdc, n, surp_w, scale, anchor);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

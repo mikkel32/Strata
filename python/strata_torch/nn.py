@@ -717,3 +717,12 @@ class StrataConvNeXtDwConv7(nn.Module):
         from .ops_vision import convnext_dwconv7
 
         return convnext_dwconv7(x, self.weight, self.bias, channels_last=self.channels_last)
+
+
+# Milestone 103: Re-export `strata invent v2` discovered architecture core & training loss in `strata_torch.nn`
+from .invent_v2 import (  # noqa: E402, F401
+    Strata3DiscoveredCore,
+    Strata3DiscoveredLoss,
+    invent_v2_core_ptx,
+    invent_v2_loss_weight_ptx,
+)

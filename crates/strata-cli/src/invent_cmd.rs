@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use strata_invent::{InventDomain, MicroBenchDims};
+use strata_invent::{InventDomain, JointV2Generator, MicroBenchDims, compile_joint_v2_str};
 use strata_runtime::CudaSession;
 use strata_runtime::invent_jit::InventJitEvaluator;
 
@@ -19,6 +19,7 @@ pub fn cmd_invent(rest: &[String]) -> ExitCode {
     let mut micro_steps: usize = 12;
     let mut seed: u64 = 0x77_2026;
     let mut corpus_path: Option<PathBuf> = None;
+    let mut export_candidates: Option<PathBuf> = None;
     let mut emit_json = false;
 
     let mut idx = 0;
@@ -30,16 +31,17 @@ pub fn cmd_invent(rest: &[String]) -> ExitCode {
             }
             "--mode" => {
                 let Some(raw) = rest.get(idx + 1) else {
-                    eprintln!("error: `--mode` requires `block|optimizer|ttt-plasticity`");
+                    eprintln!("error: `--mode` requires `block|optimizer|ttt-plasticity|joint-v2`");
                     return ExitCode::from(2);
                 };
                 mode = match raw.as_str() {
                     "block" => InventDomain::SequenceMixer,
                     "optimizer" => InventDomain::Optimizer,
                     "ttt-plasticity" => InventDomain::TttPlasticity,
+                    "joint-v2" => InventDomain::JointBlockLoss,
                     other => {
                         eprintln!(
-                            "error: unknown `--mode` `{other}` (expected `block`, `optimizer`, or `ttt-plasticity`)"
+                            "error: unknown `--mode` `{other}` (expected `block`, `optimizer`, `ttt-plasticity`, or `joint-v2`)"
                         );
                         return ExitCode::from(2);
                     }
@@ -96,6 +98,14 @@ pub fn cmd_invent(rest: &[String]) -> ExitCode {
                 corpus_path = Some(PathBuf::from(raw));
                 idx += 2;
             }
+            "--export-candidates" => {
+                let Some(raw) = rest.get(idx + 1) else {
+                    eprintln!("error: `--export-candidates` requires an output JSONL path");
+                    return ExitCode::from(2);
+                };
+                export_candidates = Some(PathBuf::from(raw));
+                idx += 2;
+            }
             "--json" => {
                 emit_json = true;
                 idx += 1;
@@ -112,6 +122,40 @@ pub fn cmd_invent(rest: &[String]) -> ExitCode {
 
     if self_test && budget < 60 {
         budget = 64;
+    }
+
+    if mode == InventDomain::JointBlockLoss
+        && let Some(out_path) = export_candidates
+    {
+        let mut cand_gen = JointV2Generator::new(seed);
+        let cands = cand_gen.generate_unique(budget.max(100));
+        let mut verified = 0usize;
+        let mut lines = String::new();
+        for (i, eq) in cands.iter().enumerate() {
+            if compile_joint_v2_str(eq, &format!("joint_v2_cand_{i}")).is_ok() {
+                verified += 1;
+                lines.push_str(&eq.to_json_line());
+                lines.push('\n');
+            }
+        }
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("error: failed to create parent dir: {e}");
+            return ExitCode::from(1);
+        }
+        if let Err(e) = std::fs::write(&out_path, &lines) {
+            eprintln!("error: failed to write candidates JSONL: {e}");
+            return ExitCode::from(1);
+        }
+        println!(
+            "[M103 strata invent --mode joint-v2] exported {} unique compiler-verified candidates (duplicates_skipped={}) -> {}",
+            verified,
+            cand_gen.duplicates_skipped,
+            out_path.display()
+        );
+        return ExitCode::SUCCESS;
     }
 
     let session = match CudaSession::new(0) {

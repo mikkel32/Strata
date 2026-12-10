@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 180
+TOTAL_STEPS = 182
 
 
 def check_no_stubs() -> bool:
@@ -1758,6 +1758,37 @@ def main() -> int:
                 "assert d['jepa_lmcts']['lmcts_value_pruned']['pass_per_sec'] > d['jepa_lmcts']['best_of_8']['pass_per_sec']; "
                 "assert d['multimodal_4mod']['peak_vram_mib'] < 700.0 and d['multimodal_4mod']['recall_acc_ratio_x'] >= 2.0; "
                 "print('M102 OK: AUROC=', d['jepa_lmcts']['early_33pct_auroc'], 'L-MCTS=', d['jepa_lmcts']['lmcts_value_pruned']['pass_at_1_pct'], '% | 4Mod gain=', d['multimodal_4mod']['recall_acc_ratio_x'], 'x')",
+            ],
+        ),
+        (
+            f"[175/{TOTAL_STEPS}] M103 strata invent v2 Joint Block+Loss 8-Arch 0-Spill CUBINs & Live GPU Parity",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m103_invent_v2",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[176/{TOTAL_STEPS}] M103 strata invent v2 105-Cand + 3-Seed + 12x Scale-Transfer & strata3_discovery_v1.str Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib, subprocess; "
+                "ast.parse(pathlib.Path('python/strata_torch/invent_v2.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('bench/m103_invent_v2_arena.py').read_text(encoding='utf-8')); "
+                "d = json.loads(pathlib.Path('bench/results/m103_invent_v2.json').read_text(encoding='utf-8')); "
+                "assert d['all_gates_pass'] and all(d['gradchecks'].values()); "
+                "assert d['candidates_screened'] >= 100 and d['unique_canonical_hashes'] == d['candidates_screened']; "
+                "assert d['winner']['seeds_won'] == 3 and d['phase3_scale_transfer']['scale_ratio_non_embed_x'] >= 4.0; "
+                "assert d['phase3_scale_transfer']['winner_4x']['ppl'] < d['phase3_scale_transfer']['baseline_4x']['ppl']; "
+                "assert pathlib.Path('std/invented/strata3_discovery_v1.str').is_file(); "
+                "print('M103 OK: 3-seed=', d['winner']['delta_vs_base_pct'], '% | 12x scale=', d['phase3_scale_transfer']['delta_pct'], '%')",
             ],
         ),
     ]

@@ -30,6 +30,8 @@ pub enum InventDomain {
     Optimizer,
     /// Living-Weight SRAM test-time plasticity update rule.
     TttPlasticity,
+    /// Milestone 103: Joint Micro-Architecture + Training Loss Co-Discovery (`--mode joint-v2`).
+    JointBlockLoss,
 }
 
 impl InventDomain {
@@ -39,6 +41,7 @@ impl InventDomain {
             Self::SequenceMixer => "block",
             Self::Optimizer => "optimizer",
             Self::TttPlasticity => "ttt-plasticity",
+            Self::JointBlockLoss => "joint-v2",
         }
     }
 }

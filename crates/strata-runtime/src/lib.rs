@@ -37,6 +37,7 @@ pub mod hetero_moe;
 pub mod hw_probe;
 pub mod integrity;
 pub mod invent_jit;
+pub mod invent_v2;
 pub mod jepa_mm;
 pub mod json_mini;
 pub mod l2_persist;

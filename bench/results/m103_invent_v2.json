@@ -1,0 +1,182 @@
+{
+  "milestone": "M103",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "wall_s": 114.56,
+  "gradchecks": {
+    "invent_v2_core_gradcheck": true,
+    "invent_v2_loss_weight_gradcheck": true
+  },
+  "split_meta": {
+    "vocab_size": 2048,
+    "tokens": {
+      "train_screen": 471859,
+      "val_screen": 104857,
+      "train_confirm": 314573,
+      "val_fresh": 157287
+    },
+    "sha256_prefixes": {
+      "train_screen": "38aaa133f0612e3a",
+      "val_screen": "2d7e951edb193c44",
+      "train_confirm": "259b8389bfa17993",
+      "val_fresh": "2a7fd3bb55cdb2d2"
+    },
+    "disjoint_overlap": 0
+  },
+  "candidates_screened": 105,
+  "unique_canonical_hashes": 105,
+  "phase1_baseline_ppl": 67.6705,
+  "phase1_best_ppl": 50.7703,
+  "phase2_baseline_3seed": {
+    "seed_ppls": [
+      36.9724,
+      36.1091,
+      38.5639
+    ],
+    "mean_ppl": 37.2151
+  },
+  "phase2_top3_confirm": [
+    {
+      "rank": 1,
+      "cand_idx": 90,
+      "eq": {
+        "hash": "b22af0792c6ed562c7efffb5303b76b7",
+        "coupling": "entropy_skip",
+        "fwht_gate": "soft_fwht",
+        "token_weight": "surprise_tanh_ce",
+        "aux_rep": "vicreg_var",
+        "logit_shape": "zloss",
+        "alpha_gate": 1.2,
+        "bias_gate": 0.25,
+        "couple_beta": 0.0,
+        "fwht_mix": 0.45,
+        "surp_w": 0.2,
+        "vicreg_w": 0.03,
+        "jepa_w": 0.0,
+        "z_loss_w": 0.0002
+      },
+      "screen_ppl": 50.7703,
+      "seed_ppls": [
+        30.749,
+        30.9334,
+        31.5196
+      ],
+      "mean_ppl": 31.0673,
+      "delta_vs_base_pct": -16.52,
+      "seeds_won": 3
+    },
+    {
+      "rank": 2,
+      "cand_idx": 83,
+      "eq": {
+        "hash": "2ab6940ca276e76e78fb87b834eb76b7",
+        "coupling": "fast_med_coupled",
+        "fwht_gate": "id_gate",
+        "token_weight": "surprise_tanh_ce",
+        "aux_rep": "no_aux",
+        "logit_shape": "soft_zloss",
+        "alpha_gate": 0.7,
+        "bias_gate": 1.0,
+        "couple_beta": 0.3,
+        "fwht_mix": 0.0,
+        "surp_w": 0.15,
+        "vicreg_w": 0.0,
+        "jepa_w": 0.0,
+        "z_loss_w": 0.0002
+      },
+      "screen_ppl": 51.4101,
+      "seed_ppls": [
+        30.3769,
+        30.428,
+        31.3631
+      ],
+      "mean_ppl": 30.7227,
+      "delta_vs_base_pct": -17.446,
+      "seeds_won": 3
+    },
+    {
+      "rank": 3,
+      "cand_idx": 72,
+      "eq": {
+        "hash": "6464dd6c2a20ed32b75d975dca2b76b7",
+        "coupling": "entropy_skip",
+        "fwht_gate": "full_fwht",
+        "token_weight": "surprise_tanh_ce",
+        "aux_rep": "vicreg_var",
+        "logit_shape": "soft_zloss",
+        "alpha_gate": 0.6,
+        "bias_gate": 2.0,
+        "couple_beta": 0.0,
+        "fwht_mix": 1.0,
+        "surp_w": 0.15,
+        "vicreg_w": 0.03,
+        "jepa_w": 0.0,
+        "z_loss_w": 0.0004
+      },
+      "screen_ppl": 51.4836,
+      "seed_ppls": [
+        30.514,
+        30.8706,
+        31.0313
+      ],
+      "mean_ppl": 30.8053,
+      "delta_vs_base_pct": -17.224,
+      "seeds_won": 3
+    }
+  ],
+  "winner": {
+    "rank": 2,
+    "cand_idx": 83,
+    "eq": {
+      "hash": "2ab6940ca276e76e78fb87b834eb76b7",
+      "coupling": "fast_med_coupled",
+      "fwht_gate": "id_gate",
+      "token_weight": "surprise_tanh_ce",
+      "aux_rep": "no_aux",
+      "logit_shape": "soft_zloss",
+      "alpha_gate": 0.7,
+      "bias_gate": 1.0,
+      "couple_beta": 0.3,
+      "fwht_mix": 0.0,
+      "surp_w": 0.15,
+      "vicreg_w": 0.0,
+      "jepa_w": 0.0,
+      "z_loss_w": 0.0002
+    },
+    "screen_ppl": 51.4101,
+    "seed_ppls": [
+      30.3769,
+      30.428,
+      31.3631
+    ],
+    "mean_ppl": 30.7227,
+    "delta_vs_base_pct": -17.446,
+    "seeds_won": 3
+  },
+  "phase3_scale_transfer": {
+    "scale_ratio_non_embed_x": 12.0,
+    "baseline_4x": {
+      "ppl": 34.7592,
+      "wall_s": 5.884,
+      "healthy": true,
+      "non_embed_params": 10635684
+    },
+    "winner_4x": {
+      "ppl": 28.509,
+      "wall_s": 7.703,
+      "healthy": true,
+      "non_embed_params": 10642596
+    },
+    "delta_pct": -17.981
+  },
+  "exported_str_path": "std/invented/strata3_discovery_v1.str",
+  "gates": {
+    "gradchecks_pass": true,
+    "evaluated_ge_100_unique": true,
+    "disjoint_real_splits": true,
+    "won_3_of_3_seeds": true,
+    "scale_ratio_ge_4x": true,
+    "won_4x_scale_transfer": true,
+    "exported_str_verified": true
+  },
+  "all_gates_pass": true
+}

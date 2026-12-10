@@ -1,0 +1,37 @@
+// Auto-synthesized by `strata invent --mode joint-v2` (Milestone 103)
+// Formula: Arch[fast_med_coupled+id_gate, a=0.70, b=1.00, c=0.30, fwht=0.00] + Loss[surprise_tanh_ce+no_aux+soft_zloss, sw=+0.15, vr=0.00, jp=0.00, zw=0.0002]
+// CanonicalHash: 2ab6940ca276e76e78fb87b834eb76b7
+fn strata3_discovery_v1(
+    x_hbm: Tensor<f32, [8, 32], HBM>,
+    u_hbm: Tensor<f32, [8, 32], HBM>,
+    g_hbm: Tensor<f32, [8, 32], HBM>,
+    fast_hbm: Tensor<f32, [8, 32], HBM>,
+    ce_hbm: Tensor<f32, [8, 1], HBM>,
+) -> (Tensor<f32, [8, 32], HBM>, Tensor<f32, [8, 1], HBM>) {
+    let x = load_reg(load_sram(x_hbm));
+    let u = load_reg(load_sram(u_hbm));
+    let g = load_reg(load_sram(g_hbm));
+    let fast = load_reg(load_sram(fast_hbm));
+    let ce = load_reg(load_sram(ce_hbm));
+    let eps = fill<f32, [8, 1], REG>(0.000001);
+    let one_m = fill<f32, [8, 32], REG>(1.000000);
+    let u_sq = reduce_mean(mul(u, u), 1);
+    let inv_rms = rsqrt(add(u_sq, eps));
+    let rms_u = mul(add(u_sq, eps), inv_rms);
+    let u_norm = mul(u, broadcast<[8, 32]>(inv_rms));
+    let alpha = fill<f32, [8, 1], REG>(0.700000);
+    let bias = fill<f32, [8, 1], REG>(1.000000);
+    let half_s = fill<f32, [8, 1], REG>(0.500000);
+    let z_s = add(mul(alpha, rms_u), bias);
+    let s_row = add(half_s, mul(half_s, tanh(mul(half_s, z_s))));
+    let s_mat = broadcast<[8, 32]>(s_row);
+    let act = silu(g);
+    let branch = mul(u_norm, act);
+    let beta = fill<f32, [8, 32], REG>(0.300000);
+    let y_out = add(add(x, mul(s_mat, branch)), mul(beta, fast));
+    let one_s = fill<f32, [8, 1], REG>(1.000000);
+    let sw = fill<f32, [8, 1], REG>(0.150000);
+    let anchor = fill<f32, [8, 1], REG>(2.500000);
+    let l_shaped = mul(ce, add(one_s, mul(sw, tanh(sub(ce, anchor)))));
+    return (store_hbm(store_sram(y_out)), store_hbm(store_sram(l_shaped)));
+}
