@@ -1,6 +1,17 @@
 # Strata v2.3.0 — Project AWAKENING (`GENESIS-3-350M` Empirical Monograph)
 
-**Campaign:** Milestones 91–96 (`GENESIS-3-350M` multi-billion-token cloud A100 birth, behavioral & executable FIM intelligence, 10-domain orthogonal zero-forgetting sleep, and local RTX 2070 SUPER Living Copilot).
+**Campaign:** Milestones 91–96 (`Strata v2.3.0` — cloud `GENESIS-3-350M` 3-phase birth, live RTX 2070 SUPER behavioral & executable FIM intelligence, 262K 3-way ablation, 10-domain orthogonal zero-forgetting sleep, sub-15 ms CUDA-Graphed local Living Desktop Copilot, and unified cross-platform `v2.3.0` release).
+
+## Executive Summary (All Numbers Measured Live on Real Silicon, `0 B` Aliased)
+
+| Milestone | Core Breakthrough | Live Silicon Headline Receipt | Verification Artifact |
+|---|---|---|---|
+| **M91** | `GENESIS-3-350M` spec (`24L D=1024 FFN=2816 V=50304`, `3:1` Rec:Living, `256 MiB` 4-head 0-VRAM Engram) + resumable 3-phase trainer | `328.66M` GPU virt (`206.3 MiB` serialized, `0 B` aliased); exact **`0.00e+00`** save/resume; live Rust GPU parity **`7.44e-05`** | [`m91_genesis3_350m_smoke.json`](results/m91_genesis3_350m_smoke.json) |
+| **M92** | Cloud `340M`-token 3-phase training + Living-Block Awakening + Replay SFT on NVIDIA L4 (`sm_89`) + Linux `v2.3.0` wheel | **`Code PPL = 4.52 / 4.84`**, **`Repo8K = 2.690`**, **`FW = 52.68 / 54.78`** (`0` NaNs); **`201.70 MiB`** `.stpk` -> **`+57.06%` (`2.33×`)** live unseen `strata-ir` PPL; `0` active Colab VMs (`313.04 CU` reserve) | [`m92_cloud_train_verify.json`](results/m92_cloud_train_verify.json) |
+| **M93** | Behavioral intelligence, 40 executed Python/Rust tasks & 262,144-token flat-VRAM 3-way ablation (`strata-serve.exe`) | **HellaSwag `43.0%` `acc_norm`**, **ARC-Easy `39.0%`**, **`95%` Py AST / `25%` Py `pass@1`**; **262K non-verbatim `129.16 -> 47.26 PPL` (`+63.41%`, `2.73×`)** in flat `356.5 MiB` VRAM (`9.28 MiB` `STGP0002`, `0.00e+00` reload) | [`m93_behavioral_eval.json`](results/m93_behavioral_eval.json) |
+| **M94** | Orthogonal 10-Domain Zero-Forgetting Sleep (`Rust -> Python -> SQL -> C++ -> Shell -> Legal -> Bio -> Finance -> Math -> History`, Plasticity OFF) | **`GENESIS-3` #1 on ALL 4 axes:** **`+0.72%`** FineWeb drift (vs `+2.60%` EWC / `+31.40%` Naive), **`+0.00%`** HellaSwag+ARC anchor, **`120.4%`** D1 Rust retention, **`+48.3%`** 10-domain GeoMean gain (`36.95 -> 19.12`) | [`m94_orthogonal_10domain_sleep.json`](results/m94_orthogonal_10domain_sleep.json) |
+| **M95** | Daily Local Living Desktop Copilot (`15` 0-spill PTX kernels, whole-step CUDA Graph + zero-sync batched GPU prefill, `/v1/completions` FIM, `strata watch`, VS Code `v2.3.0`) | **RTX 2070 SUPER (50 HTTP reqs):** **`528.75 MiB` VRAM (`0 B` leak)**, **`10.50 ms` median warm FIM TTFT (`p95 = 12.61 ms`)**, **`393.5 tok/s` median decode (`413.1` peak)**, **`0.00000`** first-token parity, **`6/6` SM 0-spill CUBINs** | [`m95_living_copilot_e2e.json`](results/m95_living_copilot_e2e.json) |
+| **M96** | Final monograph, workspace `v2.3.0` graduation, unified Windows + Linux `dist/` packaging & clean gate verification | Unified `dist/` (`strata.exe`, `strata-serve.exe`, `strata-lsp.exe`, `strata_py.dll`, `win_amd64` + `manylinux_2_17_x86_64` `2.3.0` wheels, `strata-lang-2.3.0.vsix`, `SHA256SUMS.txt`), `0` active Colab VMs | [`dist/SHA256SUMS.txt`](../dist/SHA256SUMS.txt) |
 
 ---
 
@@ -165,3 +176,26 @@ Turns `GENESIS-3-350M` (`checkpoints/genesis3_350m_chat.stpk`, `201.70 MiB` + `2
 | `strata watch` + `STGP0002` Disk Reload | `0.00e0` SHA-256 | **`3/3` files (1 gitignored), `152` tok, `0.00e0` SHA-256** | **PASS** |
 | Non-Blocking Async `/consolidate` | `0` blocked reqs | **`202 Accepted`, `6.69 ms` bg audit, concurrent `/v1/completions` `200 OK`** | **PASS** |
 | 6-Arch `cuLink*` ELF64 CUBIN Audit (15 Kernels) | `0 B` spills (6/6) | **`6/6` valid ELF64, `0 B` stack, `0 B` spills** | **PASS** |
+
+---
+
+## Honest Limitations & Next Scientific Frontiers (Milestone 96 Audit)
+
+To uphold Strata's scientific falsification standard, we document the exact empirical boundaries surfaced during Project AWAKENING rather than glossing over them:
+
+1. **Compute-Limited General English Fluency (`340M` L4 tokens vs `1.5B–3.0B` A100 budget):** Colab A100/H100 instances returned HTTP 503 during provisioning, so M92 trained on an NVIDIA L4 (`2.73 CU/hr`, `~8.5k tok/s`) under strict compute-unit governance (`313.04 CU` reserve preserved). While Code PPL reached `4.52–4.84` and HellaSwag `acc_norm` reached `43.0%`, FineWeb-Edu PPL landed at `52.68` (base) / `54.78` (chat), LAMBADA exact-match remained `1.0%`, and unguided prose generation still exhibits short-horizon repetition typical of 340M-token checkpoints. Scaling the exact verified `train_genesis3_350m.py` pipeline to `2B–5B` tokens on an A100/H100 (using the live-verified `strata_torch-2.3.0-py3-none-manylinux_2_17_x86_64.whl`) is purely a token-budget step, not an architectural blocker.
+2. **SRAM-Only vs Episodic `STGP0002` Synergy Across 262K Distractors:** In M93's 262,144-token 3-way ablation, pure 6-layer SRAM Living Weights (`episodic_cache=False`) drifted slightly (`129.16 -> 164.71 PPL`) over 262K out-of-distribution distractors, whereas pairing SRAM plasticity with the 0-VRAM Host-RAM `STGP0002` Episodic Cortex achieved **`47.26 PPL` (`+63.41%`, `2.73×` better)** at `0 B` extra GPU VRAM. Extending Phase-2 2nd-order bilevel awakening to multi-hundred-million-token 8K–16K repo curricula is the clear path to making pure-SRAM plasticity dominate even without episodic assistance.
+3. **Executable Rust FIM & Multi-Language Balance:** Because CodeParrot is predominantly Python, M93 Python AST syntax hit `95%` (`25%` executed `pass@1`) while Rust hit `5%`. Adding balanced Rust/TypeScript/C++ FIM shards into a longer A100 run directly addresses this without changing `GENESIS-3-350M` or `strata-serve`.
+4. **Non-NVIDIA Hardware Live Execution:** `strata-codegen-metal` (Apple Metal 4) and `strata-codegen-spirv` (Vulkan SPIR-V 1.6) remain verified via strict pure-Rust structural/bytecode validators; live silicon benchmarking on Apple M4/M5/M6 and AMD/Vulkan hardware awaits physical host access.
+
+## Milestone 96 — `Strata v2.3.0` Unified Release Artifacts (`dist/`)
+
+All 16 workspace crates, `strata-cli`, `strata-serve`, `strata_torch` (`__version__ == "2.3.0"`), and `editors/vscode-strata` are unified at **`2.3.0`**:
+- `dist/strata.exe` — Compiler, `strata invent`, `strata consolidate`, `strata watch`, `strata doctor`
+- `dist/strata-serve.exe` — Universal GPU inference & local Living Desktop Copilot server (`POST /v1/completions`, `/v1/chat/completions`, `/v1/messages`, `/v1/sessions/{id}/*`)
+- `dist/strata-lsp.exe` — Self-contained stdio Language Server for `.str`
+- `dist/strata_py.dll` — Zero-copy C-ABI CUDA kernel & compiler bridge
+- `dist/strata_torch-2.3.0-py3-none-win_amd64.whl` — Windows PEP 427 wheel (29 Python modules + `strata_py.dll`)
+- `dist/strata_torch-2.3.0-py3-none-manylinux_2_17_x86_64.whl` — Cloud L4 `sm_89` live-verified Linux wheel (`2.75 MiB`)
+- `dist/strata-lang-2.3.0.vsix` — Zero-npm-dependency VS Code extension (LSP + opt-in inline FIM ghost-text + live brain status bar + ingest/sleep/plasticity commands)
+- `dist/SHA256SUMS.txt` — Cryptographic SHA-256 verification ledger covering every artifact above.

@@ -1695,7 +1695,7 @@ def check_v2_release_binaries() -> bool:
 
 def check_m26_release_package() -> bool:
     """Verify packaged Strata release artifacts in dist/ (binaries, PEP 427 wheel, OPC VSIX)."""
-    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26..M88 Strata v2.0.0 Project GENESIS release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
+    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26..M96 Strata v2.3.0 Project AWAKENING release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
     print(f"\n==> {label}", flush=True)
     dist_dir = ROOT / "dist"
     if not dist_dir.is_dir():

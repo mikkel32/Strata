@@ -1,8 +1,8 @@
 <div align="center">
 
-# Strata `v2.0.0` — Project GENESIS
+# Strata `v2.3.0` — Project AWAKENING
 
-**A standalone, pure-Rust, memory-hierarchy-aware, differentiable systems language, autonomous mathematical discovery engine (`strata invent`), 4-backend universal GPU/CPU super-compiler, and post-Transformer Living-Weights runtime.**
+**A standalone, pure-Rust, memory-hierarchy-aware, differentiable systems language, autonomous mathematical discovery engine (`strata invent`), 4-backend universal GPU/CPU super-compiler, zero-forgetting continual-learning `GENESIS-3` Living Brain, and sub-15 ms local Living Desktop Copilot.**
 
 [![CI](https://github.com/mikkel32/Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/mikkel32/Strata/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/mikkel32/Strata?color=2ea44f)](https://github.com/mikkel32/Strata/releases/latest)
@@ -10,13 +10,24 @@
 [![Backends](https://img.shields.io/badge/Backends-PTX%20%7C%20Metal%204%20%7C%20SPIR--V%201.6%20%7C%20SIMD%20CPU-76B900)](crates/strata-codegen-ptx)
 [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
-*237k LOC Pure Rust &bull; 16 Crates (`14/16` `#![forbid(unsafe_code)]`) &bull; Zero C++/LLVM FFI &bull; `strata invent` &bull; `GENESIS-3` Zero-Forgetting Continual Learning &bull; Linux + Windows Wheels &bull; 165/165 Gate Green*
+*245k LOC Pure Rust &bull; 16 Crates (`14/16` `#![forbid(unsafe_code)]`) &bull; Zero C++/LLVM FFI &bull; `GENESIS-3-350M` (`393.5 tok/s`, `10.5 ms` TTFT, `528.8 MiB` VRAM) &bull; 10-Domain `+0.72%` Zero-Forget Sleep &bull; Linux + Windows `2.3.0` Wheels &bull; 168/168 Gate Green*
 
 </div>
 
 ---
 
-## Strata `v2.0.0` — Project GENESIS: Breaking the Hardware Lottery (Milestones 77–88)
+## Strata `v2.3.0` — Project AWAKENING (Milestones 91–96)
+
+**Strata `v2.3.0`** takes `GENESIS-3` from micro-scale scaling ladders into a **real, cloud-trained 350M-class Living Brain (`GENESIS-3-350M`: `328.66M` GPU virt + `256.0 MiB` 0-VRAM Host Engram, `201.70 MiB` `.stpk`)**, proves **10-domain orthogonal zero-forgetting continual sleep**, and ships it as a **sub-15 ms local Living Desktop Copilot** running inside **`528.75 MiB` VRAM** on a consumer RTX 2070 SUPER (full empirical monograph with unedited raw generations and honest limitations: [`bench/AWAKENING_REPORT.md`](bench/AWAKENING_REPORT.md)):
+
+- **Cloud `GENESIS-3-350M` Birth & Live `v2.3.0` Linux Wheel (M91–M92):** 24L `D=1024 FFN=2816 V=50304`, `3:1` Rec:Living (`18` `StrataGatedRecurrence` + `6` Dual-Timescale M86 SRAM Living layers) trained on `340M` balanced real tokens + 2nd-order Bilevel Awakening + Replay-Regularized ChatML/FIM SFT (`0` NaNs) -> **`Code PPL = 4.52/4.84`**, **`Repo8K = 2.690`**, **`FW = 52.68/54.78`**, **`+57.06%` (`2.33×`)** live unseen `strata-ir` PPL in `strata-serve.exe`.
+- **Real Behavioral Intelligence & 262,144-Token 3-Way Ablation (M93):** Live on RTX 2070 SUPER (`356.5 MiB` VRAM): **HellaSwag `43.0%` `acc_norm`** (matching 40B-token GPT-2 Medium at half the VRAM and `0.85%` of the tokens), **ARC-Easy `39.0%`**, **`95%` Python AST valid / `25%` executed `pass@1`**, and **262K flat-VRAM non-verbatim comprehension `129.16 -> 47.26 PPL` (`+63.41%`, `2.73×`)** with `9.28 MiB` `STGP0002` (`0.00e+00` reload).
+- **10-Domain Orthogonal Zero-Forgetting Sleep (M94):** Across 10 mutually conflicting real domains (`Rust -> Python -> SQL -> C++ -> Shell -> SEC Legal -> PubMed Bio -> Finance -> LaTeX Math -> Wikipedia`, Plasticity OFF, zero `.stgp`, `0 B` aliased), **`GENESIS-3` won #1 on ALL 4 axes simultaneously** — **`+0.72%`** cumulative FineWeb drift (vs `+2.60%` tuned EWC & `+31.40%` Naive SFT), **`+0.00%`** HellaSwag+ARC behavioral anchor delta, **`120.4%`** D1 Rust retention, and **`+48.3%`** 10-domain held-out GeoMean gain (`36.95 -> 19.12`)!
+- **Daily Local Living Desktop Copilot (M95–M96):** 15 new zero-spill PTX kernels (`7` `M=1` decode + `8` zero-sync batched GPU prefill, **6/6 SM `sm_75..sm_100a` `0 B` spills**), whole-step CUDA Graphs + `0.02 ms` GPU-to-GPU session snapshot cache, OpenAI `POST /v1/completions` (native FIM + `repetition_penalty`), `GET /v1/sessions/{id}/status`, non-blocking async `/consolidate`, pure-safe Rust `strata watch`, and opt-in VS Code `v2.3.0` Living Copilot extension -> **`10.50 ms` median warm FIM TTFT (`p95 = 12.61 ms`)**, **`393.5 tok/s` median decode (`413.1` peak)**, **`528.75 MiB` VRAM (`0 B` leak across 50 HTTP requests)**, exact **`0.00000`** first-token parity!
+
+---
+
+## Strata `v2.0.0` — Project GENESIS: Breaking the Hardware Lottery (Milestones 77–90)
 
 **Strata `v2.0.0`** pioneers three genuinely post-Transformer paradigms compiled directly from `.str` to zero-spill PTX (`sm_75`–`sm_100a` + consumer Blackwell `sm_120` RTX 5090 routing), Apple Metal 4 MSL, Binary Vulkan SPIR-V 1.6, and Deterministic CPU — unified into **`GENESIS-1` -> `GENESIS-2.5` -> `GENESIS-3`** (full monographs: [`bench/GENESIS3_CONTINUAL_LEARNING_REPORT.md`](bench/GENESIS3_CONTINUAL_LEARNING_REPORT.md), [`bench/GENESIS_REPORT.md`](bench/GENESIS_REPORT.md), [`bench/SCALING_AND_GENESIS2_REPORT.md`](bench/SCALING_AND_GENESIS2_REPORT.md), transparent falsification log: [`bench/GENESIS_LOG.md`](bench/GENESIS_LOG.md), **165/165 live silicon gate green**, **`aliased_bytes == 0 B`**):
 
@@ -58,6 +69,8 @@ Every number below was **measured directly on real GPU hardware** via CUDA hardw
 | **Cloud L4 `GENESIS-3` Ladder (`sm_89`)** | Scale 3 (`78–88 MiB`, `50M` FW+Code, `V=50,257`) | Dense `352.73` \| DeltaNet `240.30` (`50.11%`) | **#1 `GENESIS-3` `229.91` (`78.0 MiB`, `17.2k/s`, `50.50%` Top-1!)** | **`-34.8%` vs Dense, `-4.3%` vs DeltaNet**, **`0 B` aliased** |
 | **570K Working Mem (`STGP0002`)** | 500,324+ distractors (`strata-serve.exe` flat VRAM) | OFF `994.88` \| SRAM-only `1,058.53` (amnesia) | **Early 500K+ `18.31` (`+98.2%`, `54.3×`)** \| All 6 **`16.77` (`+95.5%`)** | **`315.1 MiB` flat VRAM**, `6.36 MiB` `STGP0002`, `0.00e0` reload |
 | **10-Cycle Zero-Forget Sleep (`C1..C10`)** | 10 consecutive Strata crates (Plasticity OFF!) | Naive SFT `+346.7%` \| v2.1 Sleep `+62.7%` FW drift | **`+0.72%` FW drift (`87×` less!)**, **`222.4%` C1 ret**, **#1 `12.53` PPL** | **72L SVD GPM + `M0` KL + Fisher Engram**, `0` `.stgp` needed |
+| **M94 10-Domain Orthogonal Sleep** | 10 conflicting domains (`Rust..History`) on `350M` | Naive SFT `+31.40%` \| EWC `+2.60%` FW drift | **`+0.72%` FW drift**, **`+0.00%` HS+ARC**, **`120.4%` D1**, **`+48.3%` GeoMean** | **#1 on ALL 4 axes**, Plasticity OFF, `0 B` aliased |
+| **M95 Local Living Desktop Copilot** | 50 HTTP FIM/Chat reqs on `genesis3_350m_chat.stpk` | Chunked prefill `84.5 ms` \| `< 35 ms` / `>= 120 tok/s` gate | **`10.50 ms` warm TTFT (`p95 12.61 ms`)**, **`393.5 tok/s` (`413.1` peak)** | **`528.75 MiB` VRAM (`0 B` leak)**, `0.00000` parity, **6/6 SM 0-spill** |
 
 ### 2. Project SINGULARITY (`v1.1.0`, M67–M76) & Project OMNISCIENCE (`v1.0.0`, M55–M66)
 

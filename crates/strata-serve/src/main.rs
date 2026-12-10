@@ -30,7 +30,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--version" => {
-                println!("strata-serve 2.0.0 (Strata 2.0 — Project GENESIS)");
+                println!("strata-serve 2.3.0 (Strata v2.3.0 — Project AWAKENING)");
                 return ExitCode::SUCCESS;
             }
             "--model" => {
@@ -283,7 +283,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata-serve 2.0.0 (Strata 2.0 — Project GENESIS Universal Inference Server)
+strata-serve 2.3.0 (Strata v2.3.0 — Project AWAKENING Universal Inference & Living Copilot Server)
 
 USAGE:
     strata-serve --model <model.stpk> [--draft-model <draft.stpk>] [--host 127.0.0.1] [--port 8080]
@@ -292,13 +292,21 @@ USAGE:
                  [--decode-worker <host:port>]
 
 ENDPOINTS:
-    POST /v1/chat/completions   OpenAI Chat Completions (SSE streaming + reasoning_effort + tools)
-    POST /v1/messages           Anthropic Messages API (SSE streaming + thinking + tool_use)
-    POST /v1/lora/load          Hot-swap LoRA adapter weights with zero restart
-    POST /v1/lora/unload        Unload LoRA adapter
-    GET  /v1/lora/list          Active LoRA adapters
-    GET  /v1/models             Loaded model inventory
-    GET  /metrics               Prometheus telemetry (TTFT, prefix cache hits, active slots)
-    GET  /health                Liveness & active slot check"
+    POST /v1/completions                 OpenAI Completions + native FIM (`prompt` + `suffix`, CUDA-Graphed M=1)
+    POST /v1/chat/completions            OpenAI Chat Completions (SSE streaming + reasoning_effort + tools)
+    POST /v1/messages                    Anthropic Messages API (SSE streaming + thinking + tool_use)
+    GET  /v1/sessions/{{id}}/status        Live living-session VRAM, Engram, episodic & sleep telemetry
+    POST /v1/sessions/{{id}}/step          Stream workspace tokens into STGP0002 Living Weights
+    POST /v1/sessions/{{id}}/generate      Generate from living session (plasticity & mutate_session flags)
+    POST /v1/sessions/{{id}}/consolidate   Trigger non-blocking background zero-forgetting sleep
+    POST /v1/sessions/{{id}}/toggle_plasticity  Toggle live session plasticity on/off
+    POST /v1/sessions/{{id}}/save_plastic_state Persist 0.00e0 IEEE-754 .stgp snapshot + SHA-256
+    POST /v1/sessions/{{id}}/load_plastic_state Restore 0.00e0 IEEE-754 .stgp snapshot
+    POST /v1/lora/load                   Hot-swap LoRA adapter weights with zero restart
+    POST /v1/lora/unload                 Unload LoRA adapter
+    GET  /v1/lora/list                   Active LoRA adapters
+    GET  /v1/models                      Loaded model inventory
+    GET  /metrics                        Prometheus telemetry (TTFT, prefix cache hits, active slots)
+    GET  /health                         Liveness & active slot check"
     );
 }

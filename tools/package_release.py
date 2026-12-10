@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Milestone 26 / 31 / 36 / 44 / 54 / 66 / 76 / 88 — Strata v2.0.0 Project GENESIS Release Packaging Tool (`tools/package_release.py`).
+"""Milestone 26 / 31 / 36 / 44 / 54 / 66 / 76 / 88 / 96 — Strata v2.3.0 Project AWAKENING Release Packaging Tool (`tools/package_release.py`).
 
 Stages release binaries (`strata`, `strata-lsp`, `strata-serve`, `strata_py.dll`/`.so`), builds an
-installable PEP 427 Python wheel (`dist/strata_torch-2.0.0-*.whl`) with verified SHA-256 `RECORD`
-digests and bundled native library (all 23 Python modules including `genesis.py`, `living_weights.py`,
-`alchemy.py`, `invented_mixer.py`, `draft_fit.py`, `solo_zero.py`, `bittune.py`, `compiler_backend.py`,
+installable PEP 427 Python wheel (`dist/strata_torch-2.3.0-*.whl`) with verified SHA-256 `RECORD`
+digests and bundled native library (all 29 Python modules including `genesis3_350m.py`, `genesis3.py`,
+`sleep_consolidate_v3.py`, `stpk_export.py`, `genesis.py`, `living_weights.py`, `alchemy.py`,
+`invented_mixer.py`, `draft_fit.py`, `solo_zero.py`, `bittune.py`, `compiler_backend.py`,
 `diffusion.py`, `basis_moe.py`, `reversible.py`, `qwen4.py`, `serve.py`), packages the self-contained
-VS Code extension (`dist/strata-lang-2.0.0.vsix`), and writes `dist/SHA256SUMS.txt`.
+VS Code Living Copilot extension (`dist/strata-lang-2.3.0.vsix`), and writes `dist/SHA256SUMS.txt`.
 
 Usage:
   python tools/package_release.py           # Build release artifacts + package dist/
@@ -29,7 +30,7 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-VERSION = "2.0.0"
+VERSION = "2.3.0"
 
 
 def platform_tag() -> str:
@@ -105,14 +106,14 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         f"Metadata-Version: 2.1\n"
         f"Name: strata-torch\n"
         f"Version: {VERSION}\n"
-        f"Summary: Zero-copy PyTorch custom_op, GENESIS-1 Living Weights & 4-backend compiler bridge for Strata v2.0.0 Project GENESIS\n"
+        f"Summary: Zero-copy PyTorch custom_op, GENESIS-3 Living Weights, Zero-Forgetting Sleep & 4-backend compiler bridge for Strata v{VERSION} Project AWAKENING\n"
         f"License: MIT\n"
         f"Requires-Python: >=3.9\n"
         f"\n"
-        f"Drop-in zero-copy CUDA kernels & universal compiler bridge from Strata v2.0.0 Project GENESIS\n"
-        f"(strata invent autonomous optimizer/mixer/plasticity discovery, sub-1-bit LUT-VQ & Procedural Weights,\n"
-        f"SRAM Living Weights with exact bilevel meta-gradients, GENESIS-1 Unified Post-Transformer, SoloZeRO,\n"
-        f"BitTune DoRA, @vram_budget virtualization, BitPlane, LayerPipe, FWHT-KV, Qwen4-35B-A3B, and DINOv3 SSL).\n"
+        f"Drop-in zero-copy CUDA kernels & universal compiler bridge from Strata v{VERSION} Project AWAKENING\n"
+        f"(GENESIS-3-350M 3-memory-system Living Brain, 10-domain zero-forgetting sleep consolidation, CUDA-Graphed\n"
+        f"local Living Desktop Copilot, strata invent autonomous discovery, sub-1-bit LUT-VQ & Procedural Weights,\n"
+        f"SRAM Living Weights with exact bilevel meta-gradients, SoloZeRO, BitTune DoRA, Qwen4-35B-A3B, and DINOv3 SSL).\n"
     ).encode("utf-8")
 
     wheel_meta = (
@@ -271,6 +272,9 @@ def verify_dist() -> bool:
             "strata_torch/diffusion.py",
             "strata_torch/draft_fit.py",
             "strata_torch/genesis.py",
+            "strata_torch/genesis2.py",
+            "strata_torch/genesis3.py",
+            "strata_torch/genesis3_350m.py",
             "strata_torch/invented_mixer.py",
             "strata_torch/living_weights.py",
             "strata_torch/memory.py",
@@ -282,7 +286,10 @@ def verify_dist() -> bool:
             "strata_torch/qwen4.py",
             "strata_torch/reversible.py",
             "strata_torch/serve.py",
+            "strata_torch/sleep_consolidate.py",
+            "strata_torch/sleep_consolidate_v3.py",
             "strata_torch/solo_zero.py",
+            "strata_torch/stpk_export.py",
             "strata_torch/vision.py",
             f"strata_torch/{py_lib_name}",
         ):
@@ -316,7 +323,7 @@ def verify_dist() -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Package & verify Strata v2.0.0 release artifacts")
+    ap = argparse.ArgumentParser(description=f"Package & verify Strata v{VERSION} release artifacts")
     ap.add_argument("--no-build", action="store_true", help="Skip cargo build --release")
     ap.add_argument("--check", action="store_true", help="Only verify existing dist/ artifacts")
     args = ap.parse_args()
@@ -328,9 +335,10 @@ def main() -> int:
         build_release_binaries()
 
     DIST.mkdir(parents=True, exist_ok=True)
-    # Remove stale older-version wheels for THIS platform (preserving cross-platform wheels such as manylinux!)
-    cur_plat = platform_tag()
-    for old in list(DIST.glob(f"strata_torch-*-{cur_plat}.whl")) + list(DIST.glob("strata-lang-*.vsix")):
+    # Remove stale older-version wheels/VSIX while preserving current-version cross-platform wheels (e.g. manylinux)!
+    for old in list(DIST.glob("strata_torch-*.whl")) + list(DIST.glob("strata-lang-*.vsix")):
+        if f"-{VERSION}-" in old.name and platform_tag() not in old.name:
+            continue
         old.unlink(missing_ok=True)
     rel_dir = ROOT / "target" / "release"
     cli_name, lsp_name, serve_name, py_lib_name = binary_names()
