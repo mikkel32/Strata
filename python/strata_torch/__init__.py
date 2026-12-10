@@ -329,6 +329,19 @@ if TORCH_OPS_REGISTERED:
         diffedit_conf_remask_step,
         diffedit_elbo_loss,
     )
+    from . import dream
+    from .dream import (
+        DreamPair,
+        DreamTask,
+        VerifierResult,
+        run_dream_self_play_cycle,
+        verify_disjoint_task_splits,
+        verify_exact_math,
+        verify_python_code,
+        verify_rust_code,
+        verify_strata_ir,
+    )
+    from .sleep_consolidate_v3 import consolidate_rlvr_cycle_v3
     from .profiler import (
         ProfileRegionRecord,
         RooflineProfiler,
@@ -601,4 +614,15 @@ if TORCH_OPS_REGISTERED:
         "cosine_unmask_schedule",
         "diffedit_conf_remask_step",
         "diffedit_elbo_loss",
+        "dream",
+        "DreamPair",
+        "DreamTask",
+        "VerifierResult",
+        "run_dream_self_play_cycle",
+        "verify_disjoint_task_splits",
+        "verify_exact_math",
+        "verify_python_code",
+        "verify_rust_code",
+        "verify_strata_ir",
+        "consolidate_rlvr_cycle_v3",
     ]

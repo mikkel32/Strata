@@ -623,11 +623,327 @@ def consolidate_one_cycle_v3(
     }
 
 
+def _completion_logprob(
+    model: nn.Module,
+    full_ids: list[int],
+    prompt_len: int,
+    device: torch.device,
+    amp_dt: torch.dtype | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return `(sum_logp, mean_nll)` strictly over completion tokens `[prompt_len - 1 :]`."""
+    x = torch.tensor([full_ids[:-1]], dtype=torch.long, device=device)
+    y = torch.tensor([full_ids[1:]], dtype=torch.long, device=device)
+    if amp_dt is not None:
+        with torch.amp.autocast("cuda", dtype=amp_dt):
+            logits = model.forward_logits(x).float()
+    else:
+        logits = model.forward_logits(x).float()
+    start = max(0, min(prompt_len - 1, len(full_ids) - 2))
+    c_logits = logits[0, start:]
+    c_y = y[0, start:]
+    tok_nll = F.cross_entropy(c_logits, c_y, reduction="none")
+    sum_logp = -tok_nll.sum()
+    mean_nll = tok_nll.mean()
+    return sum_logp, mean_nll
+
+
+def consolidate_rlvr_cycle_v3(
+    student: nn.Module,
+    ctx: ZeroForgettingSleepContext,
+    tok: Any,
+    pairs: list[Any],
+    steps: int = 40,
+    lr: float = 1.4e-4,
+    engram_lr: float = 4.0,
+    dpo_beta: float = 0.25,
+    sft_pos_weight: float = 0.65,
+    kl_base_weight: float = 2.4,
+    gen_replay_weight: float = 1.4,
+    fisher_ewc_weight: float = 0.08,
+    null_proj_strength: float = 1.0,
+    freeze_embeddings: bool = True,
+    seed: int = 2026,
+) -> dict[str, Any]:
+    """Milestone 100 — Contrastive Zero-Forgetting RLVR Sleep Consolidation (`strata consolidate --rlvr`).
+
+    Consolidates verifier-proven `(prompt, y_pos, y_neg)` pairs from `strata dream` using:
+      `L_RLVR = -log sigma(beta * [(log pi(y+|x) - log pi_ref(y+|x)) - (log pi(y-|x) - log pi_ref(y-|x))])`
+      `         + sft_pos_weight * NLL(y+|x)`
+    strictly projected through `ZeroForgettingSleepContext`:
+      1. General Activation SVD Null-Space (`G_perp = G - (G @ U_l) @ U_l^T`),
+      2. Fisher-Protected 0-VRAM Host-RAM Engram routing (positive verified completions only),
+      3. Immutable Base-Brain General KL Pin (`ctx.kl_pool`, `0 B` teacher VRAM) + General Replay CE,
+      4. Online Cumulative Diagonal Fisher EWC (`anchor_params`, `fisher_cum`).
+    """
+    if not pairs:
+        return {
+            "steps": 0,
+            "wall_s": 0.0,
+            "contrastive_items": 0,
+            "positive_items": 0,
+            "final_rlvr_loss": 0.0,
+            "final_kl_base": 0.0,
+            "mean_margin": 0.0,
+        }
+
+    device = ctx.device
+    amp_dt = (
+        torch.bfloat16
+        if (device.type == "cuda" and torch.cuda.is_bf16_supported())
+        else (torch.float16 if device.type == "cuda" else None)
+    )
+
+    # Pre-encode pairs and compute exact reference log-probs under current pre-cycle policy (`0 B` extra VRAM!)
+    encoded_items: list[dict[str, Any]] = []
+    student.eval()
+    if hasattr(student, "set_plasticity"):
+        student.set_plasticity(False)
+    with torch.no_grad():
+        for item in pairs:
+            prompt_str = item.prompt if hasattr(item, "prompt") else str(item["prompt"])
+            y_pos = item.y_pos if hasattr(item, "y_pos") else str(item["y_pos"])
+            y_neg = item.y_neg if hasattr(item, "y_neg") else str(item.get("y_neg", ""))
+            p_ids = tok.encode(prompt_str, allow_special=False)[-200:]
+            pos_full = tok.encode(prompt_str + y_pos + "\n", allow_special=False)[-240:]
+            if len(pos_full) <= len(p_ids):
+                continue
+            ref_pos_lp, _ = _completion_logprob(student, pos_full, len(p_ids), device, amp_dt)
+            neg_full: list[int] | None = None
+            ref_neg_lp = 0.0
+            if y_neg and y_neg.strip() != y_pos.strip():
+                cand_neg = tok.encode(prompt_str + y_neg + "\n", allow_special=False)[-240:]
+                if len(cand_neg) > len(p_ids):
+                    neg_full = cand_neg
+                    ref_neg_t, _ = _completion_logprob(student, neg_full, len(p_ids), device, amp_dt)
+                    ref_neg_lp = float(ref_neg_t.item())
+            encoded_items.append(
+                {
+                    "prompt_len": len(p_ids),
+                    "pos_full": pos_full,
+                    "ref_pos_lp": float(ref_pos_lp.item()),
+                    "neg_full": neg_full,
+                    "ref_neg_lp": ref_neg_lp,
+                }
+            )
+
+    if not encoded_items:
+        return {
+            "steps": 0,
+            "wall_s": 0.0,
+            "contrastive_items": 0,
+            "positive_items": 0,
+            "final_rlvr_loss": 0.0,
+            "final_kl_base": 0.0,
+            "mean_margin": 0.0,
+        }
+
+    saved_req_grad: dict[str, bool] = {}
+    if freeze_embeddings:
+        for n, p in student.named_parameters():
+            if n.startswith("emb."):
+                saved_req_grad[n] = p.requires_grad
+                p.requires_grad_(False)
+
+    trainable_params = [p for p in student.parameters() if p.requires_grad]
+    opt = StrataInventedOptimizer(trainable_params, lr=lr, weight_decay=0.005)
+    old_engram_lr = None
+    if getattr(student, "engram", None) is not None:
+        old_engram_lr = student.engram.lr_host
+        student.engram.lr_host = engram_lr
+    old_ckpt = bool(getattr(student, "use_grad_ckpt", False))
+    if hasattr(student, "set_grad_checkpointing"):
+        student.set_grad_checkpointing(True)
+    if hasattr(student, "set_wake_mode"):
+        student.set_wake_mode("fast_pretrain")
+
+    student.train()
+    if hasattr(student, "set_plasticity"):
+        student.set_plasticity(False)
+
+    ewc_param_list = [
+        (n, p)
+        for n, p in student.named_parameters()
+        if p.requires_grad and n in ctx.fisher_cum and n in ctx.anchor_params
+    ]
+    n_engram_heads = int(getattr(student.engram, "num_heads", 16)) if getattr(student, "engram", None) is not None else 0
+
+    rng = np.random.default_rng(seed)
+    t0 = time.perf_counter()
+    last_rlvr = 0.0
+    last_kl = 0.0
+    margins: list[float] = []
+    micro_pairs = min(4, len(encoded_items))
+
+    for step in range(1, steps + 1):
+        frac = step / max(1, steps)
+        cur_lr = lr * (0.15 + 0.85 * 0.5 * (1.0 + math.cos(math.pi * frac)))
+        for pg in opt.param_groups:
+            pg["lr"] = cur_lr
+        opt.zero_grad(set_to_none=True)
+
+        # 1. Contrastive RLVR + Verified Positive SFT gradient across `micro_pairs`
+        idxs = rng.choice(len(encoded_items), size=micro_pairs, replace=(len(encoded_items) < micro_pairs))
+        step_rlvr_val = 0.0
+        for idx in idxs:
+            rec = encoded_items[int(idx)]
+            pos_lp, pos_nll = _completion_logprob(student, rec["pos_full"], rec["prompt_len"], device, amp_dt)
+            if rec["neg_full"] is not None:
+                # Clear Engram cache from positive forward before running negative forward
+                if getattr(student, "engram", None) is not None:
+                    pos_engram_g = student.engram._last_gather_gpu
+                    pos_engram_r = student.engram._last_rows_cpu
+                else:
+                    pos_engram_g = pos_engram_r = None
+                neg_lp, _ = _completion_logprob(student, rec["neg_full"], rec["prompt_len"], device, amp_dt)
+                # Normalize log-prob deltas by completion token count for length-invariant DPO stability
+                n_pos = float(max(1, len(rec["pos_full"]) - rec["prompt_len"]))
+                n_neg = float(max(1, len(rec["neg_full"]) - rec["prompt_len"]))
+                delta_pos = (pos_lp - rec["ref_pos_lp"]) / n_pos
+                delta_neg = (neg_lp - rec["ref_neg_lp"]) / n_neg
+                margin = (delta_pos - delta_neg).clamp(-12.0, 12.0)
+                margins.append(float(margin.detach().item()))
+                loss_item = (-F.logsigmoid(dpo_beta * margin) + sft_pos_weight * pos_nll) / float(micro_pairs)
+                loss_item.backward()
+                # Route ONLY positive verified tokens into Fisher-protected 0-VRAM Host Engram
+                if (
+                    getattr(student, "engram", None) is not None
+                    and pos_engram_g is not None
+                    and pos_engram_g.grad is not None
+                    and pos_engram_r is not None
+                ):
+                    grad_flat = (
+                        (pos_engram_g.grad.detach().float().to("cpu") * (-engram_lr / float(n_engram_heads)))
+                        .clamp_(-0.06, 0.06)
+                        .reshape(-1, student.engram.d_engram)
+                    )
+                    rows = pos_engram_r.reshape(-1, n_engram_heads)
+                    for h_idx in range(n_engram_heads):
+                        r_col = rows[:, h_idx]
+                        if ctx.engram_row_fisher is not None:
+                            prot = 1.0 / (1.0 + ctx.engram_fisher_scale * ctx.engram_row_fisher[r_col])
+                            student.engram.host_table.index_add_(0, r_col, grad_flat * prot.unsqueeze(-1))
+                        else:
+                            student.engram.host_table.index_add_(0, r_col, grad_flat)
+                if getattr(student, "engram", None) is not None:
+                    student.engram._last_gather_gpu = None
+                    student.engram._last_rows_cpu = None
+            else:
+                loss_item = (sft_pos_weight * pos_nll) / float(micro_pairs)
+                loss_item.backward()
+                if (
+                    getattr(student, "engram", None) is not None
+                    and student.engram._last_gather_gpu is not None
+                    and student.engram._last_gather_gpu.grad is not None
+                    and student.engram._last_rows_cpu is not None
+                ):
+                    grad_flat = (
+                        (student.engram._last_gather_gpu.grad.detach().float().to("cpu") * (-engram_lr / float(n_engram_heads)))
+                        .clamp_(-0.06, 0.06)
+                        .reshape(-1, student.engram.d_engram)
+                    )
+                    rows = student.engram._last_rows_cpu.reshape(-1, n_engram_heads)
+                    for h_idx in range(n_engram_heads):
+                        r_col = rows[:, h_idx]
+                        if ctx.engram_row_fisher is not None:
+                            prot = 1.0 / (1.0 + ctx.engram_fisher_scale * ctx.engram_row_fisher[r_col])
+                            student.engram.host_table.index_add_(0, r_col, grad_flat * prot.unsqueeze(-1))
+                        else:
+                            student.engram.host_table.index_add_(0, r_col, grad_flat)
+                    student.engram._last_gather_gpu = None
+                    student.engram._last_rows_cpu = None
+            step_rlvr_val += float(loss_item.detach().item())
+
+        # 2. Exact General Activation SVD Null-Space Projection (`G_perp = G (I - U U^T)`)
+        if null_proj_strength > 0.0:
+            with torch.no_grad():
+                for n, p in student.named_parameters():
+                    if p.grad is not None and n in ctx.null_basis:
+                        u = ctx.null_basis[n]
+                        g = p.grad.float()
+                        proj = (g @ u) @ u.t()
+                        p.grad.copy_((g - null_proj_strength * proj).to(p.grad.dtype))
+
+        # 3. Immutable Base-Brain General KL Pin (`ctx.kl_pool`) + General Replay CE
+        do_gen_ce = gen_replay_weight > 0.0 and (step % 2 == 0)
+        if do_gen_ce:
+            xg_r, yg_r = ctx.gen_batcher.sample(2, device)
+            if amp_dt is not None:
+                with torch.amp.autocast("cuda", dtype=amp_dt):
+                    loss_gen = student.forward_loss(xg_r, yg_r)
+            else:
+                loss_gen = student.forward_loss(xg_r, yg_r)
+            if getattr(student, "engram", None) is not None:
+                student.engram._last_gather_gpu = None
+                student.engram._last_rows_cpu = None
+            (2.0 * gen_replay_weight * loss_gen).backward()
+        elif kl_base_weight > 0.0 and ctx.kl_pool:
+            eff_kl_w = 2.0 * kl_base_weight if gen_replay_weight > 0.0 else kl_base_weight
+            xg_c, ti_c, tp_c, tail_c = ctx.kl_pool[(step - 1) % len(ctx.kl_pool)]
+            xg_k = xg_c.to(device, dtype=torch.long, non_blocking=True)
+            ti_g = ti_c.to(device, dtype=torch.long, non_blocking=True)
+            tp_g = tp_c.to(device, dtype=torch.float32, non_blocking=True)
+            tail_g = tail_c.to(device, dtype=torch.float32, non_blocking=True)
+            if amp_dt is not None:
+                with torch.amp.autocast("cuda", dtype=amp_dt):
+                    s_logits = student.forward_logits(xg_k).float()
+            else:
+                s_logits = student.forward_logits(xg_k).float()
+            s_logp = F.log_softmax(s_logits, dim=-1)
+            s_top_logp = s_logp.gather(-1, ti_g)
+            kl_top = (tp_g * (tp_g.clamp_min(1e-12).log() - s_top_logp)).sum(dim=-1)
+            s_tail_p = (1.0 - s_top_logp.exp().sum(dim=-1)).clamp_min(1e-7)
+            kl_tail = tail_g * (tail_g.clamp_min(1e-7).log() - s_tail_p.log())
+            loss_kl = (kl_top + kl_tail).mean()
+            if getattr(student, "engram", None) is not None:
+                student.engram._last_gather_gpu = None
+                student.engram._last_rows_cpu = None
+            (eff_kl_w * loss_kl).backward()
+            last_kl = float(loss_kl.detach().item())
+
+        # 4. Exact Analytical Online Cumulative Diagonal Fisher EWC
+        if fisher_ewc_weight > 0.0 and ewc_param_list:
+            with torch.no_grad():
+                for n, p in ewc_param_list:
+                    ewc_g = ctx.fisher_cum[n].float() * (p.detach() - ctx.anchor_params[n].float()) * float(fisher_ewc_weight)
+                    if p.grad is None:
+                        p.grad = ewc_g.to(p.dtype)
+                    else:
+                        p.grad.add_(ewc_g.to(p.grad.dtype))
+
+        torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
+        opt.step()
+        if hasattr(student, "invalidate_quant_caches_"):
+            student.invalidate_quant_caches_()
+        last_rlvr = step_rlvr_val
+
+    wall_s = time.perf_counter() - t0
+    if old_engram_lr is not None and getattr(student, "engram", None) is not None:
+        student.engram.lr_host = old_engram_lr
+    if hasattr(student, "set_grad_checkpointing"):
+        student.set_grad_checkpointing(old_ckpt)
+    for n, rg in saved_req_grad.items():
+        dict(student.named_parameters())[n].requires_grad_(rg)
+    del opt
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    return {
+        "steps": steps,
+        "wall_s": round(wall_s, 2),
+        "contrastive_items": sum(1 for r in encoded_items if r["neg_full"] is not None),
+        "positive_items": len(encoded_items),
+        "final_rlvr_loss": round(last_rlvr, 4),
+        "final_kl_base": round(last_kl, 4),
+        "mean_margin": round(float(np.mean(margins)), 4) if margins else 0.0,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Strata GENESIS-3 Zero-Forgetting Offline Sleep (`strata consolidate --mode zero-forget`)")
     parser.add_argument("--model", type=str, required=True, help="Input GENESIS `.pt` checkpoint")
     parser.add_argument("--plastic-state", type=str, default="", help="Optional `.stgp` living session brain")
-    parser.add_argument("--corpus", type=str, required=True, help="Private session corpus dir/file")
+    parser.add_argument("--corpus", type=str, default="", help="Private session corpus dir/file")
+    parser.add_argument("--rlvr", type=str, default="", help="Optional JSONL of verified contrastive DreamPair items")
     parser.add_argument("--replay", type=str, required=True, help="General replay uint16 shard (split 50/50 disjoint!)")
     parser.add_argument("--out", type=str, required=True, help="Output consolidated `.stpk` path")
     parser.add_argument("--steps", type=int, default=80)
@@ -651,7 +967,6 @@ def main() -> None:
         for p in base_teacher.parameters():
             p.requires_grad_(False)
 
-    sleep_arr, heldout_arr = _tokenize_domain_files(Path(args.corpus), enc)
     gen_raw = np.memmap(args.replay, dtype=np.uint16, mode="r")
     gen_split = len(gen_raw) // 2
     gen_replay_arr = np.array(gen_raw[:gen_split], dtype=np.uint16)
@@ -665,29 +980,46 @@ def main() -> None:
         compact_fp16_state=compact,
         precompute_kl_pool=48 if compact else 0,
     )
-    heldout_b = ArrayBatcher(heldout_arr, 256, seed=9901)
     gen_val_b = ArrayBatcher(gen_val_arr, 256, seed=9902)
-
     student.set_plasticity(False)
     eval_bs = 2 if compact else 4
-    _, before_priv = eval_val_ppl(student, heldout_b, eval_bs, 12, device)
     _, before_gen = eval_val_ppl(student, gen_val_b, eval_bs, 12, device)
 
-    stats = consolidate_one_cycle_v3(
-        student,
-        base_teacher,
-        ctx,
-        sleep_arr,
-        stgp_path=Path(args.plastic_state) if args.plastic_state else None,
-        steps=args.steps,
-        batch_size=2 if compact else 4,
-        prior_alpha=args.prior_alpha,
-    )
+    if args.rlvr:
+        from strata_torch.dream import load_dream_pairs_jsonl
+        from strata_torch.genesis3_350m import Genesis3Tokenizer
+
+        pairs = load_dream_pairs_jsonl(Path(args.rlvr))
+        tok_use = Genesis3Tokenizer() if is_350m else enc
+        stats = consolidate_rlvr_cycle_v3(
+            student,
+            ctx,
+            tok_use,
+            pairs,
+            steps=args.steps,
+        )
+        before_priv = after_priv = 0.0
+    else:
+        assert args.corpus, "--corpus is required when --rlvr is not provided"
+        sleep_arr, heldout_arr = _tokenize_domain_files(Path(args.corpus), enc)
+        heldout_b = ArrayBatcher(heldout_arr, 256, seed=9901)
+        _, before_priv = eval_val_ppl(student, heldout_b, eval_bs, 12, device)
+        stats = consolidate_one_cycle_v3(
+            student,
+            base_teacher,
+            ctx,
+            sleep_arr,
+            stgp_path=Path(args.plastic_state) if args.plastic_state else None,
+            steps=args.steps,
+            batch_size=2 if compact else 4,
+            prior_alpha=args.prior_alpha,
+        )
+        student.set_plasticity(False)
+        heldout_b2 = ArrayBatcher(heldout_arr, 256, seed=9901)
+        _, after_priv = eval_val_ppl(student, heldout_b2, eval_bs, 12, device)
 
     student.set_plasticity(False)
-    heldout_b2 = ArrayBatcher(heldout_arr, 256, seed=9901)
     gen_val_b2 = ArrayBatcher(gen_val_arr, 256, seed=9902)
-    _, after_priv = eval_val_ppl(student, heldout_b2, eval_bs, 12, device)
     _, after_gen = eval_val_ppl(student, gen_val_b2, eval_bs, 12, device)
     student.set_plasticity(True)
 

@@ -289,6 +289,7 @@ pub fn cmd_consolidate(args: &[String]) -> ExitCode {
     let mut mode = "fast-prior".to_owned();
     let mut alpha: f32 = 0.35;
     let mut corpus_path: Option<PathBuf> = None;
+    let mut rlvr_path: Option<PathBuf> = None;
     let mut replay_path: Option<PathBuf> = None;
     let mut report_path: Option<PathBuf> = None;
     let mut steps: usize = 80;
@@ -350,6 +351,17 @@ pub fn cmd_consolidate(args: &[String]) -> ExitCode {
                 corpus_path = Some(PathBuf::from(v));
                 i += 2;
             }
+            "--rlvr" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: `--rlvr` requires a JSONL path of verified DreamPair items");
+                    return ExitCode::from(2);
+                };
+                rlvr_path = Some(PathBuf::from(v));
+                if mode == "fast-prior" {
+                    mode = "zero-forget".to_owned();
+                }
+                i += 2;
+            }
             "--replay" => {
                 let Some(v) = args.get(i + 1) else {
                     eprintln!("error: `--replay` requires a path");
@@ -396,14 +408,19 @@ pub fn cmd_consolidate(args: &[String]) -> ExitCode {
 
     if mode == "full-distill"
         || mode == "zero-forget"
+        || rlvr_path.is_some()
         || model.extension().and_then(|s| s.to_str()) == Some("pt")
     {
-        let (Some(corpus), Some(replay)) = (corpus_path, replay_path) else {
+        let Some(replay) = replay_path else {
             eprintln!(
-                "error: `--mode {mode}` requires `--corpus <dir>` and `--replay <shard.bin>`"
+                "error: `--mode {mode}` requires `--replay <shard.bin>` and either `--corpus <dir>` or `--rlvr <pairs.jsonl>`"
             );
             return ExitCode::from(2);
         };
+        if corpus_path.is_none() && rlvr_path.is_none() {
+            eprintln!("error: `--mode {mode}` requires `--corpus <dir>` or `--rlvr <pairs.jsonl>`");
+            return ExitCode::from(2);
+        }
         if let Some(sp) = &stgp_path {
             match parse_stgp_file(sp) {
                 Ok(parsed) => println!(
@@ -424,7 +441,7 @@ pub fn cmd_consolidate(args: &[String]) -> ExitCode {
         } else {
             "python"
         };
-        let script = if mode == "zero-forget" {
+        let script = if mode == "zero-forget" || rlvr_path.is_some() {
             "python/strata_torch/sleep_consolidate_v3.py"
         } else {
             "python/strata_torch/sleep_consolidate.py"
@@ -433,8 +450,6 @@ pub fn cmd_consolidate(args: &[String]) -> ExitCode {
         cmd.arg(script)
             .arg("--model")
             .arg(&model)
-            .arg("--corpus")
-            .arg(&corpus)
             .arg("--replay")
             .arg(&replay)
             .arg("--out")
@@ -443,6 +458,12 @@ pub fn cmd_consolidate(args: &[String]) -> ExitCode {
             .arg(steps.to_string())
             .arg("--prior-alpha")
             .arg(format!("{alpha:.4}"));
+        if let Some(c) = &corpus_path {
+            cmd.arg("--corpus").arg(c);
+        }
+        if let Some(rl) = &rlvr_path {
+            cmd.arg("--rlvr").arg(rl);
+        }
         if let Some(sp) = &stgp_path {
             cmd.arg("--plastic-state").arg(sp);
         }

@@ -1331,3 +1331,13 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **`StrataDiffEditModel` & `POST /v1/diffedit` (`python/strata_torch/diffedit.py`, `crates/strata-serve/src/{diffedit.rs,http.rs}`):**
   - Hybrid causal-prefix + bidirectional masked-block diffusion Transformer with cosine parallel unmasking schedule and pure-safe multi-hole `POST /v1/diffedit` serving route.
   - **Live RTX 2070 SUPER Crucible (`bench/m99_diffedit_crucible.py`, `aliased_bytes = 0`):** **`1,571.2 tok/s`** (`S=6`, `3.99×` vs v2.3.0 AR `393.5 tok/s`) and **`2,361.4 tok/s`** (`S=4`, `6.00×`) on 128-tok parallel spans (`1,185.4 tok/s` on 64-tok `S=4`); across 3 seeds on multi-hole bidirectional Python refactoring, **`100.0%` AST valid** & **`65.8%` exact/live-exec pass** vs Causal AR `4.5%` exact / `21.1%` exec (`3/3` wins).
+
+### 12.4 Milestone 100 — `strata dream`: Autonomous Verifier-Guided Self-Play, Test-Time Repair & Contrastive RLVR Sleep
+- **CLI & Verifier Suite (`crates/strata-cli/src/dream_cmd.rs`, `consolidate_cmd.rs`, `python/strata_torch/dream.py`, `sleep_consolidate_v3.py`):**
+  - Added `strata dream [--self-test | --model <pt> --cycles N --replay <val.bin> --out <stpk>]` and `strata consolidate --rlvr <pairs.jsonl>`.
+  - Real sandboxed executable verifiers (`verify_python_code` via `ast.parse` + isolated subprocess `python -c`, `verify_rust_code` via `rustc --edition 2021` + binary exec, `verify_strata_ir` via `strata check`, and `verify_exact_math`), paired with traceback-guided Living-Weight test-time repair (`plasticity=True`) and zero-gold-injection `DreamPair` contrastive extraction.
+  - Added `consolidate_rlvr_cycle_v3`: exact completion-masked DPO/RLVR margin loss + positive verified-solution SFT anchor strictly projected through `ZeroForgettingSleepContext` (General Activation SVD Null-Space `G_perp`, Fisher-Protected 0-VRAM Host Engram routing, Immutable Base-Brain KL Pin, Online Cumulative Diagonal Fisher EWC).
+- **Live 5-Cycle Real `GENESIS-3-350M` Crucible (`bench/m100_dream_crucible.py`, `bench/results/m100_dream.json`, `aliased_bytes = 0`, `sha256_overlap = 0`):**
+  - Dream self-play: `cold = 18.18% -> repair = 20.00%` (`11` self-verified solutions, DPO margin `+11.62 -> +9.76`, zero gold injection).
+  - Strictly UNSEEN 40-task Held-Out Eval (Plasticity OFF, fresh session): **`12.5% (5/40) -> 20.0% (8/40)` (`+7.5%` abs / `+60.0%` relative)**, Python **`25.0% -> 40.0%`** (`100%` syntax valid), Rust syntax `0/12 -> 3/12`, `+4` verified Fail->Pass flips (`ev_py07`, `ev_py08`, `ev_py17`, `ev_py20`) vs `-1` regression.
+  - Zero-Forgetting Anchors: Disjoint FineWeb-Edu PPL **`54.16 -> 53.38` (`-1.45%`)**, HF HellaSwag **`40.0% -> 42.0%` (`+2.0%`)**, HF ARC-Easy **`32.0% -> 34.0%` (`+2.0%`)**.

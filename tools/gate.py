@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 174
+TOTAL_STEPS = 176
 
 
 def check_no_stubs() -> bool:
@@ -1666,6 +1666,36 @@ def main() -> int:
                 "q = d['multihole_edit_quality']; "
                 "assert q['seeds_won_exact'] == 3 and q['mean_diffedit_exec'] > q['mean_ar_exec'] + 0.25; "
                 "print('M99 OK:', d['burst_throughput']['spans']['128']['steps']['6']['effective_tok_s'], q['mean_diffedit_exec'])",
+            ],
+        ),
+        (
+            f"[169/{TOTAL_STEPS}] M100 strata dream CLI & Real Python/Strata-IR/Math Verifier Self-Test",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m100_dream_cli",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[170/{TOTAL_STEPS}] M100 strata dream 5-Cycle Live RLVR Receipt & Zero-Forgetting Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib; "
+                "ast.parse(pathlib.Path('python/strata_torch/dream.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('bench/m100_dream_crucible.py').read_text(encoding='utf-8')); "
+                "d = json.loads(pathlib.Path('bench/results/m100_dream.json').read_text(encoding='utf-8')); "
+                "assert d['all_gates_pass'] and d['alias_audit']['aliased_bytes'] == 0 and d['split_audit']['sha256_overlap'] == 0; "
+                "assert d['summary']['heldout_pass1_net_gain_pct'] > 0.0; "
+                "assert d['cycle5_final']['fineweb_drift_pct'] <= 1.5; "
+                "assert d['cycle5_final']['combined_anchor_delta_pct'] >= -1.0; "
+                "print('M100 OK:', d['summary']['heldout_pass1_c0_pct'], '->', d['summary']['heldout_pass1_c5_pct'], 'FW drift:', d['cycle5_final']['fineweb_drift_pct'])",
             ],
         ),
     ]

@@ -1,0 +1,495 @@
+{
+  "milestone": "M100",
+  "model": "genesis3_350m_chat.pt",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "wall_s": 4459.62,
+  "split_audit": {
+    "dream_tasks": 55,
+    "eval_tasks": 40,
+    "sha256_overlap": 0,
+    "id_overlap": 0,
+    "dream_manifest_sha256": "9c9b5fd57ea374e6",
+    "eval_manifest_sha256": "097530defa8259a3"
+  },
+  "alias_audit": {
+    "distinct_layer_tensors": 306,
+    "total_layer_bytes": 1212608640,
+    "aliased_bytes": 0
+  },
+  "cycle0_baseline": {
+    "heldout_eval": {
+      "total": 40,
+      "passed": 5,
+      "syntax_ok": 19,
+      "pass_at_1_pct": 12.5,
+      "syntax_valid_pct": 47.5,
+      "by_kind": {
+        "python": {
+          "total": 20,
+          "passed": 5,
+          "syntax_ok": 19,
+          "pass_at_1_pct": 25.0
+        },
+        "rust": {
+          "total": 12,
+          "passed": 0,
+          "syntax_ok": 0,
+          "pass_at_1_pct": 0.0
+        },
+        "strata_ir": {
+          "total": 4,
+          "passed": 0,
+          "syntax_ok": 0,
+          "pass_at_1_pct": 0.0
+        },
+        "math": {
+          "total": 4,
+          "passed": 0,
+          "syntax_ok": 0,
+          "pass_at_1_pct": 0.0
+        }
+      }
+    },
+    "fineweb_ppl": 54.165,
+    "behavioral_anchor": {
+      "hellaswag_n": 50,
+      "hellaswag_acc_norm_pct": 40.0,
+      "arc_easy_n": 50,
+      "arc_easy_acc_pct": 32.0,
+      "combined_anchor_pct": 36.0
+    }
+  },
+  "cycle5_final": {
+    "heldout_eval": {
+      "total": 40,
+      "passed": 8,
+      "syntax_ok": 23,
+      "pass_at_1_pct": 20.0,
+      "syntax_valid_pct": 57.5,
+      "by_kind": {
+        "python": {
+          "total": 20,
+          "passed": 8,
+          "syntax_ok": 20,
+          "pass_at_1_pct": 40.0
+        },
+        "rust": {
+          "total": 12,
+          "passed": 0,
+          "syntax_ok": 3,
+          "pass_at_1_pct": 0.0
+        },
+        "strata_ir": {
+          "total": 4,
+          "passed": 0,
+          "syntax_ok": 0,
+          "pass_at_1_pct": 0.0
+        },
+        "math": {
+          "total": 4,
+          "passed": 0,
+          "syntax_ok": 0,
+          "pass_at_1_pct": 0.0
+        }
+      }
+    },
+    "fineweb_ppl": 53.381,
+    "fineweb_drift_pct": -1.45,
+    "behavioral_anchor": {
+      "hellaswag_n": 50,
+      "hellaswag_acc_norm_pct": 42.0,
+      "arc_easy_n": 50,
+      "arc_easy_acc_pct": 34.0,
+      "combined_anchor_pct": 38.0
+    },
+    "hellaswag_delta_pct": 2.0,
+    "arc_easy_delta_pct": 2.0,
+    "combined_anchor_delta_pct": 2.0
+  },
+  "summary": {
+    "mean_dream_cold_pass1_pct": 18.18,
+    "mean_dream_repair_pass_pct": 20.0,
+    "heldout_pass1_c0_pct": 12.5,
+    "heldout_pass1_c5_pct": 20.0,
+    "heldout_pass1_net_gain_pct": 7.5,
+    "flipped_fail_to_pass": 4,
+    "regressed_pass_to_fail": 1,
+    "regressed_task_ids": [
+      "ev_py01"
+    ],
+    "total_verified_pairs_collected": 11,
+    "total_contrastive_pairs_collected": 1
+  },
+  "history": [
+    {
+      "cycle": 1,
+      "self_play": {
+        "tasks_total": 11,
+        "cold_passed": 1,
+        "repaired_passed": 0,
+        "total_solved": 1,
+        "cold_pass_at_1_pct": 9.09,
+        "repair_pass_pct": 9.09,
+        "repair_lift_pct": 0.0,
+        "contrastive_pairs": 0,
+        "positive_anchors": 1,
+        "verifier_ms": 1732.4,
+        "cycle_self_play_s": 33.64
+      },
+      "rlvr_sleep": {
+        "steps": 42,
+        "wall_s": 54.21,
+        "contrastive_items": 0,
+        "positive_items": 2,
+        "final_rlvr_loss": 0.0004,
+        "final_kl_base": 0.0127,
+        "mean_margin": 0.0
+      },
+      "heldout_eval": {
+        "total": 40,
+        "passed": 7,
+        "syntax_ok": 20,
+        "pass_at_1_pct": 17.5,
+        "syntax_valid_pct": 50.0,
+        "by_kind": {
+          "python": {
+            "total": 20,
+            "passed": 7,
+            "syntax_ok": 20,
+            "pass_at_1_pct": 35.0
+          },
+          "rust": {
+            "total": 12,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          },
+          "strata_ir": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          },
+          "math": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          }
+        }
+      },
+      "fineweb_ppl": 53.894,
+      "fineweb_drift_pct": -0.5
+    },
+    {
+      "cycle": 2,
+      "self_play": {
+        "tasks_total": 11,
+        "cold_passed": 2,
+        "repaired_passed": 0,
+        "total_solved": 2,
+        "cold_pass_at_1_pct": 18.18,
+        "repair_pass_pct": 18.18,
+        "repair_lift_pct": 0.0,
+        "contrastive_pairs": 0,
+        "positive_anchors": 2,
+        "verifier_ms": 1922.4,
+        "cycle_self_play_s": 32.4
+      },
+      "rlvr_sleep": {
+        "steps": 42,
+        "wall_s": 69.14,
+        "contrastive_items": 0,
+        "positive_items": 5,
+        "final_rlvr_loss": 0.0013,
+        "final_kl_base": 0.0137,
+        "mean_margin": 0.0
+      },
+      "heldout_eval": {
+        "total": 40,
+        "passed": 6,
+        "syntax_ok": 19,
+        "pass_at_1_pct": 15.0,
+        "syntax_valid_pct": 47.5,
+        "by_kind": {
+          "python": {
+            "total": 20,
+            "passed": 6,
+            "syntax_ok": 19,
+            "pass_at_1_pct": 30.0
+          },
+          "rust": {
+            "total": 12,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          },
+          "strata_ir": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          },
+          "math": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          }
+        }
+      },
+      "fineweb_ppl": 53.472,
+      "fineweb_drift_pct": -1.28
+    },
+    {
+      "cycle": 3,
+      "self_play": {
+        "tasks_total": 11,
+        "cold_passed": 0,
+        "repaired_passed": 1,
+        "total_solved": 1,
+        "cold_pass_at_1_pct": 0.0,
+        "repair_pass_pct": 9.09,
+        "repair_lift_pct": 9.09,
+        "contrastive_pairs": 1,
+        "positive_anchors": 0,
+        "verifier_ms": 1401.9,
+        "cycle_self_play_s": 41.68
+      },
+      "rlvr_sleep": {
+        "steps": 42,
+        "wall_s": 1985.11,
+        "contrastive_items": 2,
+        "positive_items": 5,
+        "final_rlvr_loss": 0.0086,
+        "final_kl_base": 0.016,
+        "mean_margin": 11.6245
+      },
+      "heldout_eval": {
+        "total": 40,
+        "passed": 8,
+        "syntax_ok": 20,
+        "pass_at_1_pct": 20.0,
+        "syntax_valid_pct": 50.0,
+        "by_kind": {
+          "python": {
+            "total": 20,
+            "passed": 8,
+            "syntax_ok": 20,
+            "pass_at_1_pct": 40.0
+          },
+          "rust": {
+            "total": 12,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          },
+          "strata_ir": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          },
+          "math": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          }
+        }
+      },
+      "fineweb_ppl": 53.607,
+      "fineweb_drift_pct": -1.03
+    },
+    {
+      "cycle": 4,
+      "self_play": {
+        "tasks_total": 11,
+        "cold_passed": 4,
+        "repaired_passed": 0,
+        "total_solved": 4,
+        "cold_pass_at_1_pct": 36.36,
+        "repair_pass_pct": 36.36,
+        "repair_lift_pct": 0.0,
+        "contrastive_pairs": 0,
+        "positive_anchors": 4,
+        "verifier_ms": 1708.8,
+        "cycle_self_play_s": 34.62
+      },
+      "rlvr_sleep": {
+        "steps": 42,
+        "wall_s": 829.05,
+        "contrastive_items": 1,
+        "positive_items": 12,
+        "final_rlvr_loss": 0.0142,
+        "final_kl_base": 0.0166,
+        "mean_margin": 6.5921
+      },
+      "heldout_eval": {
+        "total": 40,
+        "passed": 8,
+        "syntax_ok": 21,
+        "pass_at_1_pct": 20.0,
+        "syntax_valid_pct": 52.5,
+        "by_kind": {
+          "python": {
+            "total": 20,
+            "passed": 8,
+            "syntax_ok": 20,
+            "pass_at_1_pct": 40.0
+          },
+          "rust": {
+            "total": 12,
+            "passed": 0,
+            "syntax_ok": 1,
+            "pass_at_1_pct": 0.0
+          },
+          "strata_ir": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          },
+          "math": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          }
+        }
+      },
+      "fineweb_ppl": 53.54,
+      "fineweb_drift_pct": -1.15
+    },
+    {
+      "cycle": 5,
+      "self_play": {
+        "tasks_total": 11,
+        "cold_passed": 3,
+        "repaired_passed": 0,
+        "total_solved": 3,
+        "cold_pass_at_1_pct": 27.27,
+        "repair_pass_pct": 27.27,
+        "repair_lift_pct": 0.0,
+        "contrastive_pairs": 0,
+        "positive_anchors": 3,
+        "verifier_ms": 11768.1,
+        "cycle_self_play_s": 44.67
+      },
+      "rlvr_sleep": {
+        "steps": 42,
+        "wall_s": 1065.42,
+        "contrastive_items": 1,
+        "positive_items": 14,
+        "final_rlvr_loss": 0.0008,
+        "final_kl_base": 0.0181,
+        "mean_margin": 9.7561
+      },
+      "heldout_eval": {
+        "total": 40,
+        "passed": 8,
+        "syntax_ok": 23,
+        "pass_at_1_pct": 20.0,
+        "syntax_valid_pct": 57.5,
+        "by_kind": {
+          "python": {
+            "total": 20,
+            "passed": 8,
+            "syntax_ok": 20,
+            "pass_at_1_pct": 40.0
+          },
+          "rust": {
+            "total": 12,
+            "passed": 0,
+            "syntax_ok": 3,
+            "pass_at_1_pct": 0.0
+          },
+          "strata_ir": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          },
+          "math": {
+            "total": 4,
+            "passed": 0,
+            "syntax_ok": 0,
+            "pass_at_1_pct": 0.0
+          }
+        }
+      },
+      "fineweb_ppl": 53.381,
+      "fineweb_drift_pct": -1.45
+    }
+  ],
+  "verbatim_before_after_flips": [
+    {
+      "task_id": "ev_py07",
+      "kind": "python",
+      "prompt": "def max_of_two(a, b):\n    return a if a > b else ",
+      "cycle0_raw": " max_of_two(a, b)\n\n\ndef max_of_two",
+      "cycle0_completion": " max_of_two(a, b)",
+      "cycle0_error": "RecursionError: File \"<string>\", line 2, in max_of_two | [Previous line repeated 996 more times] | RecursionError: maximum recursion depth exceeded",
+      "cycle5_raw": " b\n\ndef max_of_two(a, b):\n   ",
+      "cycle5_completion": " b",
+      "cycle5_verified": "PASS"
+    },
+    {
+      "task_id": "ev_py08",
+      "kind": "python",
+      "prompt": "def min_of_two(a, b):\n    return a if a < b else ",
+      "cycle0_raw": " 1\n\n\ndef max_of_two(a, b):\n   ",
+      "cycle0_completion": " 1",
+      "cycle0_error": "AssertionError: Traceback (most recent call last): | File \"<string>\", line 4, in <module> | AssertionError",
+      "cycle5_raw": " b\n\ndef min_of_two(a, b):\n   ",
+      "cycle5_completion": " b",
+      "cycle5_verified": "PASS"
+    },
+    {
+      "task_id": "ev_py17",
+      "kind": "python",
+      "prompt": "def double_all(nums):\n    return [x * 2 for x in ",
+      "cycle0_raw": " x for x in  x if x == 1]\n\ndef _all_n",
+      "cycle0_completion": " x for x in  x if x == 1",
+      "cycle0_error": "NameError: File \"<string>\", line 4, in <module> | File \"<string>\", line 2, in double_all | NameError: name 'x' is not defined",
+      "cycle5_raw": " nums\n    elif isinstance(nums, int\n  ",
+      "cycle5_completion": " nums",
+      "cycle5_verified": "PASS"
+    },
+    {
+      "task_id": "ev_py20",
+      "kind": "python",
+      "prompt": "def power_of_two(n):\n    return 1 << ",
+      "cycle0_raw": "                  ",
+      "cycle0_completion": "",
+      "cycle0_error": "EmptyCompletion: empty completion",
+      "cycle5_raw": " n\n\ndef power_of_two(n):\n    return 1",
+      "cycle5_completion": " n",
+      "cycle5_verified": "PASS"
+    }
+  ],
+  "export": {
+    "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_350m_dream5.stpk",
+    "stpk_bytes": 211494183,
+    "engram_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_350m_dream5.engram",
+    "engram_bytes": 268435520,
+    "model_type": "genesis3",
+    "vocab_size": 50304,
+    "d_emb": 512,
+    "d_model": 1024,
+    "n_layers": 24,
+    "d_ffn": 2816,
+    "engram_rows": 2097152,
+    "engram_dim": 64
+  },
+  "gates": {
+    "anti_aliasing_zero": true,
+    "sha256_disjoint_zero": true,
+    "repair_beats_cold": true,
+    "heldout_pass1_gain_positive": true,
+    "fineweb_drift_le_1_5pct": true,
+    "anchor_regression_le_1_0pct": true,
+    "has_verbatim_flips": true
+  },
+  "all_gates_pass": true
+}
