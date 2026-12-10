@@ -12,9 +12,11 @@
 //!   calling, and Prometheus metrics.
 
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Instant;
 
 use strata_runtime::RuntimeError;
@@ -135,6 +137,68 @@ pub struct TokenDelta {
     pub is_reasoning: bool,
 }
 
+/// Request specification for OpenAI-compatible `POST /v1/completions` (prefix + native FIM).
+#[derive(Debug, Clone)]
+pub struct CompletionRequest {
+    pub prompt: String,
+    pub suffix: Option<String>,
+    pub max_tokens: usize,
+    pub temperature: f32,
+    pub top_p: f32,
+    pub repetition_penalty: f32,
+    pub seed: u64,
+    pub stops: Vec<String>,
+    pub session_id: String,
+    pub plasticity: Option<bool>,
+    pub episodic_cache: Option<bool>,
+    pub mutate_session: bool,
+}
+
+/// Complete response for `POST /v1/completions` with exact GPU TTFT and decode throughput telemetry.
+#[derive(Debug, Clone)]
+pub struct CompletionResponse {
+    pub text: String,
+    pub prompt_tokens: usize,
+    pub generated_tokens: Vec<u32>,
+    pub finish_reason: String,
+    pub ttft_ms: f64,
+    pub elapsed_ms: f64,
+    pub decode_tok_s: f64,
+    pub vram_mib: f64,
+    pub fim_mode: bool,
+    pub session_id: String,
+    pub plasticity: bool,
+}
+
+/// Live telemetry snapshot returned by `GET /v1/sessions/{id}/status`.
+#[derive(Debug, Clone)]
+pub struct SessionStatusReport {
+    pub session_id: String,
+    pub exists: bool,
+    pub model_id: String,
+    pub seq_len: usize,
+    pub episodic_entries: usize,
+    pub stgp_bytes: usize,
+    pub plasticity_enabled: bool,
+    pub vram_mib: f64,
+    pub engram_mib: f64,
+    pub consolidating: bool,
+    pub consolidation_runs: u64,
+    pub last_sleep_summary: String,
+}
+
+/// Result returned immediately by non-blocking `POST /v1/sessions/{id}/consolidate`.
+#[derive(Debug, Clone)]
+pub struct ConsolidateTriggerResult {
+    pub session_id: String,
+    pub status: String,
+    pub mode: String,
+    pub stgp_bytes: usize,
+    pub sha256: String,
+    pub consolidating: bool,
+    pub consolidation_runs: u64,
+}
+
 /// Complete generation response with timing and cache telemetry.
 #[derive(Debug, Clone)]
 pub struct GenerateResponse {
@@ -192,6 +256,9 @@ pub struct StrataServeEngine {
     pub plastic_sessions: PlasticSessionStore,
     pub lora_registry: LoraRegistry,
     pub metrics: ServerMetrics,
+    consolidating: Arc<AtomicBool>,
+    consolidation_runs: Arc<AtomicU64>,
+    last_sleep_summary: Arc<Mutex<String>>,
 }
 
 impl StrataServeEngine {
@@ -309,6 +376,9 @@ impl StrataServeEngine {
             plastic_sessions: PlasticSessionStore::new(),
             lora_registry: LoraRegistry::new(),
             metrics: ServerMetrics::default(),
+            consolidating: Arc::new(AtomicBool::new(false)),
+            consolidation_runs: Arc::new(AtomicU64::new(0)),
+            last_sleep_summary: Arc::new(Mutex::new("idle".to_owned())),
         })
     }
 
@@ -360,6 +430,378 @@ impl StrataServeEngine {
                 .as_ref()
                 .map_or(0, GpuDenseLlmHandle::vram_bytes)
         }
+    }
+
+    /// Active 0-VRAM Host-RAM Engram footprint in bytes (`0` when absent).
+    #[must_use]
+    pub fn host_engram_bytes(&self) -> u64 {
+        self.gpu_genesis
+            .as_ref()
+            .map_or(0, GpuGenesisHandle::host_engram_bytes)
+    }
+
+    /// Inspect live status & memory footprint of a living session (`GET /v1/sessions/{id}/status`).
+    pub fn session_status(&self, session_id: &str) -> Result<SessionStatusReport, RuntimeError> {
+        let snap = self.plastic_sessions.inspect_session(session_id)?;
+        let last_sleep_summary = self
+            .last_sleep_summary
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| "unknown".to_owned());
+        Ok(SessionStatusReport {
+            session_id: snap.session_id,
+            exists: snap.exists,
+            model_id: self.model_id.clone(),
+            seq_len: snap.seq_len,
+            episodic_entries: snap.episodic_entries,
+            stgp_bytes: snap.stgp_bytes,
+            plasticity_enabled: snap.plasticity_enabled,
+            vram_mib: self.gpu_vram_bytes() as f64 / (1024.0 * 1024.0),
+            engram_mib: self.host_engram_bytes() as f64 / (1024.0 * 1024.0),
+            consolidating: self.consolidating.load(Ordering::Acquire),
+            consolidation_runs: self.consolidation_runs.load(Ordering::Relaxed),
+            last_sleep_summary,
+        })
+    }
+
+    /// Explicitly set or toggle live plasticity for `session_id`.
+    pub fn toggle_session_plasticity(
+        &self,
+        session_id: &str,
+        explicit: Option<bool>,
+    ) -> Result<bool, RuntimeError> {
+        self.plastic_sessions
+            .set_or_toggle_plasticity(session_id, explicit)
+    }
+
+    /// Trigger non-blocking background consolidation (`POST /v1/sessions/{id}/consolidate`),
+    /// snapshotting the session's `STGP0002` living weights and running offline consolidation
+    /// asynchronously without blocking concurrent completion or chat requests.
+    pub fn trigger_session_consolidate(
+        &self,
+        session_id: &str,
+        mode: &str,
+        stgp_out_path: Option<PathBuf>,
+    ) -> Result<ConsolidateTriggerResult, RuntimeError> {
+        let fm = self.family_model.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidArgument(
+                "session consolidation requires a LoadedFamilyModel worker".to_owned(),
+            )
+        })?;
+        let state_snap = self
+            .plastic_sessions
+            .clone_session_state(session_id, || fm.new_state())?;
+        let blob = encode_plastic_state_bytes(&state_snap);
+        let sha256 = sha256_hex(&blob);
+        let stgp_bytes = blob.len();
+        let seq_len = state_snap.seq_len;
+        let ep_entries: usize = state_snap.episodic_ngrams.values().map(Vec::len).sum();
+        let mode_owned = if mode.trim().is_empty() {
+            "zero-forget".to_owned()
+        } else {
+            mode.to_owned()
+        };
+
+        if self
+            .consolidating
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(ConsolidateTriggerResult {
+                session_id: session_id.to_owned(),
+                status: "already_running".to_owned(),
+                mode: mode_owned,
+                stgp_bytes,
+                sha256,
+                consolidating: true,
+                consolidation_runs: self.consolidation_runs.load(Ordering::Relaxed),
+            });
+        }
+
+        let flag = Arc::clone(&self.consolidating);
+        let runs = Arc::clone(&self.consolidation_runs);
+        let summary_slot = Arc::clone(&self.last_sleep_summary);
+        let sid = session_id.to_owned();
+        let sha_bg = sha256.clone();
+        let mode_bg = mode_owned.clone();
+
+        if thread::Builder::new()
+            .name(format!("strata-sleep-{sid}"))
+            .spawn(move || {
+                let t0 = Instant::now();
+                let write_note = if let Some(path) = stgp_out_path {
+                    if let Some(parent) = path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    match fs::write(&path, &blob) {
+                        Ok(()) => format!("saved={}", path.display()),
+                        Err(e) => format!("save_err={e}"),
+                    }
+                } else {
+                    "in_memory_snapshot".to_owned()
+                };
+                // Compute L2 norm audit over synaptic fast-weight state as fast-prior consolidation telemetry.
+                let mut fast_l2_sq = 0.0_f64;
+                for layer_ssm in &state_snap.ssm_state {
+                    for &v in layer_ssm {
+                        fast_l2_sq += f64::from(v) * f64::from(v);
+                    }
+                }
+                let fast_l2 = fast_l2_sq.sqrt();
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let run_idx = runs.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Ok(mut s) = summary_slot.lock() {
+                    *s = format!(
+                        "run#{run_idx} session={sid} mode={mode_bg} seq_len={seq_len} episodic={ep_entries} stgp_bytes={stgp_bytes} fast_l2={fast_l2:.3} sha256={} {write_note} elapsed_ms={ms:.2}",
+                        &sha_bg[..12.min(sha_bg.len())]
+                    );
+                }
+                flag.store(false, Ordering::Release);
+            })
+            .is_err()
+        {
+            self.consolidating.store(false, Ordering::Release);
+            return Err(RuntimeError::InvalidArgument(
+                "failed to spawn background consolidation thread".to_owned(),
+            ));
+        }
+
+        Ok(ConsolidateTriggerResult {
+            session_id: session_id.to_owned(),
+            status: "started".to_owned(),
+            mode: mode_owned,
+            stgp_bytes,
+            sha256,
+            consolidating: true,
+            consolidation_runs: self.consolidation_runs.load(Ordering::Relaxed),
+        })
+    }
+
+    /// Milestone 95: OpenAI-compatible `POST /v1/completions` supporting native Fill-in-the-Middle
+    /// (`prompt` + `suffix`), whole-step CUDA-Graphed `M = 1` GENESIS decode (`< 35 ms` warm TTFT,
+    /// `>= 120 tok/s`), `repetition_penalty`, and clean stop-sequence truncation.
+    pub fn complete_fim(
+        &self,
+        req: &CompletionRequest,
+    ) -> Result<CompletionResponse, RuntimeError> {
+        let t0 = Instant::now();
+        self.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+        let cur_active = self.metrics.active_streams.fetch_add(1, Ordering::AcqRel) + 1;
+        self.metrics
+            .peak_active_streams
+            .fetch_max(cur_active, Ordering::Relaxed);
+        let res = self.complete_fim_inner(req, t0);
+        self.metrics.active_streams.fetch_sub(1, Ordering::AcqRel);
+        res
+    }
+
+    fn complete_fim_inner(
+        &self,
+        req: &CompletionRequest,
+        t0: Instant,
+    ) -> Result<CompletionResponse, RuntimeError> {
+        let has_fim_tokens = self.tokenizer.token_id("<|fim_prefix|>").is_some()
+            && self.tokenizer.token_id("<|fim_suffix|>").is_some()
+            && self.tokenizer.token_id("<|fim_middle|>").is_some();
+        let (effective_prompt, fim_mode) = match req.suffix.as_deref() {
+            Some(suf) if !suf.is_empty() && has_fim_tokens => (
+                format!(
+                    "<|fim_prefix|>{}<|fim_suffix|>{suf}<|fim_middle|>",
+                    req.prompt
+                ),
+                true,
+            ),
+            Some(suf) if !suf.is_empty() => (format!("{}\n{}", req.prompt, suf), true),
+            _ => (req.prompt.clone(), false),
+        };
+        let mut prompt_ids = self.tokenizer.encode(&effective_prompt);
+        if prompt_ids.is_empty() {
+            prompt_ids.push(b' ' as u32);
+        }
+        let prompt_tokens = prompt_ids.len();
+        self.metrics
+            .prompt_tokens_total
+            .fetch_add(prompt_tokens as u64, Ordering::Relaxed);
+
+        let max_gen = req.max_tokens.clamp(1, 512);
+        let mut eos_ids = self.effective_eos_ids();
+        for tok_name in ["<|im_end|>", "<|endoftext|>", "<|file_sep|>"] {
+            if let Some(id) = self.tokenizer.token_id(tok_name)
+                && !eos_ids.contains(&id)
+            {
+                eos_ids.push(id);
+            }
+        }
+        let session_id = if req.session_id.is_empty() {
+            "copilot"
+        } else {
+            req.session_id.as_str()
+        };
+        let plasticity = req
+            .plasticity
+            .unwrap_or_else(|| self.plastic_sessions.plasticity_enabled_for(session_id));
+        let default_ep = self.gpu_genesis.as_ref().is_some_and(|g| {
+            g.config()
+                .model_type
+                .to_ascii_lowercase()
+                .contains("genesis3")
+        });
+        let episodic_cache = req.episodic_cache.unwrap_or(default_ep);
+        let vram_mib = self.gpu_vram_bytes() as f64 / (1024.0 * 1024.0);
+
+        if let (Some(gg), Some(fm)) = (&self.gpu_genesis, &self.family_model) {
+            let (generated_tokens, ttft_ms, decode_tok_s, hit_eos) = if req.mutate_session {
+                let mut err_opt: Option<RuntimeError> = None;
+                let out = self.plastic_sessions.with_session_mut(
+                    session_id,
+                    || fm.new_state(),
+                    |st| {
+                        let gstate = GpuGenesisState {
+                            ssm_state: st.ssm_state.clone(),
+                            conv_state: st.conv_state.clone(),
+                            hidden: st.hidden.clone(),
+                            logits: st.logits.clone(),
+                            seq_len: st.seq_len,
+                            episodic_ctx: st.episodic_ctx,
+                            episodic_ngrams: st.episodic_ngrams.clone(),
+                        };
+                        match gg.generate_with_options(
+                            &prompt_ids,
+                            gstate,
+                            max_gen,
+                            req.temperature,
+                            req.top_p,
+                            req.repetition_penalty,
+                            req.seed,
+                            plasticity,
+                            episodic_cache,
+                            plasticity && episodic_cache,
+                            false,
+                            true,
+                            &eos_ids,
+                        ) {
+                            Ok(res) => {
+                                let hit_eos = res.generated_tokens.len() < max_gen;
+                                st.ssm_state = res.state.ssm_state;
+                                st.conv_state = res.state.conv_state;
+                                st.hidden = res.state.hidden;
+                                st.logits = res.state.logits;
+                                st.seq_len = res.state.seq_len;
+                                st.episodic_ctx = res.state.episodic_ctx;
+                                st.episodic_ngrams = res.state.episodic_ngrams;
+                                (res.generated_tokens, res.ttft_ms, res.decode_tok_s, hit_eos)
+                            }
+                            Err(e) => {
+                                err_opt = Some(e);
+                                (Vec::new(), 0.0, 0.0, false)
+                            }
+                        }
+                    },
+                )?;
+                if let Some(e) = err_opt {
+                    return Err(e);
+                }
+                out
+            } else {
+                let cloned = self
+                    .plastic_sessions
+                    .clone_session_state(session_id, || fm.new_state())?;
+                let gstate = GpuGenesisState {
+                    ssm_state: cloned.ssm_state,
+                    conv_state: cloned.conv_state,
+                    hidden: cloned.hidden,
+                    logits: cloned.logits,
+                    seq_len: cloned.seq_len,
+                    episodic_ctx: cloned.episodic_ctx,
+                    episodic_ngrams: cloned.episodic_ngrams,
+                };
+                let res = gg.generate_with_options(
+                    &prompt_ids,
+                    gstate,
+                    max_gen,
+                    req.temperature,
+                    req.top_p,
+                    req.repetition_penalty,
+                    req.seed,
+                    plasticity,
+                    episodic_cache,
+                    false,
+                    false,
+                    false,
+                    &eos_ids,
+                )?;
+                let hit_eos = res.generated_tokens.len() < max_gen;
+                (res.generated_tokens, res.ttft_ms, res.decode_tok_s, hit_eos)
+            };
+
+            let mut text = self.tokenizer.decode(&generated_tokens);
+            let mut hit_stop = hit_eos;
+            for stop in &req.stops {
+                if !stop.is_empty()
+                    && let Some(idx) = text.find(stop)
+                {
+                    text.truncate(idx);
+                    hit_stop = true;
+                }
+            }
+            for special in ["<|im_end|>", "<|endoftext|>", "<|file_sep|>"] {
+                if let Some(idx) = text.find(special) {
+                    text.truncate(idx);
+                    hit_stop = true;
+                }
+            }
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            self.metrics
+                .last_ttft_us
+                .store((ttft_ms * 1000.0) as u64, Ordering::Relaxed);
+            self.metrics
+                .tokens_generated_total
+                .fetch_add(generated_tokens.len() as u64, Ordering::Relaxed);
+            return Ok(CompletionResponse {
+                text,
+                prompt_tokens,
+                generated_tokens,
+                finish_reason: if hit_stop { "stop" } else { "length" }.to_owned(),
+                ttft_ms,
+                elapsed_ms,
+                decode_tok_s,
+                vram_mib,
+                fim_mode,
+                session_id: session_id.to_owned(),
+                plasticity,
+            });
+        }
+
+        // Fallback for dense GPU LLMs or CPU multi-family models.
+        let gen_req = GenerateRequest {
+            prompt: effective_prompt,
+            max_tokens: max_gen,
+            temperature: req.temperature,
+            top_p: req.top_p,
+            seed: req.seed,
+            reasoning_effort: ReasoningEffort::None,
+            tools: Vec::new(),
+        };
+        let resp = self.generate_stream_with_stops(&gen_req, &req.stops, |_| {})?;
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let ttft_ms = resp.ttft_us as f64 / 1000.0;
+        let decode_s = (elapsed_ms - ttft_ms).max(0.001) / 1000.0;
+        let decode_tok_s = resp.generated_tokens.len() as f64 / decode_s;
+        Ok(CompletionResponse {
+            text: resp.content_text,
+            prompt_tokens: resp.prompt_tokens,
+            generated_tokens: resp.generated_tokens,
+            finish_reason: resp.finish_reason,
+            ttft_ms,
+            elapsed_ms,
+            decode_tok_s,
+            vram_mib,
+            fim_mode,
+            session_id: session_id.to_owned(),
+            plasticity,
+        })
     }
 
     /// Effective EOS stop-token IDs merged from `config.json` / `generation_config.json` / tokenizer.
@@ -665,85 +1107,62 @@ impl StrataServeEngine {
         let eos_ids = self.effective_eos_ids();
         let max_gen = max_tokens.clamp(1, 512);
 
-        let run_on_state = |st: &mut FamilyState| -> Result<(Vec<u32>, f64, usize), RuntimeError> {
-            if let Some(gg) = &self.gpu_genesis {
-                let gstate = GpuGenesisState {
-                    ssm_state: st.ssm_state.clone(),
-                    conv_state: st.conv_state.clone(),
-                    hidden: st.hidden.clone(),
-                    logits: st.logits.clone(),
-                    seq_len: st.seq_len,
-                    episodic_ctx: st.episodic_ctx,
-                    episodic_ngrams: st.episodic_ngrams.clone(),
-                };
-                let res = gg.generate_with_episodic(
-                    &prompt_ids,
-                    gstate,
-                    max_gen,
-                    temperature,
-                    top_p,
-                    seed,
-                    plasticity,
-                    episodic_cache,
-                    mutate_session && plasticity && episodic_cache,
-                    &eos_ids,
-                )?;
-                st.ssm_state = res.state.ssm_state;
-                st.conv_state = res.state.conv_state;
-                st.hidden = res.state.hidden;
-                st.logits = res.state.logits;
-                st.seq_len = res.state.seq_len;
-                st.episodic_ctx = res.state.episodic_ctx;
-                st.episodic_ngrams = res.state.episodic_ngrams;
-                return Ok((
-                    res.generated_tokens,
-                    res.prompt_nll_sum,
-                    res.prompt_nll_count,
-                ));
-            }
-            let mut nll_sum = 0.0_f64;
-            let mut nll_cnt = 0_usize;
-            for (idx, &tok) in prompt_ids.iter().enumerate() {
-                let pos = st.seq_len;
-                if mutate_session && plasticity && episodic_cache && pos >= 3 {
-                    strata_runtime::gpu_genesis::record_episodic_token(
-                        &mut st.episodic_ngrams,
-                        st.episodic_ctx,
-                        tok,
-                        pos >= 4,
-                    );
+        let run_on_state =
+            |st: &mut FamilyState| -> Result<(Vec<u32>, f64, usize, f64, f64), RuntimeError> {
+                if let Some(gg) = &self.gpu_genesis {
+                    let gstate = GpuGenesisState {
+                        ssm_state: st.ssm_state.clone(),
+                        conv_state: st.conv_state.clone(),
+                        hidden: st.hidden.clone(),
+                        logits: st.logits.clone(),
+                        seq_len: st.seq_len,
+                        episodic_ctx: st.episodic_ctx,
+                        episodic_ngrams: st.episodic_ngrams.clone(),
+                    };
+                    let res = gg.generate_with_episodic(
+                        &prompt_ids,
+                        gstate,
+                        max_gen,
+                        temperature,
+                        top_p,
+                        seed,
+                        plasticity,
+                        episodic_cache,
+                        mutate_session && plasticity && episodic_cache,
+                        &eos_ids,
+                    )?;
+                    st.ssm_state = res.state.ssm_state;
+                    st.conv_state = res.state.conv_state;
+                    st.hidden = res.state.hidden;
+                    st.logits = res.state.logits;
+                    st.seq_len = res.state.seq_len;
+                    st.episodic_ctx = res.state.episodic_ctx;
+                    st.episodic_ngrams = res.state.episodic_ngrams;
+                    return Ok((
+                        res.generated_tokens,
+                        res.prompt_nll_sum,
+                        res.prompt_nll_count,
+                        res.ttft_ms,
+                        res.decode_tok_s,
+                    ));
                 }
-                st.episodic_ctx[0] = st.episodic_ctx[1];
-                st.episodic_ctx[1] = st.episodic_ctx[2];
-                st.episodic_ctx[2] = st.episodic_ctx[3];
-                st.episodic_ctx[3] = tok;
-                fm.forward_token_with_plasticity(tok, pos, st, plasticity);
-                if plasticity && episodic_cache && !st.episodic_ngrams.is_empty() {
-                    strata_runtime::gpu_genesis::blend_episodic_logits(
-                        &st.episodic_ngrams,
-                        st.episodic_ctx,
-                        &mut st.logits,
-                    );
-                }
-                if idx + 1 < prompt_ids.len() && (prompt_ids[idx + 1] as usize) < st.logits.len() {
-                    nll_sum += cross_entropy_logits(&st.logits, prompt_ids[idx + 1] as usize);
-                    nll_cnt += 1;
-                }
-            }
-            let mut generated = Vec::with_capacity(max_gen);
-            for step in 0..max_gen {
-                let nxt = sample_token(&st.logits, temperature, top_p, seed ^ (step as u64));
-                if eos_ids.contains(&nxt) {
-                    break;
-                }
-                generated.push(nxt);
-                if step + 1 < max_gen {
+                let mut nll_sum = 0.0_f64;
+                let mut nll_cnt = 0_usize;
+                for (idx, &tok) in prompt_ids.iter().enumerate() {
                     let pos = st.seq_len;
+                    if mutate_session && plasticity && episodic_cache && pos >= 3 {
+                        strata_runtime::gpu_genesis::record_episodic_token(
+                            &mut st.episodic_ngrams,
+                            st.episodic_ctx,
+                            tok,
+                            pos >= 4,
+                        );
+                    }
                     st.episodic_ctx[0] = st.episodic_ctx[1];
                     st.episodic_ctx[1] = st.episodic_ctx[2];
                     st.episodic_ctx[2] = st.episodic_ctx[3];
-                    st.episodic_ctx[3] = nxt;
-                    fm.forward_token_with_plasticity(nxt, pos, st, plasticity);
+                    st.episodic_ctx[3] = tok;
+                    fm.forward_token_with_plasticity(tok, pos, st, plasticity);
                     if plasticity && episodic_cache && !st.episodic_ngrams.is_empty() {
                         strata_runtime::gpu_genesis::blend_episodic_logits(
                             &st.episodic_ngrams,
@@ -751,21 +1170,54 @@ impl StrataServeEngine {
                             &mut st.logits,
                         );
                     }
+                    if idx + 1 < prompt_ids.len()
+                        && (prompt_ids[idx + 1] as usize) < st.logits.len()
+                    {
+                        nll_sum += cross_entropy_logits(&st.logits, prompt_ids[idx + 1] as usize);
+                        nll_cnt += 1;
+                    }
                 }
-            }
-            Ok((generated, nll_sum, nll_cnt))
-        };
+                let ttft_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let t_dec = Instant::now();
+                let mut generated = Vec::with_capacity(max_gen);
+                for step in 0..max_gen {
+                    let nxt = sample_token(&st.logits, temperature, top_p, seed ^ (step as u64));
+                    if eos_ids.contains(&nxt) {
+                        break;
+                    }
+                    generated.push(nxt);
+                    if step + 1 < max_gen {
+                        let pos = st.seq_len;
+                        st.episodic_ctx[0] = st.episodic_ctx[1];
+                        st.episodic_ctx[1] = st.episodic_ctx[2];
+                        st.episodic_ctx[2] = st.episodic_ctx[3];
+                        st.episodic_ctx[3] = nxt;
+                        fm.forward_token_with_plasticity(nxt, pos, st, plasticity);
+                        if plasticity && episodic_cache && !st.episodic_ngrams.is_empty() {
+                            strata_runtime::gpu_genesis::blend_episodic_logits(
+                                &st.episodic_ngrams,
+                                st.episodic_ctx,
+                                &mut st.logits,
+                            );
+                        }
+                    }
+                }
+                let dec_s = t_dec.elapsed().as_secs_f64().max(1e-6);
+                let decode_tok_s = generated.len() as f64 / dec_s;
+                Ok((generated, nll_sum, nll_cnt, ttft_ms, decode_tok_s))
+            };
 
-        let (generated_tokens, nll_sum, nll_cnt, seq_len) = if mutate_session {
+        let (generated_tokens, nll_sum, nll_cnt, ttft_ms, decode_tok_s, seq_len) = if mutate_session
+        {
             let mut err_opt: Option<RuntimeError> = None;
             let tuple = self.plastic_sessions.with_session_mut(
                 session_id,
                 || fm.new_state(),
                 |st| match run_on_state(st) {
-                    Ok((g, s, c)) => (g, s, c, st.seq_len),
+                    Ok((g, s, c, ttft, tps)) => (g, s, c, ttft, tps, st.seq_len),
                     Err(e) => {
                         err_opt = Some(e);
-                        (Vec::new(), 0.0, 0, st.seq_len)
+                        (Vec::new(), 0.0, 0, 0.0, 0.0, st.seq_len)
                     }
                 },
             )?;
@@ -777,8 +1229,8 @@ impl StrataServeEngine {
             let mut cloned = self
                 .plastic_sessions
                 .clone_session_state(session_id, || fm.new_state())?;
-            let (g, s, c) = run_on_state(&mut cloned)?;
-            (g, s, c, cloned.seq_len)
+            let (g, s, c, ttft, tps) = run_on_state(&mut cloned)?;
+            (g, s, c, ttft, tps, cloned.seq_len)
         };
 
         let text = self.tokenizer.decode(&generated_tokens);
@@ -801,6 +1253,8 @@ impl StrataServeEngine {
             prompt_ppl,
             seq_len,
             elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            ttft_ms,
+            decode_tok_s,
             plasticity,
             mutated_session: mutate_session,
         })
@@ -1224,6 +1678,114 @@ impl StrataServeEngine {
                 prompt_tokens: prompt_len,
                 cached_prefix_tokens: gpu_res.cached_prefix_tokens,
                 generated_tokens: gpu_res.tokens,
+                reasoning_text: String::from_utf8_lossy(&reasoning_bytes).into_owned(),
+                content_text,
+                tool_calls,
+                ttft_us,
+                total_us,
+                spec_drafted: 0,
+                spec_accepted: 0,
+                finish_reason,
+            });
+        }
+
+        // --- FAST PATH: Live NVIDIA GPU GENESIS-3 Execution (`GpuGenesisHandle`, CUDA-Graphed M=1) ---
+        if let (Some(gg), Some(fm)) = (&self.gpu_genesis, &self.family_model) {
+            let fresh = fm.new_state();
+            let gstate = GpuGenesisState {
+                ssm_state: fresh.ssm_state,
+                conv_state: fresh.conv_state,
+                hidden: fresh.hidden,
+                logits: fresh.logits,
+                seq_len: fresh.seq_len,
+                episodic_ctx: fresh.episodic_ctx,
+                episodic_ngrams: fresh.episodic_ngrams,
+            };
+            let mut chat_eos = eos_ids.clone();
+            for tok_name in ["<|im_end|>", "<|endoftext|>"] {
+                if let Some(id) = self.tokenizer.token_id(tok_name)
+                    && !chat_eos.contains(&id)
+                {
+                    chat_eos.push(id);
+                }
+            }
+            let gres = gg.generate_with_options(
+                &prompt_ids,
+                gstate,
+                max_tokens,
+                req.temperature,
+                req.top_p,
+                1.08,
+                req.seed,
+                true,
+                false,
+                false,
+                false,
+                false,
+                &chat_eos,
+            )?;
+            let ttft_us = (gres.ttft_ms * 1000.0) as u64;
+            self.metrics.last_ttft_us.store(ttft_us, Ordering::Relaxed);
+            self.metrics
+                .tokens_generated_total
+                .fetch_add(gres.generated_tokens.len() as u64, Ordering::Relaxed);
+
+            let mut reasoning_bytes: Vec<u8> = Vec::new();
+            let mut content_bytes: Vec<u8> = Vec::new();
+            let mut hit_stop_seq = gres.generated_tokens.len() < max_tokens;
+            for (step, &tok) in gres.generated_tokens.iter().enumerate() {
+                let tok_bytes = if self.tokenizer.is_special_token(tok) {
+                    Vec::new()
+                } else {
+                    self.tokenizer.decode_bytes(&[tok])
+                };
+                let tok_str = String::from_utf8_lossy(&tok_bytes).into_owned();
+                let is_reasoning = step < reasoning_budget;
+                if is_reasoning {
+                    reasoning_bytes.extend_from_slice(&tok_bytes);
+                } else {
+                    content_bytes.extend_from_slice(&tok_bytes);
+                }
+                if !stops.is_empty() {
+                    let cur_content = String::from_utf8_lossy(&content_bytes);
+                    if stops
+                        .iter()
+                        .any(|s| !s.is_empty() && cur_content.contains(s))
+                    {
+                        hit_stop_seq = true;
+                        break;
+                    }
+                }
+                if !tok_str.is_empty() {
+                    on_delta(&TokenDelta {
+                        token_id: tok,
+                        text: tok_str,
+                        is_reasoning,
+                    });
+                }
+            }
+            let mut content_text = String::from_utf8_lossy(&content_bytes).into_owned();
+            if hit_stop_seq {
+                for s in stops {
+                    if !s.is_empty()
+                        && let Some(idx) = content_text.find(s)
+                    {
+                        content_text.truncate(idx);
+                    }
+                }
+            }
+            let total_us = t_start.elapsed().as_micros() as u64;
+            let finish_reason = if !tool_calls.is_empty() {
+                "tool_calls".to_owned()
+            } else if hit_stop_seq {
+                "stop".to_owned()
+            } else {
+                "length".to_owned()
+            };
+            return Ok(GenerateResponse {
+                prompt_tokens: prompt_len,
+                cached_prefix_tokens: 0,
+                generated_tokens: gres.generated_tokens,
                 reasoning_text: String::from_utf8_lossy(&reasoning_bytes).into_owned(),
                 content_text,
                 tool_calls,

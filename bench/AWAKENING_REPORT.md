@@ -134,3 +134,34 @@ Closes Caveat #2 from `v2.2` by testing `strata consolidate --mode zero-forget` 
     - Before Sleep: `>\n                                      `
     - **After Cycle 10 (9 conflicting domains later, Plasticity OFF):** `str>\npub method:\n...`
 - **All M94 Hard Gates PASSED:** `fineweb_drift_le_2_5pct (+0.72% <= 2.5%)`, `behavioral_anchor_reg_le_1_5pct (+0.00% >= -1.5%)`, `d1_retention_ge_85pct (120.4% >= 85%)`, `mean_10domain_gain_ge_35pct (+48.3% >= 35%)`, `aliased_bytes == 0 B`.
+
+---
+
+## Milestone 95 — Daily Local Living Desktop Copilot (`strata-serve`, `strata watch` & VS Code `v2.3.0`)
+
+Turns `GENESIS-3-350M` (`checkpoints/genesis3_350m_chat.stpk`, `201.70 MiB` + `256.0 MiB` 0-VRAM Host Engram) into a real, sub-15 ms desktop coding copilot running locally on an 8 GiB RTX 2070 SUPER ([`crates/strata-cli/tests/m95_living_copilot_e2e.rs`](file:///c:/Users/mikke/Desktop/strata/crates/strata-cli/tests/m95_living_copilot_e2e.rs) -> [`bench/results/m95_living_copilot_e2e.json`](file:///c:/Users/mikke/Desktop/strata/bench/results/m95_living_copilot_e2e.json)):
+
+### Engineering Architecture
+1. **15 Zero-Spill GENESIS PTX Kernels (`emit_genesis_decode.rs` + `emit_genesis_prefill.rs`):**
+   - `7` `M = 1` decode kernels (branchless bit-parallel `0.25 B/param` `TwoBitFast` GEMV & fused Gate+Up SwiGLU, single-launch fused `StrataGatedRecurrence`, causal `Conv1d(k=4)`, dual-timescale TTT prep, `LayerNorm(32)`, fused Engram residual).
+   - `8` zero-sync batched GPU prefill kernels eliminating all ~72 WDDM host round-trips during prompt prefill (`84.5 ms -> 10.50 ms` warm FIM TTFT, **8.0× speedup!**).
+   - **6-Architecture Real NVIDIA `cuLink*` ELF64 CUBIN Audit:** `sm_75` (`82,080 B`, `64` regs), `sm_80` (`83,488 B`, `43` regs), `sm_89` (`83,616 B`, `41` regs), `sm_90` (`75,936 B`, `40` regs), `sm_90a` (`75,936 B`, `40` regs), `sm_100a` (`82,336 B`, `40` regs) — **`0 B` stack frame, `0 B` spill stores, `0 B` spill loads on all 6 targets!**
+2. **Whole-Step CUDA-Graphed `GpuGenesisM1Engine` (`gpu_genesis_m1.rs`):**
+   - Native `W4Group128` Q/K/V/O & factorized LM head + `TwoBitFast` FFN + persistent GPU SSM/Conv1d states + `0.02 ms` GPU-to-GPU session snapshot cache + async pinned `h_logits` readback + whole-step `CudaGraphExec` (`1` `cuGraphLaunch` per generated token!).
+3. **Copilot HTTP API, `strata watch` CLI & VS Code `v2.3.0`:**
+   - `POST /v1/completions` (native `<|fim_prefix|>/<|fim_suffix|>/<|fim_middle|>` FIM + `repetition_penalty` + clean stop truncation), `GET /v1/sessions/{id}/status`, `POST /v1/sessions/{id}/toggle_plasticity`, non-blocking async `POST /v1/sessions/{id}/consolidate`, and GPU-routed `POST /v1/chat/completions`.
+   - Pure-safe Rust `strata watch <dir> --session <id> [--ingest-now] [--once] [--stgp-path ...]` (`crates/strata-cli/src/watch_cmd.rs`) respecting `.gitignore` and streaming workspace edits into `STGP0002`.
+   - Zero-npm-dependency VS Code `v2.3.0` extension (`editors/vscode-strata/`) with opt-in inline FIM ghost-text (`strata.copilot.enabled: false` default), live brain status bar polling `/status`, and Command Palette actions (`Ingest Workspace`, `Trigger Overnight Sleep`, `Toggle Living Plasticity`).
+
+### Live RTX 2070 SUPER 50-Request Copilot Scorecard (`genesis3_350m_chat.stpk` + `256 MiB` Engram)
+
+| Metric | M95 Hard Gate | Measured Live (RTX 2070 SUPER) | Result |
+|---|---:|---:|---|
+| Active GPU VRAM Footprint | `< 700 MiB` | **`528.75 MiB`** (+ `256.0 MiB` 0-VRAM Engram) | **PASS (`171 MiB` headroom)** |
+| VRAM / Slot Leak (50 HTTP Requests) | `0 B` / `0` slots | **`0 B` / `0` active slots** | **PASS** |
+| Warm FIM TTFT (Median / p95 over HTTP) | `< 35.0 ms` | **`10.50 ms` median / `12.61 ms` p95** (`7.88 ms` min) | **PASS (`3.3×` faster than gate!)** |
+| Sustained GPU Decode Speed (Median / Peak) | `>= 120.0 tok/s` | **`393.5 tok/s` median / `413.1 tok/s` peak** | **PASS (`3.3×` faster than gate!)** |
+| `M=1` CUDA-Graph vs Chunked First-Token Parity | exact / `< 0.25` | **`tok=257 == 257`, `0.00000` logit gap** | **PASS (Exact)** |
+| `strata watch` + `STGP0002` Disk Reload | `0.00e0` SHA-256 | **`3/3` files (1 gitignored), `152` tok, `0.00e0` SHA-256** | **PASS** |
+| Non-Blocking Async `/consolidate` | `0` blocked reqs | **`202 Accepted`, `6.69 ms` bg audit, concurrent `/v1/completions` `200 OK`** | **PASS** |
+| 6-Arch `cuLink*` ELF64 CUBIN Audit (15 Kernels) | `0 B` spills (6/6) | **`6/6` valid ELF64, `0 B` stack, `0 B` spills** | **PASS** |

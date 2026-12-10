@@ -14,6 +14,7 @@ mod run_cmd;
 mod sample_cmd;
 mod train_cmd;
 mod tune_cmd;
+mod watch_cmd;
 
 use std::env;
 use std::fs;
@@ -64,6 +65,7 @@ fn main() -> ExitCode {
         "consolidate" => consolidate_cmd::cmd_consolidate(&args[1..]),
         "draft-fit" => draft_fit_cmd::cmd_draft_fit(&args[1..]),
         "quantize" => quantize_cmd::cmd_quantize(&args[1..]),
+        "watch" => watch_cmd::cmd_watch(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`\n");
             print_usage();
@@ -98,6 +100,7 @@ USAGE:
     strata consolidate --model <model.stpk|model.pt> --plastic-state <brain.stgp> --out <out.stpk> [--mode fast-prior|full-distill] [--alpha 0.35] [--corpus <dir>] [--replay <val.bin>] [--steps 80]
     strata draft-fit --model <model.stpk> --corpus <domain.txt> --out <out.stpk> [--rank 128] [--steps 60] [--lr 0.004]
     strata quantize --model <path> [--out <model.stpk>] [--fwht] [--gptq] [--format w4a16|w5a16|nvfp4|fp8|int8] [--report <json>]
+    strata watch <dir> --session <id> [--server http://127.0.0.1:8080] [--ingest-now] [--once] [--stgp-path <brain.stgp>]
     strata tune <file.str> [--kind fp32|tc|t158|jagged_moe] [--dims M=...,K=...,N=...] [--iters N] [--cache <path>]
     strata hw-probe [--force] [--json] [--cache <path>]               Probe live GPU silicon ceilings & VRAM
     strata superopt <kernel> --dims M=...,K=...,N=... [--budget-ms N] [--iters N] [--force]

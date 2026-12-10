@@ -1072,8 +1072,21 @@ pub struct PlasticGenerateResult {
     pub prompt_ppl: f32,
     pub seq_len: usize,
     pub elapsed_ms: f64,
+    pub ttft_ms: f64,
+    pub decode_tok_s: f64,
     pub plasticity: bool,
     pub mutated_session: bool,
+}
+
+/// Lightweight read-only snapshot of a living session's memory footprint & plasticity state.
+#[derive(Debug, Clone)]
+pub struct SessionStatusSnapshot {
+    pub session_id: String,
+    pub exists: bool,
+    pub seq_len: usize,
+    pub episodic_entries: usize,
+    pub stgp_bytes: usize,
+    pub plasticity_enabled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1091,12 +1104,88 @@ pub struct PlasticSessionStore {
 struct PlasticSessionInner {
     live: BTreeMap<String, FamilyState>,
     saved: BTreeMap<String, SavedPlasticSnapshot>,
+    plasticity_enabled: BTreeMap<String, bool>,
 }
 
 impl PlasticSessionStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Inspect a living session without mutating or creating unused sessions.
+    pub fn inspect_session(&self, session_id: &str) -> Result<SessionStatusSnapshot, RuntimeError> {
+        validate_session_id(session_id)?;
+        let guard = self.inner.lock().map_err(|_| {
+            RuntimeError::InvalidArgument("plastic session store mutex poisoned".to_owned())
+        })?;
+        let plasticity_enabled = guard
+            .plasticity_enabled
+            .get(session_id)
+            .copied()
+            .unwrap_or(true);
+        if let Some(st) = guard.live.get(session_id) {
+            let ep_entries: usize = st.episodic_ngrams.values().map(Vec::len).sum();
+            let total_floats: usize = st.ssm_state.iter().map(Vec::len).sum::<usize>()
+                + st.conv_state.iter().map(Vec::len).sum::<usize>()
+                + st.hidden.len()
+                + st.logits.len();
+            let est_bytes = 28
+                + st.ssm_state.len() * 8
+                + total_floats * 4
+                + if ep_entries > 0 {
+                    20 + ep_entries * 14
+                } else {
+                    0
+                };
+            Ok(SessionStatusSnapshot {
+                session_id: session_id.to_owned(),
+                exists: true,
+                seq_len: st.seq_len,
+                episodic_entries: ep_entries,
+                stgp_bytes: est_bytes,
+                plasticity_enabled,
+            })
+        } else {
+            Ok(SessionStatusSnapshot {
+                session_id: session_id.to_owned(),
+                exists: false,
+                seq_len: 0,
+                episodic_entries: 0,
+                stgp_bytes: 0,
+                plasticity_enabled,
+            })
+        }
+    }
+
+    /// Query default plasticity enabled state for `session_id` (defaults to `true`).
+    #[must_use]
+    pub fn plasticity_enabled_for(&self, session_id: &str) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.plasticity_enabled.get(session_id).copied())
+            .unwrap_or(true)
+    }
+
+    /// Explicitly set or toggle live plasticity for `session_id`.
+    pub fn set_or_toggle_plasticity(
+        &self,
+        session_id: &str,
+        explicit: Option<bool>,
+    ) -> Result<bool, RuntimeError> {
+        validate_session_id(session_id)?;
+        let mut guard = self.inner.lock().map_err(|_| {
+            RuntimeError::InvalidArgument("plastic session store mutex poisoned".to_owned())
+        })?;
+        let cur = guard
+            .plasticity_enabled
+            .get(session_id)
+            .copied()
+            .unwrap_or(true);
+        let next = explicit.unwrap_or(!cur);
+        guard.plasticity_enabled.insert(session_id.to_owned(), next);
+        Ok(next)
     }
 
     /// Run a closure with mutable access to the live [`FamilyState`] for `session_id`,

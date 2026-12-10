@@ -10,20 +10,28 @@
 //! weights at tens of thousands of tokens/sec on consumer GPUs while serving interactive
 //! Plasticity-ON / Plasticity-OFF generation through `strata-serve`.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::fs;
 use std::path::Path;
+use std::ptr;
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Instant;
 
 use crate::cpu_cold_moe::{f16_bits_to_f32, f32_to_f16_bits};
+use crate::gpu_genesis_m1::{
+    EmbedInitInputs, EngramHostBatch, EngramHostStep, EngramInitInputs, GpuGenesisM1Engine,
+    LayerInitInputs,
+};
 use crate::gpu_ops::GpuKernelLib;
 use crate::model_loader::{ModelArchConfig, StpkFile, normalize_tensor_name};
 use crate::ngram_prefetch::{
     ENGRAM_HEADER_BYTES, ENGRAM_SHARD_MAGIC, engram_row_indices_n, splitmix64,
 };
-use crate::{CudaSession, DeviceBuffer, RuntimeError};
+use crate::{CuDevicePtr, CudaSession, DeviceBuffer, RuntimeError};
 
 /// Fast-weight head dimension (`32x32` nonlinear residual MLP per head, `16 KiB/head` FP32).
 pub const GPU_GENESIS_HEAD_DIM: usize = 32;
@@ -79,6 +87,8 @@ pub struct GpuGenesisGenResult {
     pub generated_tokens: Vec<u32>,
     pub prompt_nll_sum: f64,
     pub prompt_nll_count: usize,
+    pub ttft_ms: f64,
+    pub decode_tok_s: f64,
     pub state: GpuGenesisState,
 }
 
@@ -98,10 +108,13 @@ enum WorkerCmd {
         max_new_tokens: usize,
         temperature: f32,
         top_p: f32,
+        repetition_penalty: f32,
         seed: u64,
         plasticity: bool,
         episodic_cache: bool,
         record_episodic: bool,
+        compute_prompt_nll: bool,
+        return_updated_state: bool,
         eos_ids: Vec<u32>,
         reply: mpsc::Sender<Result<GpuGenesisGenResult, RuntimeError>>,
     },
@@ -303,6 +316,43 @@ impl GpuGenesisHandle {
         record_episodic: bool,
         eos_ids: &[u32],
     ) -> Result<GpuGenesisGenResult, RuntimeError> {
+        self.generate_with_options(
+            prompt_tokens,
+            state,
+            max_new_tokens,
+            temperature,
+            top_p,
+            1.0,
+            seed,
+            plasticity,
+            episodic_cache,
+            record_episodic,
+            true,
+            true,
+            eos_ids,
+        )
+    }
+
+    /// Autoregressive CUDA-Graphed GPU generation with full Copilot controls (`repetition_penalty`,
+    /// optional `compute_prompt_nll = false` for `< 35 ms` warm FIM TTFT, and
+    /// `return_updated_state = false` to skip unnecessary `7.7 MiB` D2H on read-only FIM queries).
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_with_options(
+        &self,
+        prompt_tokens: &[u32],
+        state: GpuGenesisState,
+        max_new_tokens: usize,
+        temperature: f32,
+        top_p: f32,
+        repetition_penalty: f32,
+        seed: u64,
+        plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
+        compute_prompt_nll: bool,
+        return_updated_state: bool,
+        eos_ids: &[u32],
+    ) -> Result<GpuGenesisGenResult, RuntimeError> {
         let (reply_tx, reply_rx) = mpsc::channel();
         {
             let guard = self.tx.lock().map_err(|_| {
@@ -315,10 +365,13 @@ impl GpuGenesisHandle {
                     max_new_tokens,
                     temperature,
                     top_p,
+                    repetition_penalty,
                     seed,
                     plasticity,
                     episodic_cache,
                     record_episodic,
+                    compute_prompt_nll,
+                    return_updated_state,
                     eos_ids: eos_ids.to_vec(),
                     reply: reply_tx,
                 })
@@ -436,6 +489,7 @@ struct GpuGenesisWorker {
     d_h_bot: DeviceBuffer,
     d_h_bot_f16: DeviceBuffer,
     d_logits: DeviceBuffer,
+    m1: RefCell<Option<GpuGenesisM1Engine>>,
 }
 
 fn load_tensor_opt_rt(
@@ -626,6 +680,8 @@ impl GpuGenesisWorker {
         let d_ffn = cfg.intermediate_size.max(d);
         let mut vram_bytes: u64 = 0;
 
+        let mut m1_up_cpu: Option<Vec<f32>> = None;
+        let mut m1_lm_cpu: Option<Vec<f32>> = None;
         let embed = if let (Some(tok_ent), Some(up_ent)) = (
             stpk.entries.get("model.embed_tokens.tok_weight"),
             stpk.entries.get("model.embed_tokens.up_weight"),
@@ -643,6 +699,7 @@ impl GpuGenesisWorker {
             let up_f16 = upload_f16_row_major(&session, &up_cpu, &mut vram_bytes)?;
             let up_t_f16 =
                 upload_transposed_f16_padded(&session, &up_cpu, d, d_emb, d, &mut vram_bytes)?;
+            m1_up_cpu = Some(up_cpu);
             GpuEmbed::Factorized {
                 d_emb,
                 tok_cpu,
@@ -671,6 +728,7 @@ impl GpuGenesisWorker {
             );
             let lm_head_t_f16 =
                 upload_transposed_f16_padded(&session, &lm_cpu, v, d, v_pad, &mut vram_bytes)?;
+            m1_lm_cpu = Some(lm_cpu);
             GpuEmbed::Dense {
                 embed_cpu,
                 lm_head_t_f16,
@@ -682,6 +740,16 @@ impl GpuGenesisWorker {
             .unwrap_or_else(|| vec![1.0_f32; d]);
         let norm_f_w = upload_f32(&session, &norm_f_cpu, &mut vram_bytes)?;
 
+        struct TempM1LayerCpu {
+            q_cpu: Option<Vec<f32>>,
+            k_cpu: Vec<f32>,
+            v_cpu: Vec<f32>,
+            o_cpu: Vec<f32>,
+            gate_cpu: Vec<f32>,
+            up_cpu: Vec<f32>,
+            down_cpu: Vec<f32>,
+        }
+        let mut m1_layer_cpus: Vec<TempM1LayerCpu> = Vec::with_capacity(n_layers);
         let mut layers = Vec::with_capacity(n_layers);
         let mut is_v2 = false;
         for l in 0..n_layers {
@@ -755,7 +823,7 @@ impl GpuGenesisWorker {
                 8711 + l as u64 * 17,
             );
             let k_t_f16 = upload_transposed_f16_padded(&session, &k_cpu, d, d, d, &mut vram_bytes)?;
-            let q_t_f16 = if is_rec_layer {
+            let (q_cpu_opt, q_t_f16) = if is_rec_layer {
                 let qc = load_tensor_or_det_rt(
                     stpk,
                     &[format!("model.layers.{l}.rec.q_proj.weight")],
@@ -763,29 +831,20 @@ impl GpuGenesisWorker {
                     d,
                     8710 + l as u64 * 17,
                 );
-                Some(upload_transposed_f16_padded(
-                    &session,
-                    &qc,
-                    d,
-                    d,
-                    d,
-                    &mut vram_bytes,
-                )?)
+                let qt = upload_transposed_f16_padded(&session, &qc, d, d, d, &mut vram_bytes)?;
+                (Some(qc), Some(qt))
             } else if local_conv_w.is_some() {
                 match load_tensor_opt_rt(
                     stpk,
                     &[format!("model.layers.{l}.self_attn.q_proj.weight")],
                     d * d,
                 ) {
-                    Some(qc) => Some(upload_transposed_f16_padded(
-                        &session,
-                        &qc,
-                        d,
-                        d,
-                        d,
-                        &mut vram_bytes,
-                    )?),
-                    None => None,
+                    Some(qc) => {
+                        let qt =
+                            upload_transposed_f16_padded(&session, &qc, d, d, d, &mut vram_bytes)?;
+                        (Some(qc), Some(qt))
+                    }
+                    None => (None, None),
                 }
             } else {
                 let qc = load_tensor_or_det_rt(
@@ -795,14 +854,8 @@ impl GpuGenesisWorker {
                     d,
                     8710 + l as u64 * 17,
                 );
-                Some(upload_transposed_f16_padded(
-                    &session,
-                    &qc,
-                    d,
-                    d,
-                    d,
-                    &mut vram_bytes,
-                )?)
+                let qt = upload_transposed_f16_padded(&session, &qc, d, d, d, &mut vram_bytes)?;
+                (Some(qc), Some(qt))
             };
             let v_cpu = load_tensor_or_det_rt(
                 stpk,
@@ -889,6 +942,15 @@ impl GpuGenesisWorker {
             let gate_w = upload_mat_auto_ternary(&session, &gate_cpu, d_ffn, d, &mut vram_bytes)?;
             let up_w = upload_mat_auto_ternary(&session, &up_cpu, d_ffn, d, &mut vram_bytes)?;
             let down_w = upload_mat_auto_ternary(&session, &down_cpu, d, d_ffn, &mut vram_bytes)?;
+            m1_layer_cpus.push(TempM1LayerCpu {
+                q_cpu: q_cpu_opt,
+                k_cpu,
+                v_cpu,
+                o_cpu,
+                gate_cpu,
+                up_cpu,
+                down_cpu,
+            });
 
             layers.push(GpuLayer {
                 norm1_w,
@@ -915,6 +977,7 @@ impl GpuGenesisWorker {
 
         // Optional Layer-2 0-VRAM Host-RAM Engram (`GENESIS-2`).
         let mut host_engram_bytes: u64 = 0;
+        let mut m1_engram_cpu: Option<(usize, usize, Vec<f32>, Vec<f32>)> = None;
         let engram = if cfg.engram_dim > 0
             && let Some(ep) = engram_path
             && ep.is_file()
@@ -969,8 +1032,10 @@ impl GpuGenesisWorker {
                 upload_transposed_f16_padded(&session, &proj_cpu, d, d_engram, d, &mut vram_bytes)?;
             let gate_t_f16 =
                 upload_transposed_f16_padded(&session, &gate_w_cpu, d, d, d, &mut vram_bytes)?;
+            let eng_layer_idx = cfg.engram_layer.min(n_layers.saturating_sub(1));
+            m1_engram_cpu = Some((eng_layer_idx, d_engram, proj_cpu, gate_w_cpu));
             Some(GpuHostEngram {
-                layer_idx: cfg.engram_layer.min(n_layers.saturating_sub(1)),
+                layer_idx: eng_layer_idx,
                 num_rows,
                 d_engram,
                 num_heads,
@@ -1026,6 +1091,82 @@ impl GpuGenesisWorker {
         let d_logits = alloc_scratch(max_t * v_pad * 4)?;
 
         let dual_timescale = cfg.model_type.to_ascii_lowercase().contains("genesis3");
+
+        // Build Milestone 95 whole-step CUDA-Graphed zero-sync M=1 GPU decoder!
+        let m1 = {
+            let embed_in = match (&embed, &m1_up_cpu, &m1_lm_cpu) {
+                (GpuEmbed::Factorized { d_emb, tok_cpu, .. }, Some(up_cpu), _) => {
+                    Some(EmbedInitInputs::Factorized {
+                        d_emb: *d_emb,
+                        tok_cpu,
+                        up_cpu,
+                    })
+                }
+                (GpuEmbed::Dense { .. }, _, Some(lm_cpu)) => {
+                    Some(EmbedInitInputs::Dense { lm_cpu })
+                }
+                _ => None,
+            };
+            let mut layer_ins: Vec<LayerInitInputs<'_>> = Vec::with_capacity(layers.len());
+            for (l, (gl, lc)) in layers.iter().zip(m1_layer_cpus.iter()).enumerate() {
+                layer_ins.push(LayerInitInputs {
+                    layer_idx: l,
+                    norm1_ptr: gl.norm1_w.as_device_ptr(),
+                    norm2_ptr: gl.norm2_w.as_device_ptr(),
+                    rec_g_w: gl.rec_g_w.as_deref(),
+                    rec_g_b: gl.rec_g_b.as_deref(),
+                    local_conv_w: gl.local_conv_w.as_deref(),
+                    local_conv_b: gl.local_conv_b.as_deref(),
+                    q_cpu: lc.q_cpu.as_deref(),
+                    k_cpu: &lc.k_cpu,
+                    v_cpu: &lc.v_cpu,
+                    o_cpu: &lc.o_cpu,
+                    eta_w: &gl.eta_w,
+                    eta_b: &gl.eta_b,
+                    lam_w: &gl.lam_w,
+                    lam_b: &gl.lam_b,
+                    ttt_norm_w: &gl.ttt_norm_w,
+                    ttt_norm_b: &gl.ttt_norm_b,
+                    gate_cpu: &lc.gate_cpu,
+                    up_cpu: &lc.up_cpu,
+                    down_cpu: &lc.down_cpu,
+                });
+            }
+            let eng_in = match (&engram, &m1_engram_cpu) {
+                (Some(eg), Some((l_idx, d_eng, pc, gc))) => Some(EngramInitInputs {
+                    layer_idx: *l_idx,
+                    d_engram: *d_eng,
+                    proj_cpu: pc,
+                    gate_w_cpu: gc,
+                    gate_b: &eg.gate_b,
+                }),
+                _ => None,
+            };
+            if let Some(ei) = embed_in {
+                GpuGenesisM1Engine::init(
+                    &session,
+                    stpk,
+                    &cfg,
+                    n_heads,
+                    d_ffn,
+                    dual_timescale,
+                    norm_f_w.as_device_ptr(),
+                    ei,
+                    &layer_ins,
+                    eng_in,
+                    &mut vram_bytes,
+                )
+                .ok()
+                .flatten()
+            } else {
+                None
+            }
+        };
+        drop(m1_layer_cpus);
+        drop(m1_engram_cpu);
+        drop(m1_up_cpu);
+        drop(m1_lm_cpu);
+
         Ok(Self {
             session,
             device_name,
@@ -1068,6 +1209,7 @@ impl GpuGenesisWorker {
             d_h_bot,
             d_h_bot_f16,
             d_logits,
+            m1: RefCell::new(m1),
         })
     }
 
@@ -1110,10 +1252,13 @@ impl GpuGenesisWorker {
                     max_new_tokens,
                     temperature,
                     top_p,
+                    repetition_penalty,
                     seed,
                     plasticity,
                     episodic_cache,
                     record_episodic,
+                    compute_prompt_nll,
+                    return_updated_state,
                     eos_ids,
                     reply,
                 } => {
@@ -1124,18 +1269,29 @@ impl GpuGenesisWorker {
                         max_new_tokens,
                         temperature,
                         top_p,
+                        repetition_penalty,
                         seed,
                         plasticity,
                         episodic_cache,
                         record_episodic,
+                        compute_prompt_nll,
+                        return_updated_state,
                         &eos_ids,
                     );
                     let _ = reply.send(out.map(
-                        |(generated_tokens, prompt_nll_sum, prompt_nll_count)| {
+                        |(
+                            generated_tokens,
+                            prompt_nll_sum,
+                            prompt_nll_count,
+                            ttft_ms,
+                            decode_tok_s,
+                        )| {
                             GpuGenesisGenResult {
                                 generated_tokens,
                                 prompt_nll_sum,
                                 prompt_nll_count,
+                                ttft_ms,
+                                decode_tok_s,
                                 state,
                             }
                         },
@@ -1143,6 +1299,57 @@ impl GpuGenesisWorker {
                 }
             }
         }
+    }
+
+    fn embed_row_for_token(&self, tok: u32) -> &[f32] {
+        let v = self.cfg.vocab_size;
+        let tid = (tok as usize) % v;
+        match &self.embed {
+            GpuEmbed::Factorized { d_emb, tok_cpu, .. } => {
+                &tok_cpu[tid * *d_emb..(tid + 1) * *d_emb]
+            }
+            GpuEmbed::Dense { embed_cpu, .. } => {
+                let d = self.cfg.hidden_size;
+                &embed_cpu[tid * d..(tid + 1) * d]
+            }
+        }
+    }
+
+    fn advance_m1_token_host_meta(
+        &self,
+        tok: u32,
+        state: &mut GpuGenesisState,
+        plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
+    ) -> [u32; 3] {
+        let d = self.cfg.hidden_size;
+        let mut hist_prev2 = 0u32;
+        let mut hist_prev1 = 0u32;
+        if !state.conv_state.is_empty() && state.conv_state[0].len() >= 4 * d + 2 {
+            hist_prev2 = state.conv_state[0][4 * d].to_bits();
+            hist_prev1 = state.conv_state[0][4 * d + 1].to_bits();
+        }
+        let hist = [hist_prev2, hist_prev1, tok];
+        if !state.conv_state.is_empty() && state.conv_state[0].len() >= 4 * d + 2 {
+            state.conv_state[0][4 * d] = f32::from_bits(hist_prev1);
+            state.conv_state[0][4 * d + 1] = f32::from_bits(tok);
+        }
+        let abs_pos = state.seq_len;
+        if plasticity && episodic_cache && record_episodic && abs_pos >= 3 {
+            record_episodic_token(
+                &mut state.episodic_ngrams,
+                state.episodic_ctx,
+                tok,
+                abs_pos >= 4,
+            );
+        }
+        state.episodic_ctx[0] = state.episodic_ctx[1];
+        state.episodic_ctx[1] = state.episodic_ctx[2];
+        state.episodic_ctx[2] = state.episodic_ctx[3];
+        state.episodic_ctx[3] = tok;
+        state.seq_len += 1;
+        hist
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1154,13 +1361,93 @@ impl GpuGenesisWorker {
         max_new_tokens: usize,
         temperature: f32,
         top_p: f32,
+        repetition_penalty: f32,
         seed: u64,
         plasticity: bool,
         episodic_cache: bool,
         record_episodic: bool,
+        compute_prompt_nll: bool,
+        return_updated_state: bool,
         eos_ids: &[u32],
-    ) -> Result<(Vec<u32>, f64, usize), RuntimeError> {
-        let (mut last_logits, prompt_nll_sum, prompt_nll_count) = if !prompt_tokens.is_empty() {
+    ) -> Result<(Vec<u32>, f64, usize, f64, f64), RuntimeError> {
+        let t_req = Instant::now();
+        let has_m1 = self.m1.borrow().is_some();
+        let use_episodic = plasticity && episodic_cache;
+        let greedy_gpu_fast =
+            temperature <= 1e-4 && !use_episodic && repetition_penalty <= 1.0 + 1e-6;
+        let use_gpu_fast_prefill = has_m1 && !compute_prompt_nll && !prompt_tokens.is_empty();
+
+        let mut recent_tokens: Vec<u32> =
+            prompt_tokens.iter().rev().take(64).rev().copied().collect();
+        let mut states_on_gpu = false;
+        let mut fast_next_tok: Option<u32> = None;
+
+        let (mut last_logits, prompt_nll_sum, prompt_nll_count) = if use_gpu_fast_prefill {
+            let mut m1_guard = self.m1.borrow_mut();
+            let Some(m1) = m1_guard.as_mut() else {
+                return Err(RuntimeError::InvalidArgument(
+                    "M1 engine missing".to_owned(),
+                ));
+            };
+            m1.upload_states_cached(&self.session, state)?;
+            states_on_gpu = true;
+            let want_logits = !greedy_gpu_fast;
+            let (arg_tok, l_opt) = if prompt_tokens.len() <= 2 {
+                let n_p = prompt_tokens.len();
+                let mut embed_rows: Vec<&[f32]> = Vec::with_capacity(n_p);
+                let mut histories: Vec<[u32; 3]> = Vec::with_capacity(n_p);
+                let mut plastic_flags: Vec<bool> = Vec::with_capacity(n_p);
+                for &ptok in prompt_tokens {
+                    let plastic_this = plasticity && (!self.is_v2 || state.seq_len > 0);
+                    let hist = self.advance_m1_token_host_meta(
+                        ptok,
+                        state,
+                        plasticity,
+                        episodic_cache,
+                        record_episodic,
+                    );
+                    embed_rows.push(self.embed_row_for_token(ptok));
+                    histories.push(hist);
+                    plastic_flags.push(plastic_this);
+                }
+                let eng_arg = self.engram.as_ref().map(|e| EngramHostBatch {
+                    rows_f16: e.rows_f16.as_slice(),
+                    num_rows: e.num_rows,
+                    d_engram: e.d_engram,
+                    num_heads: e.num_heads,
+                    histories: histories.as_slice(),
+                });
+                m1.prefill_tokens_m1(
+                    &self.session,
+                    ops,
+                    &embed_rows,
+                    eng_arg,
+                    &plastic_flags,
+                    want_logits,
+                )?
+            } else {
+                self.prefill_batched_zero_sync(
+                    ops,
+                    m1,
+                    prompt_tokens,
+                    state,
+                    plasticity,
+                    episodic_cache,
+                    record_episodic,
+                    want_logits,
+                )?
+            };
+            let out_logits = if let Some(mut lv) = l_opt {
+                if use_episodic && !state.episodic_ngrams.is_empty() {
+                    blend_episodic_logits(&state.episodic_ngrams, state.episodic_ctx, &mut lv);
+                }
+                lv
+            } else {
+                fast_next_tok = Some(arg_tok);
+                state.logits.clone()
+            };
+            (out_logits, 0.0, 0)
+        } else if !prompt_tokens.is_empty() {
             self.run_tokens(
                 ops,
                 prompt_tokens,
@@ -1168,34 +1455,903 @@ impl GpuGenesisWorker {
                 plasticity,
                 episodic_cache,
                 record_episodic,
-                true,
+                compute_prompt_nll,
             )?
         } else {
             (state.logits.clone(), 0.0, 0)
         };
 
         let mut generated = Vec::with_capacity(max_new_tokens);
-        for step in 0..max_new_tokens {
-            let nxt = sample_logits(&last_logits, temperature, top_p, seed ^ (step as u64));
-            if eos_ids.contains(&nxt) {
-                break;
+        let mut ttft_ms = 0.0_f64;
+        let mut decode_start: Option<Instant> = None;
+
+        let mut decode_elapsed_s = 0.0_f64;
+
+        if has_m1 && max_new_tokens > 0 {
+            let mut m1_guard = self.m1.borrow_mut();
+            let Some(m1) = m1_guard.as_mut() else {
+                return Err(RuntimeError::InvalidArgument(
+                    "M1 engine missing".to_owned(),
+                ));
+            };
+            for step in 0..max_new_tokens {
+                let nxt = if let Some(t) = fast_next_tok.take() {
+                    t
+                } else {
+                    if repetition_penalty > 1.0 + 1e-6 && !recent_tokens.is_empty() {
+                        apply_repetition_penalty(
+                            &mut last_logits,
+                            &recent_tokens,
+                            repetition_penalty,
+                        );
+                    }
+                    sample_logits(&last_logits, temperature, top_p, seed ^ (step as u64))
+                };
+                if step == 0 {
+                    ttft_ms = t_req.elapsed().as_secs_f64() * 1000.0;
+                    decode_start = Some(Instant::now());
+                }
+                if eos_ids.contains(&nxt) {
+                    break;
+                }
+                generated.push(nxt);
+                if recent_tokens.len() >= 64 {
+                    recent_tokens.remove(0);
+                }
+                recent_tokens.push(nxt);
+
+                if step + 1 < max_new_tokens {
+                    if !states_on_gpu {
+                        m1.upload_states_cached(&self.session, state)?;
+                        states_on_gpu = true;
+                    }
+                    let plastic_this = plasticity && (!self.is_v2 || state.seq_len > 0);
+                    let hist = self.advance_m1_token_host_meta(
+                        nxt,
+                        state,
+                        plasticity,
+                        episodic_cache,
+                        record_episodic,
+                    );
+                    let eng_arg = self.engram.as_ref().map(|e| EngramHostStep {
+                        rows_f16: e.rows_f16.as_slice(),
+                        num_rows: e.num_rows,
+                        d_engram: e.d_engram,
+                        num_heads: e.num_heads,
+                        hist,
+                    });
+                    let want_logits = !greedy_gpu_fast;
+                    let (arg_tok, l_opt) = m1.step_token_m1(
+                        &self.session,
+                        ops,
+                        self.embed_row_for_token(nxt),
+                        eng_arg,
+                        plastic_this,
+                        want_logits,
+                    )?;
+                    if let Some(mut lv) = l_opt {
+                        if use_episodic && !state.episodic_ngrams.is_empty() {
+                            blend_episodic_logits(
+                                &state.episodic_ngrams,
+                                state.episodic_ctx,
+                                &mut lv,
+                            );
+                        }
+                        last_logits = lv;
+                    } else {
+                        fast_next_tok = Some(arg_tok);
+                    }
+                }
             }
-            generated.push(nxt);
-            if step + 1 < max_new_tokens {
-                let (logits_next, _, _) = self.run_tokens(
-                    ops,
-                    &[nxt],
+            if let Some(ts) = decode_start {
+                decode_elapsed_s = ts.elapsed().as_secs_f64();
+            }
+            if states_on_gpu && return_updated_state {
+                m1.download_states(state)?;
+            }
+        } else {
+            for step in 0..max_new_tokens {
+                if repetition_penalty > 1.0 + 1e-6 && !recent_tokens.is_empty() {
+                    apply_repetition_penalty(&mut last_logits, &recent_tokens, repetition_penalty);
+                }
+                let nxt = sample_logits(&last_logits, temperature, top_p, seed ^ (step as u64));
+                if step == 0 {
+                    ttft_ms = t_req.elapsed().as_secs_f64() * 1000.0;
+                    decode_start = Some(Instant::now());
+                }
+                if eos_ids.contains(&nxt) {
+                    break;
+                }
+                generated.push(nxt);
+                if recent_tokens.len() >= 64 {
+                    recent_tokens.remove(0);
+                }
+                recent_tokens.push(nxt);
+                if step + 1 < max_new_tokens {
+                    let (logits_next, _, _) = self.run_tokens(
+                        ops,
+                        &[nxt],
+                        state,
+                        plasticity,
+                        episodic_cache,
+                        record_episodic,
+                        false,
+                    )?;
+                    last_logits = logits_next;
+                }
+            }
+            if let Some(ts) = decode_start {
+                decode_elapsed_s = ts.elapsed().as_secs_f64();
+            }
+        }
+        if ttft_ms <= 0.0 {
+            ttft_ms = t_req.elapsed().as_secs_f64() * 1000.0;
+        }
+        let decode_tokens = generated.len().saturating_sub(1);
+        let decode_tok_s = if decode_tokens > 0 && decode_elapsed_s > 1e-9 {
+            (decode_tokens as f64) / decode_elapsed_s
+        } else {
+            0.0
+        };
+        state.logits = last_logits;
+        Ok((
+            generated,
+            prompt_nll_sum,
+            prompt_nll_count,
+            ttft_ms,
+            decode_tok_s,
+        ))
+    }
+
+    /// Milestone 95: Zero-sync batched GPU Tensor Core prefill for prompts of arbitrary length.
+    ///
+    /// Executes all 24 layers on GPU (`m1.stream`) with ZERO intermediate `session.synchronize()`
+    /// calls and ZERO intermediate PCIe state transfers, keeping `m1.d_ssm_states`/`d_conv_states`
+    /// updated in place on GPU for instant CUDA-Graphed `M = 1` decode!
+    #[allow(clippy::too_many_arguments)]
+    fn prefill_batched_zero_sync(
+        &self,
+        ops: &GpuKernelLib<'_>,
+        m1: &mut GpuGenesisM1Engine,
+        tokens: &[u32],
+        state: &mut GpuGenesisState,
+        plasticity: bool,
+        episodic_cache: bool,
+        record_episodic: bool,
+        want_logits: bool,
+    ) -> Result<(u32, Option<Vec<f32>>), RuntimeError> {
+        let d = self.cfg.hidden_size;
+        let v = self.cfg.vocab_size;
+        let h = self.n_heads;
+        let f = self.d_ffn;
+        let eps = self.cfg.rms_norm_eps.max(1e-6);
+        let res_scale = 1.0_f32 / ((2 * self.layers.len().max(1)) as f32).sqrt();
+        let eta_fast = if self.cfg.eta_max_fast > 0.0 {
+            self.cfg.eta_max_fast
+        } else {
+            GENESIS_ETA_MAX_V2
+        };
+        let eta_slow = if self.cfg.eta_max_slow > 0.0 {
+            self.cfg.eta_max_slow
+        } else {
+            GENESIS_ETA_MAX_SLOW_V3
+        };
+
+        let raw_stream = m1.stream.raw();
+        let mut offset = 0usize;
+        while offset < tokens.len() {
+            let end = (offset + MAX_CHUNK_TOKENS).min(tokens.len());
+            let chunk = &tokens[offset..end];
+            let t = chunk.len();
+            let base_pos = state.seq_len;
+            let b_ttt_use: usize = if t >= 16 { 16 } else { 1 };
+            if offset > 0 {
+                m1.stream.synchronize()?;
+            }
+
+            // Advance host-side token history & episodic n-grams while building Host Engram lookup.
+            let mut histories = Vec::with_capacity(t);
+            for &tok in chunk {
+                histories.push(self.advance_m1_token_host_meta(
+                    tok,
                     state,
                     plasticity,
                     episodic_cache,
                     record_episodic,
-                    false,
-                )?;
-                last_logits = logits_next;
+                ));
             }
+            if let Some(eng) = &self.engram {
+                let mut gathered_f16 = vec![0u8; t * eng.d_engram * 2];
+                let mut acc = vec![0.0_f32; eng.d_engram];
+                for (ti, &hist) in histories.iter().enumerate() {
+                    acc.fill(0.0);
+                    let rids = engram_row_indices_n(hist, eng.num_rows, eng.num_heads);
+                    for &rid in &rids {
+                        let base = (rid as usize) * eng.d_engram;
+                        for (j, slot) in acc.iter_mut().enumerate().take(eng.d_engram) {
+                            *slot += f16_bits_to_f32(eng.rows_f16[base + j]);
+                        }
+                    }
+                    let inv_h = 1.0_f32 / (rids.len().max(1) as f32);
+                    for (j, &val) in acc.iter().enumerate().take(eng.d_engram) {
+                        let b = f32_to_f16_bits(val * inv_h).to_le_bytes();
+                        let dst = (ti * eng.d_engram + j) * 2;
+                        gathered_f16[dst] = b[0];
+                        gathered_f16[dst + 1] = b[1];
+                    }
+                }
+                self.d_eng_in_f16.copy_from_host_u8(&gathered_f16)?;
+            }
+
+            // Upload token embeddings (small `[T, d_emb]` FP16 or `[T, d]` FP32).
+            match &self.embed {
+                GpuEmbed::Factorized { d_emb, tok_cpu, .. } => {
+                    let mut e_bot_f16 = Vec::with_capacity(t * *d_emb * 2);
+                    for &tok in chunk {
+                        let tid = (tok as usize) % v;
+                        let row = &tok_cpu[tid * *d_emb..(tid + 1) * *d_emb];
+                        for &val in row {
+                            e_bot_f16.extend_from_slice(&f32_to_f16_bits(val).to_le_bytes());
+                        }
+                    }
+                    self.d_a_f16.copy_from_host_u8(&e_bot_f16)?;
+                }
+                GpuEmbed::Dense { embed_cpu, .. } => {
+                    let mut host = vec![0.0_f32; t * d];
+                    for (ti, &tok) in chunk.iter().enumerate() {
+                        let tid = (tok as usize) % v;
+                        host[ti * d..(ti + 1) * d]
+                            .copy_from_slice(&embed_cpu[tid * d..(tid + 1) * d]);
+                    }
+                    self.d_tok_emb.copy_from_host_f32(&host)?;
+                }
+            }
+
+            ops.set_active_stream(raw_stream);
+            let chunk_res = (|| -> Result<(), RuntimeError> {
+                if let GpuEmbed::Factorized {
+                    d_emb, up_t_f16, ..
+                } = &self.embed
+                {
+                    ops.gemm_tc_splitk_async(
+                        &self.d_a_f16,
+                        up_t_f16,
+                        0,
+                        0,
+                        None,
+                        &self.d_tok_emb,
+                        t as u32,
+                        *d_emb as u32,
+                        d as u32,
+                        1,
+                        0,
+                    )?;
+                }
+                // SAFETY: `d_x` and `d_tok_emb` are both >= `t * d * 4` bytes.
+                unsafe {
+                    self.session.copy_dtod_async(
+                        self.d_x.as_device_ptr(),
+                        self.d_tok_emb.as_device_ptr(),
+                        t * d * 4,
+                        raw_stream,
+                    )?;
+                }
+
+                let td_u32 = (t * d) as u32;
+                let tf_u32 = (t * f) as u32;
+                let d_u32 = d as u32;
+                let t_u32 = t as u32;
+                let f_u32 = f as u32;
+
+                for l in 0..self.layers.len() {
+                    // Layer-2 0-VRAM Host Engram fusion on GPU (0 syncs!).
+                    if let (Some(eng), Some(m1_eng)) = (&self.engram, &m1.engram)
+                        && l == eng.layer_idx
+                    {
+                        ops.f32_to_half(&self.d_x, &self.d_a_f16, td_u32)?;
+                        ops.gemm_tc_splitk_async(
+                            &self.d_eng_in_f16,
+                            &eng.proj_t_f16,
+                            0,
+                            0,
+                            None,
+                            &self.d_eng_proj,
+                            t_u32,
+                            eng.d_engram as u32,
+                            d_u32,
+                            1,
+                            0,
+                        )?;
+                        ops.gemm_tc_splitk_async(
+                            &self.d_a_f16,
+                            &eng.gate_t_f16,
+                            0,
+                            0,
+                            None,
+                            &self.d_eng_gate,
+                            t_u32,
+                            d_u32,
+                            d_u32,
+                            1,
+                            0,
+                        )?;
+                        let mut px = self.d_x.as_device_ptr();
+                        let mut pp = self.d_eng_proj.as_device_ptr();
+                        let mut pg = self.d_eng_gate.as_device_ptr();
+                        let mut pb = m1_eng.gate_b.as_device_ptr();
+                        let mut tot = td_u32;
+                        let mut du = d_u32;
+                        let mut args: [*mut c_void; 6] = [
+                            (&mut px as *mut CuDevicePtr).cast(),
+                            (&mut pp as *mut CuDevicePtr).cast(),
+                            (&mut pg as *mut CuDevicePtr).cast(),
+                            (&mut pb as *mut CuDevicePtr).cast(),
+                            (&mut tot as *mut u32).cast(),
+                            (&mut du as *mut u32).cast(),
+                        ];
+                        m1.launch_on(
+                            &self.session,
+                            raw_stream,
+                            "strata_rt_genesis_engram_add_batched",
+                            (td_u32.div_ceil(256), 1, 1),
+                            (256, 1, 1),
+                            &mut args,
+                        )?;
+                    }
+
+                    ops.rmsnorm_fwd(
+                        &self.d_x,
+                        &self.layers[l].norm1_w,
+                        &self.d_norm,
+                        &self.d_rrms,
+                        t_u32,
+                        d_u32,
+                        eps,
+                    )?;
+
+                    let m1_layer = &m1.layers[l];
+                    if let (Some(gw_d), Some(gb_d)) = (&m1_layer.rec_g_w, &m1_layer.rec_g_b) {
+                        let h_rec = d / 64;
+                        ops.f32_to_half(&self.d_norm, &self.d_a_f16, td_u32)?;
+                        let q_w = self.layers[l]
+                            .q_t_f16
+                            .as_ref()
+                            .unwrap_or(&self.layers[l].k_t_f16);
+                        ops.gemm_tc_splitk_async(
+                            &self.d_a_f16,
+                            q_w,
+                            0,
+                            0,
+                            None,
+                            &self.d_q_proj,
+                            t_u32,
+                            d_u32,
+                            d_u32,
+                            1,
+                            0,
+                        )?;
+                        ops.gemm_tc_splitk_async(
+                            &self.d_a_f16,
+                            &self.layers[l].k_t_f16,
+                            0,
+                            0,
+                            None,
+                            &self.d_k_proj,
+                            t_u32,
+                            d_u32,
+                            d_u32,
+                            1,
+                            0,
+                        )?;
+                        ops.gemm_tc_splitk_async(
+                            &self.d_a_f16,
+                            &self.layers[l].v_t_f16,
+                            0,
+                            0,
+                            None,
+                            &self.d_v_proj,
+                            t_u32,
+                            d_u32,
+                            d_u32,
+                            1,
+                            0,
+                        )?;
+                        let mut p_n1 = self.d_norm.as_device_ptr();
+                        let mut p_qi = self.d_q_proj.as_device_ptr();
+                        let mut p_ki = self.d_k_proj.as_device_ptr();
+                        let mut p_vi = self.d_v_proj.as_device_ptr();
+                        let mut p_gw = gw_d.as_device_ptr();
+                        let mut p_gb = gb_d.as_device_ptr();
+                        let mut p_qo = self.d_ttt_q.as_device_ptr();
+                        let mut p_ko = self.d_ttt_k.as_device_ptr();
+                        let mut p_vo = self.d_ttt_v.as_device_ptr();
+                        let mut p_go = self.d_ttt_eta.as_device_ptr();
+                        let mut tu = t_u32;
+                        let mut du = d_u32;
+                        let mut rp_args: [*mut c_void; 12] = [
+                            (&mut p_n1 as *mut CuDevicePtr).cast(),
+                            (&mut p_qi as *mut CuDevicePtr).cast(),
+                            (&mut p_ki as *mut CuDevicePtr).cast(),
+                            (&mut p_vi as *mut CuDevicePtr).cast(),
+                            (&mut p_gw as *mut CuDevicePtr).cast(),
+                            (&mut p_gb as *mut CuDevicePtr).cast(),
+                            (&mut p_qo as *mut CuDevicePtr).cast(),
+                            (&mut p_ko as *mut CuDevicePtr).cast(),
+                            (&mut p_vo as *mut CuDevicePtr).cast(),
+                            (&mut p_go as *mut CuDevicePtr).cast(),
+                            (&mut tu as *mut u32).cast(),
+                            (&mut du as *mut u32).cast(),
+                        ];
+                        m1.launch_on(
+                            &self.session,
+                            raw_stream,
+                            "strata_rt_genesis_rec_prep_batched",
+                            (h_rec as u32, t_u32, 1),
+                            (64, 1, 1),
+                            &mut rp_args,
+                        )?;
+                        ops.gated_recurrence_fwd_async(
+                            &self.d_ttt_q,
+                            &self.d_ttt_k,
+                            &self.d_ttt_v,
+                            &self.d_ttt_eta,
+                            m1.d_ssm_states[l].as_device_ptr(),
+                            &self.d_ttt_out,
+                            0,
+                            m1.d_ttt_st_tmp.as_device_ptr(),
+                            1,
+                            h_rec as u32,
+                            t_u32,
+                            64,
+                            t >= 32,
+                        )?;
+                        // SAFETY: `d_ttt_st_tmp` >= `ssm_byte_lens[l]`.
+                        unsafe {
+                            self.session.copy_dtod_async(
+                                m1.d_ssm_states[l].as_device_ptr(),
+                                m1.d_ttt_st_tmp.as_device_ptr(),
+                                m1.ssm_byte_lens[l],
+                                raw_stream,
+                            )?;
+                        }
+                        let mut p_src = self.d_ttt_out.as_device_ptr();
+                        let mut p_dst = self.d_norm.as_device_ptr();
+                        let mut hr = h_rec as u32;
+                        let mut tu2 = t_u32;
+                        let mut hd64 = 64u32;
+                        let mut tr_args: [*mut c_void; 5] = [
+                            (&mut p_src as *mut CuDevicePtr).cast(),
+                            (&mut p_dst as *mut CuDevicePtr).cast(),
+                            (&mut hr as *mut u32).cast(),
+                            (&mut tu2 as *mut u32).cast(),
+                            (&mut hd64 as *mut u32).cast(),
+                        ];
+                        m1.launch_on(
+                            &self.session,
+                            raw_stream,
+                            "strata_rt_genesis_htd_to_td",
+                            (td_u32.div_ceil(256), 1, 1),
+                            (256, 1, 1),
+                            &mut tr_args,
+                        )?;
+                    } else {
+                        let is_v2_layer = m1_layer.local_conv_w.is_some();
+                        let (hmix_buf, ksrc_buf, vsrc_buf) = if let (Some(cw_d), Some(cb_d)) =
+                            (&m1_layer.local_conv_w, &m1_layer.local_conv_b)
+                        {
+                            let mut p_n1 = self.d_norm.as_device_ptr();
+                            let mut p_te = self.d_tok_emb.as_device_ptr();
+                            let mut p_cw = cw_d.as_device_ptr();
+                            let mut p_cb = cb_d.as_device_ptr();
+                            let mut p_cs = m1.d_conv_states[l].as_device_ptr();
+                            let mut p_hm = self.d_o_out.as_device_ptr();
+                            let mut p_ks = self.d_eng_proj.as_device_ptr();
+                            let mut p_vs = self.d_eng_gate.as_device_ptr();
+                            let mut tu = t_u32;
+                            let mut du = d_u32;
+                            let mut bt = b_ttt_use as u32;
+                            let mut cv_args: [*mut c_void; 11] = [
+                                (&mut p_n1 as *mut CuDevicePtr).cast(),
+                                (&mut p_te as *mut CuDevicePtr).cast(),
+                                (&mut p_cw as *mut CuDevicePtr).cast(),
+                                (&mut p_cb as *mut CuDevicePtr).cast(),
+                                (&mut p_cs as *mut CuDevicePtr).cast(),
+                                (&mut p_hm as *mut CuDevicePtr).cast(),
+                                (&mut p_ks as *mut CuDevicePtr).cast(),
+                                (&mut p_vs as *mut CuDevicePtr).cast(),
+                                (&mut tu as *mut u32).cast(),
+                                (&mut du as *mut u32).cast(),
+                                (&mut bt as *mut u32).cast(),
+                            ];
+                            m1.launch_on(
+                                &self.session,
+                                raw_stream,
+                                "strata_rt_genesis_conv1d_batched",
+                                (d_u32.div_ceil(256), 1, 1),
+                                (256, 1, 1),
+                                &mut cv_args,
+                            )?;
+                            (&self.d_o_out, &self.d_eng_proj, &self.d_eng_gate)
+                        } else {
+                            (&self.d_norm, &self.d_norm, &self.d_tok_emb)
+                        };
+
+                        ops.f32_to_half(hmix_buf, &self.d_a_f16, td_u32)?;
+                        let q_w = self.layers[l]
+                            .q_t_f16
+                            .as_ref()
+                            .unwrap_or(&self.layers[l].k_t_f16);
+                        ops.gemm_tc_splitk_async(
+                            &self.d_a_f16,
+                            q_w,
+                            0,
+                            0,
+                            None,
+                            &self.d_q_proj,
+                            t_u32,
+                            d_u32,
+                            d_u32,
+                            1,
+                            0,
+                        )?;
+                        if plasticity {
+                            ops.f32_to_half(ksrc_buf, &self.d_b_f16, td_u32)?;
+                            ops.gemm_tc_splitk_async(
+                                &self.d_b_f16,
+                                &self.layers[l].k_t_f16,
+                                0,
+                                0,
+                                None,
+                                &self.d_k_proj,
+                                t_u32,
+                                d_u32,
+                                d_u32,
+                                1,
+                                0,
+                            )?;
+                            ops.f32_to_half(vsrc_buf, &self.d_b_f16, td_u32)?;
+                            ops.gemm_tc_splitk_async(
+                                &self.d_b_f16,
+                                &self.layers[l].v_t_f16,
+                                0,
+                                0,
+                                None,
+                                &self.d_v_proj,
+                                t_u32,
+                                d_u32,
+                                d_u32,
+                                1,
+                                0,
+                            )?;
+                        }
+                        let mut p_qp = self.d_q_proj.as_device_ptr();
+                        let mut p_kp = self.d_k_proj.as_device_ptr();
+                        let mut p_vp = self.d_v_proj.as_device_ptr();
+                        let mut p_hm = hmix_buf.as_device_ptr();
+                        let mut p_ew = m1_layer.eta_w.as_device_ptr();
+                        let mut p_eb = m1_layer.eta_b.as_device_ptr();
+                        let mut p_lw = m1_layer.lam_w.as_device_ptr();
+                        let mut p_lb = m1_layer.lam_b.as_device_ptr();
+                        let mut p_tq = self.d_ttt_q.as_device_ptr();
+                        let mut p_tk = self.d_ttt_k.as_device_ptr();
+                        let mut p_tv = self.d_ttt_v.as_device_ptr();
+                        let mut p_te = self.d_ttt_eta.as_device_ptr();
+                        let mut p_tl = self.d_ttt_lam.as_device_ptr();
+                        let mut tu = t_u32;
+                        let mut du = d_u32;
+                        let mut bp = base_pos as u32;
+                        let mut bt = b_ttt_use as u32;
+                        let mut fl = u32::from(plasticity)
+                            | (u32::from(is_v2_layer) << 1)
+                            | (u32::from(self.dual_timescale) << 2);
+                        let mut ef = eta_fast;
+                        let mut es = eta_slow;
+                        let mut tp_args: [*mut c_void; 20] = [
+                            (&mut p_qp as *mut CuDevicePtr).cast(),
+                            (&mut p_kp as *mut CuDevicePtr).cast(),
+                            (&mut p_vp as *mut CuDevicePtr).cast(),
+                            (&mut p_hm as *mut CuDevicePtr).cast(),
+                            (&mut p_ew as *mut CuDevicePtr).cast(),
+                            (&mut p_eb as *mut CuDevicePtr).cast(),
+                            (&mut p_lw as *mut CuDevicePtr).cast(),
+                            (&mut p_lb as *mut CuDevicePtr).cast(),
+                            (&mut p_tq as *mut CuDevicePtr).cast(),
+                            (&mut p_tk as *mut CuDevicePtr).cast(),
+                            (&mut p_tv as *mut CuDevicePtr).cast(),
+                            (&mut p_te as *mut CuDevicePtr).cast(),
+                            (&mut p_tl as *mut CuDevicePtr).cast(),
+                            (&mut tu as *mut u32).cast(),
+                            (&mut du as *mut u32).cast(),
+                            (&mut bp as *mut u32).cast(),
+                            (&mut bt as *mut u32).cast(),
+                            (&mut fl as *mut u32).cast(),
+                            (&mut ef as *mut f32).cast(),
+                            (&mut es as *mut f32).cast(),
+                        ];
+                        m1.launch_on(
+                            &self.session,
+                            raw_stream,
+                            "strata_rt_genesis_ttt_prep_batched",
+                            (h as u32, t_u32, 1),
+                            (32, 1, 1),
+                            &mut tp_args,
+                        )?;
+                        let st_out_ptr = if plasticity {
+                            m1.d_ttt_st_tmp.as_device_ptr()
+                        } else {
+                            0
+                        };
+                        ops.ttt_plastic_fwd_d32_async(
+                            &self.d_ttt_q,
+                            &self.d_ttt_k,
+                            &self.d_ttt_v,
+                            &self.d_ttt_eta,
+                            &self.d_ttt_lam,
+                            &m1.d_ssm_states[l],
+                            &self.d_ttt_out,
+                            st_out_ptr,
+                            0,
+                            h as u32,
+                            t_u32,
+                            b_ttt_use as u32,
+                            0,
+                            1,
+                            GENESIS_MU,
+                            GENESIS_ERR_CLIP_C,
+                            GENESIS_SURP_GAMMA,
+                            GENESIS_SURP_BETA,
+                            GENESIS_SPEC_RHO,
+                            GENESIS_ANCHOR_KAPPA,
+                        )?;
+                        if plasticity {
+                            // SAFETY: `d_ttt_st_tmp` matches `ssm_byte_lens[l]`.
+                            unsafe {
+                                self.session.copy_dtod_async(
+                                    m1.d_ssm_states[l].as_device_ptr(),
+                                    m1.d_ttt_st_tmp.as_device_ptr(),
+                                    m1.ssm_byte_lens[l],
+                                    raw_stream,
+                                )?;
+                            }
+                        }
+                        let mut p_src = self.d_ttt_out.as_device_ptr();
+                        let mut p_nw = m1_layer.ttt_norm_w.as_device_ptr();
+                        let mut p_nb = m1_layer.ttt_norm_b.as_device_ptr();
+                        let mut p_dst = self.d_norm.as_device_ptr();
+                        let mut hu = h as u32;
+                        let mut tu2 = t_u32;
+                        let mut ln_args: [*mut c_void; 6] = [
+                            (&mut p_src as *mut CuDevicePtr).cast(),
+                            (&mut p_nw as *mut CuDevicePtr).cast(),
+                            (&mut p_nb as *mut CuDevicePtr).cast(),
+                            (&mut p_dst as *mut CuDevicePtr).cast(),
+                            (&mut hu as *mut u32).cast(),
+                            (&mut tu2 as *mut u32).cast(),
+                        ];
+                        m1.launch_on(
+                            &self.session,
+                            raw_stream,
+                            "strata_rt_genesis_ln32_transpose_batched",
+                            (h as u32, t_u32, 1),
+                            (32, 1, 1),
+                            &mut ln_args,
+                        )?;
+                    }
+
+                    // Output projection + scaled residual add on GPU.
+                    ops.f32_to_half(&self.d_norm, &self.d_a_f16, td_u32)?;
+                    ops.gemm_tc_splitk_async(
+                        &self.d_a_f16,
+                        &self.layers[l].o_t_f16,
+                        0,
+                        0,
+                        None,
+                        &self.d_o_out,
+                        t_u32,
+                        d_u32,
+                        d_u32,
+                        1,
+                        0,
+                    )?;
+                    let mut px = self.d_x.as_device_ptr();
+                    let mut padd = self.d_o_out.as_device_ptr();
+                    let mut psc: CuDevicePtr = 0;
+                    let mut rsc = res_scale;
+                    let mut tot = td_u32;
+                    let mut du = d_u32;
+                    let mut r1_args: [*mut c_void; 6] = [
+                        (&mut px as *mut CuDevicePtr).cast(),
+                        (&mut padd as *mut CuDevicePtr).cast(),
+                        (&mut psc as *mut CuDevicePtr).cast(),
+                        (&mut rsc as *mut f32).cast(),
+                        (&mut tot as *mut u32).cast(),
+                        (&mut du as *mut u32).cast(),
+                    ];
+                    m1.launch_on(
+                        &self.session,
+                        raw_stream,
+                        "strata_rt_genesis_resid_scale_batched",
+                        (td_u32.div_ceil(256), 1, 1),
+                        (256, 1, 1),
+                        &mut r1_args,
+                    )?;
+
+                    // Pre-FFN RMSNorm + SwiGLU FFN + Down + Scaled Residual on GPU.
+                    ops.rmsnorm_fwd(
+                        &self.d_x,
+                        &self.layers[l].norm2_w,
+                        &self.d_norm,
+                        &self.d_rrms,
+                        t_u32,
+                        d_u32,
+                        eps,
+                    )?;
+                    ops.f32_to_half(&self.d_norm, &self.d_a_f16, td_u32)?;
+                    match (&self.layers[l].gate_w, &self.layers[l].up_w) {
+                        (GpuMat::Fp16 { w_t_f16: g_f16 }, GpuMat::Fp16 { w_t_f16: u_f16 }) => {
+                            ops.fused_swiglu_tc_async(
+                                &self.d_a_f16,
+                                g_f16,
+                                u_f16,
+                                &self.d_ffn_mid,
+                                t_u32,
+                                d_u32,
+                                f_u32,
+                            )?;
+                        }
+                        (g_mat, u_mat) => {
+                            match g_mat {
+                                GpuMat::Fp16 { w_t_f16 } => {
+                                    ops.gemm_tc_splitk_async(
+                                        &self.d_a_f16,
+                                        w_t_f16,
+                                        0,
+                                        0,
+                                        None,
+                                        &self.d_ffn_mid,
+                                        t_u32,
+                                        d_u32,
+                                        f_u32,
+                                        1,
+                                        0,
+                                    )?;
+                                }
+                                GpuMat::Ternary2Bit { w_t_u8, .. } => {
+                                    ops.t158_twobit_tc(
+                                        &self.d_a_f16,
+                                        w_t_u8,
+                                        &self.d_ffn_mid,
+                                        t_u32,
+                                        d_u32,
+                                        f_u32,
+                                    )?;
+                                }
+                            }
+                            match u_mat {
+                                GpuMat::Fp16 { w_t_f16 } => {
+                                    ops.gemm_tc_splitk_async(
+                                        &self.d_a_f16,
+                                        w_t_f16,
+                                        0,
+                                        0,
+                                        None,
+                                        &self.d_ffn_up,
+                                        t_u32,
+                                        d_u32,
+                                        f_u32,
+                                        1,
+                                        0,
+                                    )?;
+                                }
+                                GpuMat::Ternary2Bit { w_t_u8, .. } => {
+                                    ops.t158_twobit_tc(
+                                        &self.d_a_f16,
+                                        w_t_u8,
+                                        &self.d_ffn_up,
+                                        t_u32,
+                                        d_u32,
+                                        f_u32,
+                                    )?;
+                                }
+                            }
+                            let mut pg = self.d_ffn_mid.as_device_ptr();
+                            let mut pu = self.d_ffn_up.as_device_ptr();
+                            let mut psg = m1_layer.gate_dec.ternary_scales_ptr();
+                            let mut psu = m1_layer.up_dec.ternary_scales_ptr();
+                            let mut tot_f = tf_u32;
+                            let mut fu = f_u32;
+                            let mut sw_args: [*mut c_void; 6] = [
+                                (&mut pg as *mut CuDevicePtr).cast(),
+                                (&mut pu as *mut CuDevicePtr).cast(),
+                                (&mut psg as *mut CuDevicePtr).cast(),
+                                (&mut psu as *mut CuDevicePtr).cast(),
+                                (&mut tot_f as *mut u32).cast(),
+                                (&mut fu as *mut u32).cast(),
+                            ];
+                            m1.launch_on(
+                                &self.session,
+                                raw_stream,
+                                "strata_rt_genesis_swiglu_scale_batched",
+                                (tf_u32.div_ceil(256), 1, 1),
+                                (256, 1, 1),
+                                &mut sw_args,
+                            )?;
+                        }
+                    }
+
+                    ops.f32_to_half(&self.d_ffn_mid, &self.d_ffn_mid_f16, tf_u32)?;
+                    match &self.layers[l].down_w {
+                        GpuMat::Fp16 { w_t_f16 } => {
+                            ops.gemm_tc_splitk_async(
+                                &self.d_ffn_mid_f16,
+                                w_t_f16,
+                                0,
+                                0,
+                                None,
+                                &self.d_ffn_out,
+                                t_u32,
+                                f_u32,
+                                d_u32,
+                                1,
+                                0,
+                            )?;
+                        }
+                        GpuMat::Ternary2Bit { w_t_u8, .. } => {
+                            ops.t158_twobit_tc(
+                                &self.d_ffn_mid_f16,
+                                w_t_u8,
+                                &self.d_ffn_out,
+                                t_u32,
+                                f_u32,
+                                d_u32,
+                            )?;
+                        }
+                    }
+                    let mut px2 = self.d_x.as_device_ptr();
+                    let mut padd2 = self.d_ffn_out.as_device_ptr();
+                    let mut psc2 = m1_layer.down_dec.ternary_scales_ptr();
+                    let mut rsc2 = res_scale;
+                    let mut tot2 = td_u32;
+                    let mut du2 = d_u32;
+                    let mut r2_args: [*mut c_void; 6] = [
+                        (&mut px2 as *mut CuDevicePtr).cast(),
+                        (&mut padd2 as *mut CuDevicePtr).cast(),
+                        (&mut psc2 as *mut CuDevicePtr).cast(),
+                        (&mut rsc2 as *mut f32).cast(),
+                        (&mut tot2 as *mut u32).cast(),
+                        (&mut du2 as *mut u32).cast(),
+                    ];
+                    m1.launch_on(
+                        &self.session,
+                        raw_stream,
+                        "strata_rt_genesis_resid_scale_batched",
+                        (td_u32.div_ceil(256), 1, 1),
+                        (256, 1, 1),
+                        &mut r2_args,
+                    )?;
+                }
+
+                if end == tokens.len() {
+                    // Copy ONLY the final token's hidden row into `m1.d_x` for LM Head + argmax!
+                    let last_row_off = ((t - 1) * d * 4) as u64;
+                    // SAFETY: `d_x` holds `t * d * 4` bytes; `m1.d_x` holds `d * 4` bytes.
+                    unsafe {
+                        self.session.copy_dtod_async(
+                            m1.d_x.as_device_ptr(),
+                            self.d_x.as_device_ptr() + last_row_off,
+                            d * 4,
+                            raw_stream,
+                        )?;
+                    }
+                }
+                Ok(())
+            })();
+            ops.set_active_stream(ptr::null_mut());
+            chunk_res?;
+            offset = end;
         }
-        state.logits = last_logits;
-        Ok((generated, prompt_nll_sum, prompt_nll_count))
+
+        m1.finish_lm_head_and_readback(&self.session, want_logits)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2250,6 +3406,20 @@ fn cross_entropy_row(logits: &[f32], target: usize) -> f64 {
     }
     let lse = f64::from(max_v) + sum_exp.max(1e-30).ln();
     lse - f64::from(logits[target])
+}
+
+fn apply_repetition_penalty(logits: &mut [f32], recent: &[u32], penalty: f32) {
+    let p = penalty.clamp(1.0, 2.5);
+    for &tok in recent {
+        let idx = tok as usize;
+        if let Some(slot) = logits.get_mut(idx) {
+            if *slot > 0.0 {
+                *slot /= p;
+            } else {
+                *slot *= p;
+            }
+        }
+    }
 }
 
 fn sample_logits(logits: &[f32], temperature: f32, top_p: f32, seed: u64) -> u32 {

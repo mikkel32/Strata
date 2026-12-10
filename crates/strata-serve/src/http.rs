@@ -14,7 +14,9 @@ use std::time::Duration;
 use strata_runtime::RuntimeError;
 use strata_runtime::json_mini::{JsonValue, parse_json};
 
-use crate::engine::{GenerateRequest, ReasoningEffort, StrataServeEngine, ToolSpec};
+use crate::engine::{
+    CompletionRequest, GenerateRequest, ReasoningEffort, StrataServeEngine, ToolSpec,
+};
 
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -226,11 +228,15 @@ fn handle_connection(mut stream: TcpStream, engine: &StrataServeEngine) {
                 &text,
             );
         }
+        ("POST", "/v1/completions") => handle_openai_completions(&mut stream, engine, &body_str),
         ("POST", "/v1/chat/completions") => handle_openai_chat(&mut stream, engine, &body_str),
         ("POST", "/v1/messages") => handle_anthropic_messages(&mut stream, engine, &body_str),
         ("POST", "/v1/lora/load") => handle_lora_load(&mut stream, engine, &body_str),
         ("POST", "/v1/lora/unload") => handle_lora_unload(&mut stream, engine, &body_str),
         ("GET", "/v1/lora/list") => handle_lora_list(&mut stream, engine),
+        ("GET", p) if p.starts_with("/v1/sessions/") => {
+            handle_living_session_get(&mut stream, engine, p);
+        }
         ("POST", p) if p.starts_with("/v1/sessions/") => {
             handle_living_session(&mut stream, engine, p, &body_str);
         }
@@ -460,6 +466,161 @@ fn build_generate_request(
         },
         stops,
     )
+}
+
+fn handle_openai_completions(stream: &mut TcpStream, engine: &StrataServeEngine, body: &str) {
+    let json = match parse_json(body) {
+        Ok(v) => v,
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                400,
+                "Bad Request",
+                &JsonValue::Object(err).to_json_string(),
+            );
+            return;
+        }
+    };
+    let req_id = format!("cmpl-strata-{}", REQ_SEQ.fetch_add(1, Ordering::Relaxed));
+    let model = json
+        .get("model")
+        .and_then(JsonValue::as_str)
+        .unwrap_or(&engine.model_id)
+        .to_owned();
+    let prompt = json
+        .get("prompt")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let suffix = json
+        .get("suffix")
+        .and_then(JsonValue::as_str)
+        .map(ToOwned::to_owned);
+    let max_tokens = json
+        .get("max_tokens")
+        .and_then(JsonValue::as_u64)
+        .unwrap_or(48) as usize;
+    let temperature = json
+        .get("temperature")
+        .and_then(JsonValue::as_f64)
+        .unwrap_or(0.0) as f32;
+    let top_p = json
+        .get("top_p")
+        .and_then(JsonValue::as_f64)
+        .unwrap_or(0.95) as f32;
+    let default_rep = if suffix.as_deref().is_some_and(|s| !s.is_empty()) {
+        1.12_f32
+    } else {
+        1.0_f32
+    };
+    let repetition_penalty = json
+        .get("repetition_penalty")
+        .and_then(JsonValue::as_f64)
+        .map_or(default_rep, |v| v as f32);
+    let seed = json.get("seed").and_then(JsonValue::as_u64).unwrap_or(42);
+    let stops = extract_stop_sequences(&json);
+    let session_id = json
+        .get("session_id")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("copilot")
+        .to_owned();
+    let plasticity = json.get("plasticity").and_then(JsonValue::as_bool);
+    let episodic_cache = json.get("episodic_cache").and_then(JsonValue::as_bool);
+    let mutate_session = json
+        .get("mutate_session")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+
+    let comp_req = CompletionRequest {
+        prompt,
+        suffix,
+        max_tokens,
+        temperature,
+        top_p,
+        repetition_penalty,
+        seed,
+        stops,
+        session_id,
+        plasticity,
+        episodic_cache,
+        mutate_session,
+    };
+
+    match engine.complete_fim(&comp_req) {
+        Ok(resp) => {
+            let mut choice = BTreeMap::new();
+            choice.insert("text".to_owned(), JsonValue::Str(resp.text));
+            choice.insert("index".to_owned(), JsonValue::Int(0));
+            choice.insert(
+                "finish_reason".to_owned(),
+                JsonValue::Str(resp.finish_reason),
+            );
+
+            let mut usage = BTreeMap::new();
+            usage.insert(
+                "prompt_tokens".to_owned(),
+                JsonValue::Int(resp.prompt_tokens as i64),
+            );
+            usage.insert(
+                "completion_tokens".to_owned(),
+                JsonValue::Int(resp.generated_tokens.len() as i64),
+            );
+            usage.insert(
+                "total_tokens".to_owned(),
+                JsonValue::Int((resp.prompt_tokens + resp.generated_tokens.len()) as i64),
+            );
+
+            let mut tele = BTreeMap::new();
+            tele.insert("ttft_ms".to_owned(), JsonValue::Float(resp.ttft_ms));
+            tele.insert("elapsed_ms".to_owned(), JsonValue::Float(resp.elapsed_ms));
+            tele.insert(
+                "decode_tok_s".to_owned(),
+                JsonValue::Float(resp.decode_tok_s),
+            );
+            tele.insert("vram_mib".to_owned(), JsonValue::Float(resp.vram_mib));
+            tele.insert("fim_mode".to_owned(), JsonValue::Bool(resp.fim_mode));
+            tele.insert("session_id".to_owned(), JsonValue::Str(resp.session_id));
+            tele.insert("plasticity".to_owned(), JsonValue::Bool(resp.plasticity));
+            tele.insert(
+                "token_ids".to_owned(),
+                JsonValue::Array(
+                    resp.generated_tokens
+                        .iter()
+                        .map(|&t| JsonValue::Int(i64::from(t)))
+                        .collect(),
+                ),
+            );
+
+            let mut root = BTreeMap::new();
+            root.insert("id".to_owned(), JsonValue::Str(req_id));
+            root.insert(
+                "object".to_owned(),
+                JsonValue::Str("text_completion".to_owned()),
+            );
+            root.insert("model".to_owned(), JsonValue::Str(model));
+            root.insert(
+                "choices".to_owned(),
+                JsonValue::Array(vec![JsonValue::Object(choice)]),
+            );
+            root.insert("usage".to_owned(), JsonValue::Object(usage));
+            root.insert("strata_telemetry".to_owned(), JsonValue::Object(tele));
+
+            let _ =
+                write_json_response(stream, 200, "OK", &JsonValue::Object(root).to_json_string());
+        }
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                503,
+                "Service Unavailable",
+                &JsonValue::Object(err).to_json_string(),
+            );
+        }
+    }
 }
 
 fn handle_openai_chat(stream: &mut TcpStream, engine: &StrataServeEngine, body: &str) {
@@ -953,6 +1114,78 @@ fn handle_lora_list(stream: &mut TcpStream, engine: &StrataServeEngine) {
     let _ = write_json_response(stream, 200, "OK", &JsonValue::Object(root).to_json_string());
 }
 
+fn handle_living_session_get(stream: &mut TcpStream, engine: &StrataServeEngine, path: &str) {
+    let Some(rest) = path.strip_prefix("/v1/sessions/") else {
+        let _ = write_json_response(
+            stream,
+            404,
+            "Not Found",
+            r#"{"error":"invalid session route"}"#,
+        );
+        return;
+    };
+    let Some((session_id, action)) = rest.split_once('/') else {
+        let _ = write_json_response(
+            stream,
+            404,
+            "Not Found",
+            r#"{"error":"expected /v1/sessions/{id}/status"}"#,
+        );
+        return;
+    };
+    if action != "status" {
+        let _ = write_json_response(
+            stream,
+            404,
+            "Not Found",
+            r#"{"error":"unknown GET session action (expected status)"}"#,
+        );
+        return;
+    }
+    match engine.session_status(session_id) {
+        Ok(rep) => {
+            let mut m = BTreeMap::new();
+            m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
+            m.insert("session_id".to_owned(), JsonValue::Str(rep.session_id));
+            m.insert("exists".to_owned(), JsonValue::Bool(rep.exists));
+            m.insert("model_id".to_owned(), JsonValue::Str(rep.model_id));
+            m.insert("seq_len".to_owned(), JsonValue::Int(rep.seq_len as i64));
+            m.insert(
+                "tokens_ingested".to_owned(),
+                JsonValue::Int(rep.seq_len as i64),
+            );
+            m.insert(
+                "episodic_entries".to_owned(),
+                JsonValue::Int(rep.episodic_entries as i64),
+            );
+            m.insert(
+                "stgp_bytes".to_owned(),
+                JsonValue::Int(rep.stgp_bytes as i64),
+            );
+            m.insert(
+                "plasticity_enabled".to_owned(),
+                JsonValue::Bool(rep.plasticity_enabled),
+            );
+            m.insert("vram_mib".to_owned(), JsonValue::Float(rep.vram_mib));
+            m.insert("engram_mib".to_owned(), JsonValue::Float(rep.engram_mib));
+            m.insert(
+                "consolidating".to_owned(),
+                JsonValue::Bool(rep.consolidating),
+            );
+            m.insert(
+                "consolidation_runs".to_owned(),
+                JsonValue::Int(rep.consolidation_runs as i64),
+            );
+            m.insert(
+                "last_sleep_summary".to_owned(),
+                JsonValue::Str(rep.last_sleep_summary),
+            );
+            let _ = write_json_response(stream, 200, "OK", &JsonValue::Object(m).to_json_string());
+        }
+        Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+    }
+}
+
 fn handle_living_session(
     stream: &mut TcpStream,
     engine: &StrataServeEngine,
@@ -1174,6 +1407,11 @@ fn handle_living_session(
                     );
                     m.insert("seq_len".to_owned(), JsonValue::Int(res.seq_len as i64));
                     m.insert("elapsed_ms".to_owned(), JsonValue::Float(res.elapsed_ms));
+                    m.insert("ttft_ms".to_owned(), JsonValue::Float(res.ttft_ms));
+                    m.insert(
+                        "decode_tok_s".to_owned(),
+                        JsonValue::Float(res.decode_tok_s),
+                    );
                     m.insert(
                         "tok_s".to_owned(),
                         JsonValue::Float(if res.elapsed_ms > 0.0 {
@@ -1187,6 +1425,69 @@ fn handle_living_session(
                         "mutated_session".to_owned(),
                         JsonValue::Bool(res.mutated_session),
                     );
+                    let _ = write_json_response(
+                        stream,
+                        200,
+                        "OK",
+                        &JsonValue::Object(m).to_json_string(),
+                    );
+                }
+                Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+            }
+        }
+        "consolidate" => {
+            let mode = json
+                .get("mode")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("zero-forget");
+            match engine.trigger_session_consolidate(session_id, mode, opt_path) {
+                Ok(res) => {
+                    let mut m = BTreeMap::new();
+                    m.insert("status".to_owned(), JsonValue::Str(res.status.clone()));
+                    m.insert("session_id".to_owned(), JsonValue::Str(res.session_id));
+                    m.insert("mode".to_owned(), JsonValue::Str(res.mode));
+                    m.insert(
+                        "stgp_bytes".to_owned(),
+                        JsonValue::Int(res.stgp_bytes as i64),
+                    );
+                    m.insert("sha256".to_owned(), JsonValue::Str(res.sha256));
+                    m.insert(
+                        "consolidating".to_owned(),
+                        JsonValue::Bool(res.consolidating),
+                    );
+                    m.insert(
+                        "consolidation_runs".to_owned(),
+                        JsonValue::Int(res.consolidation_runs as i64),
+                    );
+                    let (code, reason) = if res.status == "started" {
+                        (202, "Accepted")
+                    } else {
+                        (200, "OK")
+                    };
+                    let _ = write_json_response(
+                        stream,
+                        code,
+                        reason,
+                        &JsonValue::Object(m).to_json_string(),
+                    );
+                }
+                Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+            }
+        }
+        "toggle_plasticity" => {
+            let explicit = json
+                .get("enabled")
+                .or_else(|| json.get("plasticity"))
+                .and_then(JsonValue::as_bool);
+            match engine.toggle_session_plasticity(session_id, explicit) {
+                Ok(enabled) => {
+                    let mut m = BTreeMap::new();
+                    m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
+                    m.insert(
+                        "session_id".to_owned(),
+                        JsonValue::Str(session_id.to_owned()),
+                    );
+                    m.insert("plasticity_enabled".to_owned(), JsonValue::Bool(enabled));
                     let _ = write_json_response(
                         stream,
                         200,

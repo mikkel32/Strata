@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 167
+TOTAL_STEPS = 168
 
 
 def check_no_stubs() -> bool:
@@ -1550,6 +1550,20 @@ def main() -> int:
                 "g3 = d['contenders']['genesis3_zero_forget']; "
                 "assert g3['cumulative_gen_drift_pct'] <= 2.5 and g3['d1_retention_pct'] >= 85.0 and g3['mean_10domain_gain_pct'] >= 35.0; "
                 "print('M94 OK:', g3['cumulative_gen_drift_pct'], g3['d1_retention_pct'], g3['mean_10domain_gain_pct'])",
+            ],
+        ),
+        (
+            f"[162/{TOTAL_STEPS}] M95 Local Living Desktop Copilot E2E (6-Arch 0-Spill CUBINs, CUDA-Graphed M=1, FIM /v1/completions, strata watch & VS Code v2.3.0)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m95_living_copilot_e2e",
+                "--",
+                "--test-threads=1",
             ],
         ),
     ]

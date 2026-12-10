@@ -2,15 +2,71 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.activate = activate;
 exports.deactivate = deactivate;
-
 const cp = require("child_process");
 const fs = require("fs");
+const http = require("http");
+const https = require("https");
 const path = require("path");
 const vscode = require("vscode");
 
 /**
+ * Zero-dependency HTTP/HTTPS JSON request helper for talking to local `strata-serve`.
+ */
+function httpJsonRequest(baseUrl, method, reqPath, payload, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(reqPath, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+    const isHttps = parsed.protocol === "https:";
+    const mod = isHttps ? https : http;
+    const bodyStr = payload !== undefined ? JSON.stringify(payload) : undefined;
+    const headers = { Accept: "application/json" };
+    if (bodyStr !== undefined) {
+      headers["Content-Type"] = "application/json";
+      headers["Content-Length"] = Buffer.byteLength(bodyStr, "utf8");
+    }
+    const req = mod.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (isHttps ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          try {
+            const data = text.trim().length > 0 ? JSON.parse(text) : {};
+            resolve({ status: res.statusCode ?? 0, data });
+          } catch (err) {
+            reject(new Error(`invalid JSON from strata-serve: ${String(err)}`));
+          }
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("strata-serve request timed out"));
+    });
+    req.on("error", (err) => reject(err));
+    if (bodyStr !== undefined) {
+      req.write(bodyStr, "utf8");
+    }
+    req.end();
+  });
+}
+
+/**
  * Self-contained, zero-external-npm-dependency JSON-RPC 2.0 stdio LSP client for `strata-lsp`.
- * Bundled directly in `dist/strata-lang-0.6.0.vsix` so local installation requires zero `node_modules`.
+ * Works immediately when installed from `strata-lang-2.3.0.vsix` without requiring `node_modules`.
  */
 class StrataStdioLspClient {
   constructor(diagnostics, output) {
@@ -18,9 +74,9 @@ class StrataStdioLspClient {
     this.rxBuf = Buffer.alloc(0);
     this.nextId = 1;
     this.pending = new Map();
+    this.initialized = false;
     this.diagnostics = diagnostics;
     this.output = output;
-    this.initialized = false;
   }
 
   traceEnabled() {
@@ -41,12 +97,9 @@ class StrataStdioLspClient {
     });
     child.on("error", (err) => {
       this.output.appendLine(`[strata-lsp error] ${err.message}`);
-      void vscode.window.showWarningMessage(
-        `Strata LSP failed to start (${serverPath}): ${err.message}. Configure "strata.lspPath" in settings.`
-      );
     });
     child.on("exit", (code) => {
-      this.output.appendLine(`[strata-lsp] exited with code ${code == null ? -1 : code}`);
+      this.output.appendLine(`[strata-lsp] exited with code ${code ?? -1}`);
       this.initialized = false;
       for (const [, p] of this.pending) {
         p.reject(new Error("strata-lsp exited"));
@@ -175,17 +228,17 @@ class StrataStdioLspClient {
     }
     const uri = vscode.Uri.parse(uriStr);
     const converted = [];
-    for (const d of rawDiags) {
-      if (!d || typeof d !== "object") {
+    for (const item of rawDiags) {
+      if (!item || typeof item !== "object") {
         continue;
       }
-      const r = d.range || {};
-      const sLine = r.start && typeof r.start.line === "number" ? r.start.line : 0;
-      const sChar = r.start && typeof r.start.character === "number" ? r.start.character : 0;
-      const eLine = r.end && typeof r.end.line === "number" ? r.end.line : sLine;
-      const eChar = r.end && typeof r.end.character === "number" ? r.end.character : sChar + 1;
+      const r = item.range ?? {};
+      const sLine = r.start?.line ?? 0;
+      const sChar = r.start?.character ?? 0;
+      const eLine = r.end?.line ?? sLine;
+      const eChar = r.end?.character ?? sChar + 1;
       const range = new vscode.Range(sLine, sChar, eLine, eChar);
-      const sevNum = typeof d.severity === "number" ? d.severity : 1;
+      const sevNum = typeof item.severity === "number" ? item.severity : 1;
       const severity =
         sevNum === 1
           ? vscode.DiagnosticSeverity.Error
@@ -194,10 +247,10 @@ class StrataStdioLspClient {
             : sevNum === 3
               ? vscode.DiagnosticSeverity.Information
               : vscode.DiagnosticSeverity.Hint;
-      const diag = new vscode.Diagnostic(range, String(d.message || ""), severity);
-      diag.source = typeof d.source === "string" ? d.source : "strata-lsp";
-      if (typeof d.code === "string" || typeof d.code === "number") {
-        diag.code = d.code;
+      const diag = new vscode.Diagnostic(range, String(item.message ?? ""), severity);
+      diag.source = typeof item.source === "string" ? item.source : "strata-lsp";
+      if (typeof item.code === "string" || typeof item.code === "number") {
+        diag.code = item.code;
       }
       converted.push(diag);
     }
@@ -249,7 +302,8 @@ class StrataStdioLspClient {
     if (!res || !res.contents) {
       return null;
     }
-    const text = typeof res.contents === "string" ? res.contents : String(res.contents.value || "");
+    const contents = res.contents;
+    const text = typeof contents === "string" ? contents : String(contents.value ?? "");
     return text.length > 0 ? new vscode.Hover(new vscode.MarkdownString(text)) : null;
   }
 
@@ -264,23 +318,34 @@ class StrataStdioLspClient {
     if (!res || typeof res.uri !== "string") {
       return null;
     }
-    const r = res.range || {};
+    const r = res.range ?? {};
     const range = new vscode.Range(
-      r.start && typeof r.start.line === "number" ? r.start.line : 0,
-      r.start && typeof r.start.character === "number" ? r.start.character : 0,
-      r.end && typeof r.end.line === "number" ? r.end.line : 0,
-      r.end && typeof r.end.character === "number" ? r.end.character : 0
+      r.start?.line ?? 0,
+      r.start?.character ?? 0,
+      r.end?.line ?? 0,
+      r.end?.character ?? 0
     );
     return new vscode.Location(vscode.Uri.parse(res.uri), range);
   }
 }
 
 let client;
+let statusTimer;
+
+function copilotConfig() {
+  const cfg = vscode.workspace.getConfiguration("strata");
+  return {
+    enabled: cfg.get("copilot.enabled", false),
+    serverUrl: cfg.get("copilot.serverUrl", "http://127.0.0.1:8080"),
+    sessionId: cfg.get("copilot.sessionId", "workspace"),
+    maxTokens: cfg.get("copilot.maxTokens", 48),
+  };
+}
 
 function resolveExecutable(settingKey, defaultName) {
   const config = vscode.workspace.getConfiguration("strata");
   const configured = config.get(settingKey, defaultName);
-  if (configured !== defaultName && String(configured).trim().length > 0) {
+  if (configured !== defaultName && configured.trim().length > 0) {
     return configured;
   }
   const exe = process.platform === "win32" ? `${defaultName}.exe` : defaultName;
@@ -301,27 +366,199 @@ function resolveExecutable(settingKey, defaultName) {
   return configured;
 }
 
+function formatCompactTokens(n) {
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(1)}M`;
+  }
+  if (n >= 1_000) {
+    return `${(n / 1_000).toFixed(1)}k`;
+  }
+  return `${n}`;
+}
+
+async function refreshBrainStatusBar(item) {
+  const cfg = copilotConfig();
+  try {
+    const res = await httpJsonRequest(
+      cfg.serverUrl,
+      "GET",
+      `/v1/sessions/${encodeURIComponent(cfg.sessionId)}/status`,
+      undefined,
+      1500
+    );
+    if (res.status !== 200) {
+      item.text = "$(pulse) Strata: offline";
+      item.tooltip = `strata-serve unreachable at ${cfg.serverUrl}`;
+      return;
+    }
+    const d = res.data;
+    const seqLen = typeof d.seq_len === "number" ? d.seq_len : 0;
+    const vramMib = typeof d.vram_mib === "number" ? d.vram_mib : 0;
+    const plastic = d.plasticity_enabled !== false;
+    const sleeping = d.consolidating === true;
+    const ep = typeof d.episodic_entries === "number" ? d.episodic_entries : 0;
+    const stateTag = sleeping ? "SLEEPING" : plastic ? "Plastic ON" : "Plastic OFF";
+    item.text = `$(sparkle) Strata: ${stateTag} | ${formatCompactTokens(seqLen)} tok | ${vramMib.toFixed(0)} MiB`;
+    item.tooltip =
+      `Session: ${cfg.sessionId}\nModel: ${String(d.model_id ?? "genesis3")}\n` +
+      `Ingested tokens: ${seqLen}\nEpisodic n-grams: ${ep}\n` +
+      `VRAM: ${vramMib.toFixed(1)} MiB | FIM Inline: ${cfg.enabled ? "ON" : "OFF (opt-in)"}\n` +
+      `Click to toggle Living Plasticity`;
+  } catch {
+    item.text = "$(circle-slash) Strata: offline";
+    item.tooltip = `Start strata-serve at ${cfg.serverUrl} to activate Living Copilot`;
+  }
+}
+
 function activate(context) {
   const diagnostics = vscode.languages.createDiagnosticCollection("strata");
   const output = vscode.window.createOutputChannel("Strata Language Server");
   client = new StrataStdioLspClient(diagnostics, output);
 
+  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 95);
+  statusBar.command = "strata.togglePlasticity";
+  statusBar.text = "$(pulse) Strata: connecting...";
+  statusBar.show();
+
   const startServer = () => {
     const serverPath = resolveExecutable("lspPath", "strata-lsp");
-    void client.start(serverPath);
+    const hasStrataDoc = vscode.workspace.textDocuments.some((d) => d.languageId === "strata");
+    if (hasStrataDoc || fs.existsSync(serverPath)) {
+      void client?.start(serverPath);
+    }
   };
+
+  const inlineProvider = {
+    async provideInlineCompletionItems(document, position, _ctx, token) {
+      const cfg = copilotConfig();
+      if (!cfg.enabled || token.isCancellationRequested) {
+        return [];
+      }
+      const prefixStart = Math.max(0, position.line - 40);
+      const suffixEnd = Math.min(document.lineCount - 1, position.line + 20);
+      const prefix = document.getText(new vscode.Range(new vscode.Position(prefixStart, 0), position));
+      const suffix = document.getText(
+        new vscode.Range(position, document.lineAt(suffixEnd).range.end)
+      );
+      if (prefix.trim().length === 0) {
+        return [];
+      }
+      try {
+        const res = await httpJsonRequest(
+          cfg.serverUrl,
+          "POST",
+          "/v1/completions",
+          {
+            prompt: prefix,
+            suffix,
+            max_tokens: cfg.maxTokens,
+            temperature: 0.0,
+            repetition_penalty: 1.12,
+            session_id: cfg.sessionId,
+            stop: ["\n\n", "<|im_end|>", "<|file_sep|>"],
+          },
+          4000
+        );
+        if (token.isCancellationRequested || res.status !== 200) {
+          return [];
+        }
+        const choices = Array.isArray(res.data.choices) ? res.data.choices : [];
+        const first = choices[0];
+        const text = typeof first?.text === "string" ? first.text : "";
+        if (text.length === 0) {
+          return [];
+        }
+        return [new vscode.InlineCompletionItem(text, new vscode.Range(position, position))];
+      } catch {
+        return [];
+      }
+    },
+  };
+
+  const cmdIngestWorkspace = vscode.commands.registerCommand("strata.ingestWorkspace", async () => {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders || folders.length === 0) {
+      void vscode.window.showWarningMessage("Strata Copilot: Open a workspace folder first.");
+      return;
+    }
+    const cfg = copilotConfig();
+    const cli = resolveExecutable("cliPath", "strata");
+    const root = folders[0].uri.fsPath;
+    output.appendLine(`[strata watch] ingesting workspace ${root} -> session ${cfg.sessionId}`);
+    const proc = cp.spawn(
+      cli,
+      ["watch", root, "--session", cfg.sessionId, "--server", cfg.serverUrl, "--ingest-now", "--once"],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    );
+    let outBuf = "";
+    let errBuf = "";
+    proc.stdout.on("data", (c) => {
+      outBuf += c.toString("utf8");
+    });
+    proc.stderr.on("data", (c) => {
+      errBuf += c.toString("utf8");
+    });
+    proc.on("close", (code) => {
+      void refreshBrainStatusBar(statusBar);
+      if (code === 0) {
+        void vscode.window.showInformationMessage(`Strata Copilot: ${outBuf.trim() || "Workspace ingested."}`);
+      } else {
+        void vscode.window.showErrorMessage(`Strata Copilot ingest failed: ${errBuf.trim() || `exit ${code}`}`);
+      }
+    });
+  });
+
+  const cmdTriggerSleep = vscode.commands.registerCommand("strata.triggerSleep", async () => {
+    const cfg = copilotConfig();
+    try {
+      const res = await httpJsonRequest(
+        cfg.serverUrl,
+        "POST",
+        `/v1/sessions/${encodeURIComponent(cfg.sessionId)}/consolidate`,
+        { mode: "zero-forget" },
+        5000
+      );
+      void refreshBrainStatusBar(statusBar);
+      void vscode.window.showInformationMessage(
+        `Strata Sleep (${cfg.sessionId}): ${String(res.data.status ?? "ok")}`
+      );
+    } catch (err) {
+      void vscode.window.showErrorMessage(`Strata Sleep failed: ${String(err)}`);
+    }
+  });
+
+  const cmdTogglePlasticity = vscode.commands.registerCommand("strata.togglePlasticity", async () => {
+    const cfg = copilotConfig();
+    try {
+      const res = await httpJsonRequest(
+        cfg.serverUrl,
+        "POST",
+        `/v1/sessions/${encodeURIComponent(cfg.sessionId)}/toggle_plasticity`,
+        {},
+        3000
+      );
+      const enabled = res.data.plasticity_enabled !== false;
+      void refreshBrainStatusBar(statusBar);
+      void vscode.window.showInformationMessage(
+        `Strata Living Plasticity (${cfg.sessionId}): ${enabled ? "ON" : "OFF"}`
+      );
+    } catch (err) {
+      void vscode.window.showWarningMessage(`Strata Copilot unreachable: ${String(err)}`);
+    }
+  });
 
   context.subscriptions.push(
     diagnostics,
     output,
-    vscode.workspace.onDidOpenTextDocument((doc) => client.didOpen(doc)),
-    vscode.workspace.onDidChangeTextDocument((e) => client.didChange(e.document)),
-    vscode.workspace.onDidCloseTextDocument((doc) => client.didClose(doc)),
+    statusBar,
+    vscode.workspace.onDidOpenTextDocument((doc) => client?.didOpen(doc)),
+    vscode.workspace.onDidChangeTextDocument((e) => client?.didChange(e.document)),
+    vscode.workspace.onDidCloseTextDocument((doc) => client?.didClose(doc)),
     vscode.languages.registerHoverProvider("strata", {
-      provideHover: (doc, pos) => (client ? client.hover(doc, pos) : null),
+      provideHover: (doc, pos) => client?.hover(doc, pos) ?? null,
     }),
     vscode.languages.registerDefinitionProvider("strata", {
-      provideDefinition: (doc, pos) => (client ? client.definition(doc, pos) : null),
+      provideDefinition: (doc, pos) => client?.definition(doc, pos) ?? null,
     }),
     vscode.languages.registerDocumentFormattingEditProvider("strata", {
       provideDocumentFormattingEdits: (doc) => {
@@ -330,19 +567,40 @@ function activate(context) {
         if (res.status !== 0 || !res.stdout) {
           return [];
         }
-        const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
+        const fullRange = new vscode.Range(
+          doc.positionAt(0),
+          doc.positionAt(doc.getText().length)
+        );
         return [vscode.TextEdit.replace(fullRange, res.stdout)];
       },
     }),
+    vscode.languages.registerInlineCompletionItemProvider({ pattern: "**/*" }, inlineProvider),
     vscode.commands.registerCommand("strata.restartLsp", startServer),
-    { dispose: () => client && client.stop() }
+    cmdIngestWorkspace,
+    cmdTriggerSleep,
+    cmdTogglePlasticity,
+    {
+      dispose: () => {
+        if (statusTimer) {
+          clearInterval(statusTimer);
+          statusTimer = undefined;
+        }
+        client?.stop();
+      },
+    }
   );
 
   startServer();
+  void refreshBrainStatusBar(statusBar);
+  statusTimer = setInterval(() => {
+    void refreshBrainStatusBar(statusBar);
+  }, 5000);
 }
 
 function deactivate() {
-  if (client) {
-    client.stop();
+  if (statusTimer) {
+    clearInterval(statusTimer);
+    statusTimer = undefined;
   }
+  client?.stop();
 }
