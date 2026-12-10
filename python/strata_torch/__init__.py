@@ -308,6 +308,20 @@ if TORCH_OPS_REGISTERED:
         latent_thought_mix,
         latent_thought_tick,
     )
+    from . import byte_latent
+    from .byte_latent import (
+        BYTE_BOS,
+        BYTE_EOS,
+        BYTE_FIM,
+        BYTE_PAD,
+        BYTE_VOCAB_SIZE,
+        StrataByteEntropyEncoder,
+        StrataByteLatentLM,
+        build_csr_from_boundaries,
+        byte_csr_pool,
+        byte_entropy_and_boundaries,
+        byte_patch_unpool,
+    )
     from .profiler import (
         ProfileRegionRecord,
         RooflineProfiler,
@@ -563,4 +577,16 @@ if TORCH_OPS_REGISTERED:
         "compute_ponder_ce_loss",
         "latent_thought_mix",
         "latent_thought_tick",
+        "byte_latent",
+        "BYTE_BOS",
+        "BYTE_EOS",
+        "BYTE_FIM",
+        "BYTE_PAD",
+        "BYTE_VOCAB_SIZE",
+        "StrataByteEntropyEncoder",
+        "StrataByteLatentLM",
+        "build_csr_from_boundaries",
+        "byte_csr_pool",
+        "byte_entropy_and_boundaries",
+        "byte_patch_unpool",
     ]

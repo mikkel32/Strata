@@ -2,6 +2,7 @@ mod emit_adamw_ema;
 mod emit_basis_moe;
 mod emit_bitplane_gemm;
 mod emit_bittune;
+mod emit_byte_patcher;
 mod emit_chunked_ce;
 mod emit_compiled_tc;
 mod emit_convnext;
@@ -94,6 +95,7 @@ pub use emit_adamw_ema::emit_adamw_ema_only_ptx;
 pub use emit_basis_moe::emit_basis_moe_only_ptx;
 pub use emit_bitplane_gemm::emit_bitplane_gemm_only_ptx;
 pub use emit_bittune::emit_bittune_only_ptx;
+pub use emit_byte_patcher::emit_byte_patcher_only_ptx;
 pub use emit_convnext::emit_convnext_only_ptx;
 pub use emit_decode_megakernel::emit_decode_megakernel_only_ptx;
 pub use emit_decode_sampler::emit_decode_sampler_only_ptx;
@@ -212,6 +214,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_flash_attn_bias::emit_flash_attn_bias_kernels(target, &mut out);
     out.push('\n');
     emit_latent_thought::emit_latent_thought_kernels(target, &mut out);
+    out.push('\n');
+    emit_byte_patcher::emit_byte_patcher_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

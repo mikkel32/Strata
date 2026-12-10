@@ -1,0 +1,79 @@
+{
+  "milestone": "M98",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "aliased_bytes": 0,
+  "split_overlap_count": 0,
+  "check1_gradcheck_causal": {
+    "pool_gradcheck": true,
+    "unpool_gradcheck": true,
+    "causal_zero_leakage_diff": 0.0,
+    "entropy_boundary_us": 82.56000280380249
+  },
+  "check2_real_rust_bpb": {
+    "bpe_vocab": 1024,
+    "mean_bpe_bpb": 1.155217402924813,
+    "mean_blt_bpb": 1.2604798470089429,
+    "mean_compression_ratio": 7.411912883075812,
+    "mean_entropy_boundary_corr": 0.46448227763175964,
+    "per_seed": [
+      {
+        "seed": 42,
+        "bpe_params": 3541248,
+        "blt_params": 3315457,
+        "bpe_bpb": 1.1488879100341778,
+        "blt_bpb": 1.2620529227190258,
+        "compression_ratio": 7.709746265117382,
+        "entropy_boundary_corr": 0.43453559279441833,
+        "ent_at_boundary": 1.8072056770324707,
+        "ent_inside_patch": 0.6973704695701599
+      },
+      {
+        "seed": 1337,
+        "bpe_params": 3541248,
+        "blt_params": 3315457,
+        "bpe_bpb": 1.1735241220811663,
+        "blt_bpb": 1.2444429601124785,
+        "compression_ratio": 6.994836488812393,
+        "entropy_boundary_corr": 0.4935595691204071,
+        "ent_at_boundary": 1.9447059631347656,
+        "ent_inside_patch": 0.6855098605155945
+      },
+      {
+        "seed": 2026,
+        "bpe_params": 3541248,
+        "blt_params": 3315457,
+        "bpe_bpb": 1.143240176659095,
+        "blt_bpb": 1.274943658195324,
+        "compression_ratio": 7.53115589529766,
+        "entropy_boundary_corr": 0.4653516709804535,
+        "ent_at_boundary": 1.8904269933700562,
+        "ent_inside_patch": 0.6926795840263367
+      }
+    ]
+  },
+  "check3_char_hex_b64_typo": {
+    "mean_bpe_acc": 0.35000000000000003,
+    "mean_blt_acc": 0.6733333333333333,
+    "mean_abs_gain_pct": 32.33333333333333,
+    "per_seed": [
+      {
+        "seed": 42,
+        "bpe_acc": 0.385,
+        "blt_acc": 0.6616666666666666,
+        "abs_gain_pct": 27.66666666666666
+      },
+      {
+        "seed": 1337,
+        "bpe_acc": 0.34,
+        "blt_acc": 0.6683333333333333,
+        "abs_gain_pct": 32.83333333333333
+      },
+      {
+        "seed": 2026,
+        "bpe_acc": 0.325,
+        "blt_acc": 0.69,
+        "abs_gain_pct": 36.49999999999999
+      }
+    ]
+  }
+}

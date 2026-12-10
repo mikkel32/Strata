@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 170
+TOTAL_STEPS = 172
 
 
 def check_no_stubs() -> bool:
@@ -1604,6 +1604,38 @@ def main() -> int:
                 "assert d['latent_params'] <= d['flat_params'] and d['seeds_won_id'] == 3; "
                 "assert d['mean_adaptive_ratio_expected'] >= 1.80 and d['monotonic_ood_scaling']; "
                 "print('M97 OK:', d['mean_id_latent_hard_acc'], d['mean_adaptive_ratio_expected'], d['mean_ood_depth_scaling']['8'])",
+            ],
+        ),
+        (
+            f"[165/{TOTAL_STEPS}] M98 Dynamic Entropy Byte-Patcher 8-Arch (sm_75..sm_120a) 0-Spill CUBINs & Live GPU Parity",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m98_byte_patcher",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[166/{TOTAL_STEPS}] M98 Dynamic Entropy Byte-Patching Receipt & 3-Seed Causality/Compression/Char-Hex Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib; "
+                "ast.parse(pathlib.Path('python/strata_torch/byte_latent.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('bench/m98_byte_patching_crucible.py').read_text(encoding='utf-8')); "
+                "d = json.loads(pathlib.Path('bench/results/m98_byte_patching.json').read_text(encoding='utf-8')); "
+                "assert d['aliased_bytes'] == 0 and d['split_overlap_count'] == 0; "
+                "assert d['check1_gradcheck_causal']['pool_gradcheck'] and d['check1_gradcheck_causal']['unpool_gradcheck']; "
+                "assert d['check1_gradcheck_causal']['causal_zero_leakage_diff'] == 0.0; "
+                "assert d['check2_real_rust_bpb']['mean_compression_ratio'] >= 3.50; "
+                "assert d['check2_real_rust_bpb']['mean_entropy_boundary_corr'] > 0.20; "
+                "assert d['check3_char_hex_b64_typo']['mean_abs_gain_pct'] >= 20.0; "
+                "print('M98 OK:', d['check2_real_rust_bpb']['mean_compression_ratio'], d['check3_char_hex_b64_typo']['mean_abs_gain_pct'])",
             ],
         ),
     ]

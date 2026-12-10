@@ -1653,3 +1653,218 @@ pub unsafe extern "C" fn strata_py_latent_thought_mix_bwd(
         res.map_err(|e| e.to_string())
     })
 }
+
+// =============================================================================
+// Milestone 98 — Tokenizer-Free Dynamic Entropy Byte-Patching FFI
+// =============================================================================
+
+/// M98 1-Warp-Per-Byte FP32 Shannon Entropy `H[n_bytes]`.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strata_py_byte_entropy_f32(
+    logits: u64,
+    entropy: u64,
+    n_bytes: u32,
+    vocab: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bl = unsafe { s.borrow_device_ptr(logits, 1) };
+        let be = unsafe { s.borrow_device_ptr(entropy, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.byte_entropy_f32_async(&bl, &be, n_bytes, vocab);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M98 Per-sequence causal dynamic entropy patch boundary scanner.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_byte_patch_boundaries(
+    entropy: u64,
+    boundaries: u64,
+    patch_counts: u64,
+    batch: u32,
+    seq_len: u32,
+    max_patch_len: u32,
+    h_thresh: f32,
+    delta_thresh: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let be = unsafe { s.borrow_device_ptr(entropy, 1) };
+        let bb = unsafe { s.borrow_device_ptr(boundaries, 1) };
+        let bc = unsafe { s.borrow_device_ptr(patch_counts, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.byte_patch_boundaries_async(
+            &be,
+            &bb,
+            &bc,
+            batch,
+            seq_len,
+            max_patch_len,
+            h_thresh,
+            delta_thresh,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M98 Zero-padding Jagged CSR attention-weighted byte-to-patch pooling forward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_byte_csr_pool_fwd(
+    x: u64,
+    scores: u64,
+    offsets: u64,
+    out: u64,
+    weights: u64,
+    num_patches: u32,
+    hdim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bs = unsafe { s.borrow_device_ptr(scores, 1) };
+        let bo = unsafe { s.borrow_device_ptr(offsets, 1) };
+        let bp = unsafe { s.borrow_device_ptr(out, 1) };
+        let bw = unsafe { s.borrow_device_ptr(weights, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .byte_csr_pool_fwd_async(&bx, &bs, &bo, &bp, &bw, num_patches, hdim);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M98 Atomic-free exact analytical backward for CSR byte-to-patch pooling.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_byte_csr_pool_bwd(
+    x: u64,
+    weights: u64,
+    offsets: u64,
+    dp: u64,
+    dx: u64,
+    dscores: u64,
+    num_patches: u32,
+    hdim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bw = unsafe { s.borrow_device_ptr(weights, 1) };
+        let bo = unsafe { s.borrow_device_ptr(offsets, 1) };
+        let bdp = unsafe { s.borrow_device_ptr(dp, 1) };
+        let bdx = unsafe { s.borrow_device_ptr(dx, 1) };
+        let bds = unsafe { s.borrow_device_ptr(dscores, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res =
+            st.kernels
+                .byte_csr_pool_bwd_async(&bx, &bw, &bo, &bdp, &bdx, &bds, num_patches, hdim);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M98 Strictly-causal gated patch-to-byte unpool forward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_byte_patch_unpool_fwd(
+    x: u64,
+    patches: u64,
+    gate: u64,
+    src_patch: u64,
+    y: u64,
+    total_bytes: u32,
+    hdim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bp = unsafe { s.borrow_device_ptr(patches, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gate, 1) };
+        let bsp = unsafe { s.borrow_device_ptr(src_patch, 1) };
+        let by = unsafe { s.borrow_device_ptr(y, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res =
+            st.kernels
+                .byte_patch_unpool_fwd_async(&bx, &bp, &bg, &bsp, &by, total_bytes, hdim);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M98 Exact analytical backward for strictly-causal gated patch-to-byte unpooling.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_byte_patch_unpool_bwd(
+    patches: u64,
+    gate: u64,
+    src_patch: u64,
+    dy: u64,
+    dx: u64,
+    dp: u64,
+    dgate: u64,
+    total_bytes: u32,
+    num_patches: u32,
+    hdim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bp = unsafe { s.borrow_device_ptr(patches, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gate, 1) };
+        let bsp = unsafe { s.borrow_device_ptr(src_patch, 1) };
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bdx = unsafe { s.borrow_device_ptr(dx, 1) };
+        let bdp = unsafe { s.borrow_device_ptr(dp, 1) };
+        let bdg = unsafe { s.borrow_device_ptr(dgate, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.byte_patch_unpool_bwd_async(
+            &bp,
+            &bg,
+            &bsp,
+            &bdy,
+            &bdx,
+            &bdp,
+            &bdg,
+            total_bytes,
+            num_patches,
+            hdim,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

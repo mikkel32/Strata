@@ -10,6 +10,7 @@ pub mod bitplane_spec;
 pub mod bittune_ops;
 pub mod bpe;
 mod bpe_hf;
+pub mod byte_patch;
 pub mod compiled_trainer;
 pub mod cpu_async_optim;
 pub mod cpu_cold_ffn;

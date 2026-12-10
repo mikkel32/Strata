@@ -1443,6 +1443,36 @@ class StrataLib:
         ]
         c.strata_py_latent_thought_mix_bwd.restype = _C_I32
 
+        # M98 — Tokenizer-Free Dynamic Entropy Byte-Patching
+        c.strata_py_byte_entropy_f32.argtypes = [_C_U64, _C_U64, _C_U32, _C_U32, _C_U64]
+        c.strata_py_byte_entropy_f32.restype = _C_I32
+
+        c.strata_py_byte_patch_boundaries.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_byte_patch_boundaries.restype = _C_I32
+
+        c.strata_py_byte_csr_pool_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_byte_csr_pool_fwd.restype = _C_I32
+
+        c.strata_py_byte_csr_pool_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_byte_csr_pool_bwd.restype = _C_I32
+
+        c.strata_py_byte_patch_unpool_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_byte_patch_unpool_fwd.restype = _C_I32
+
+        c.strata_py_byte_patch_unpool_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_byte_patch_unpool_bwd.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)
