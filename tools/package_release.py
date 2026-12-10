@@ -28,9 +28,11 @@ import subprocess
 import sys
 import zipfile
 
+import os
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-VERSION = "2.3.0"
+VERSION = os.environ.get("STRATA_RELEASE_VERSION", "2.3.0")
 
 
 def platform_tag() -> str:

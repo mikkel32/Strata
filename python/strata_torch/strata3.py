@@ -299,7 +299,7 @@ class Strata3Model(nn.Module):
         """
         if not use_discovered_loss:
             return self.spine.forward_loss(
-                input_ids, targets, include_z_loss=include_z_loss, chunk_tokens=chunk_tokens
+                input_ids, targets, include_z_loss=include_z_loss
             )
 
         h = self.spine.forward_hidden(input_ids)

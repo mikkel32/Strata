@@ -151,11 +151,40 @@ class _RaceLM(nn.Module):
                 if m.bias is not None and m.bias.numel() != n_heads:
                     nn.init.zeros_(m.bias)
 
-    def forward(self, ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward_hidden(self, ids: torch.Tensor) -> torch.Tensor:
         x = self.embed(ids)
         for blk in self.layers:
             x = blk(x)
-        h = self.norm_f(x)
+        return self.norm_f(x)
+
+    def compute_chunked_loss(
+        self, ids: torch.Tensor, targets: torch.Tensor, use_s3_loss: bool, chunk_tokens: int = 1024
+    ) -> torch.Tensor:
+        """Memory-safe chunked CE (never materializes full `[B*T, 50304]` FP32 logits!)."""
+        from strata_torch.invent_v2 import invent_v2_loss_weight_ptx
+
+        h = self.forward_hidden(ids).reshape(-1, self.embed.embedding_dim)
+        t = targets.reshape(-1)
+        n_tot = h.shape[0]
+        tot_loss = torch.zeros((), device=h.device, dtype=torch.float32)
+        for st in range(0, n_tot, chunk_tokens):
+            ed = min(n_tot, st + chunk_tokens)
+            lg = self.lm_head(h[st:ed]).float()
+            tc = t[st:ed]
+            if use_s3_loss:
+                ce_tok = F.cross_entropy(lg, tc, reduction="none", label_smoothing=0.015)
+                with torch.no_grad():
+                    anc = float(ce_tok.mean().item())
+                    sc = float(1.0 / (ce_tok.std().item() + 0.25))
+                shaped = invent_v2_loss_weight_ptx(ce_tok, 0.15, sc, anc)
+                c_loss = shaped.sum() + 0.0002 * torch.logsumexp(lg, dim=-1).pow(2).sum()
+            else:
+                c_loss = F.cross_entropy(lg, tc, reduction="sum")
+            tot_loss = tot_loss + c_loss
+        return tot_loss / float(n_tot)
+
+    def forward(self, ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        h = self.forward_hidden(ids)
         return self.lm_head(h), h
 
 
@@ -172,8 +201,8 @@ def run_iso_wall_cloud_race(
     )
     fw_val = np.memmap(corpus_dir / "val_fineweb.bin", dtype=np.uint16, mode="r")
     cd_val = np.memmap(corpus_dir / "val_code.bin", dtype=np.uint16, mode="r")
-    train_shards = sorted((corpus_dir / "train_shards").glob("*.bin"))
-    assert train_shards, f"No train shards in {corpus_dir / 'train_shards'}"
+    train_shards = sorted(corpus_dir.glob("train_p1_shard_*.bin")) or sorted(corpus_dir.glob("train_p1*.bin"))
+    assert train_shards, f"No train_p1 shards in {corpus_dir}"
     tr_arr = np.memmap(train_shards[0], dtype=np.uint16, mode="r")
 
     vocab_size = 50_304
@@ -208,11 +237,7 @@ def run_iso_wall_cloud_race(
             yb = torch.from_numpy(np.stack([np.asarray(tr_arr[s + 1 : s + seq_len + 1], dtype=np.int64) for s in starts])).to(device)
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", dtype=amp_dt):
-                logits, h = model(xb)
-            if model.s3_loss is not None:
-                loss, _ = model.s3_loss(logits, yb, h)
-            else:
-                loss = F.cross_entropy(logits.float().reshape(-1, vocab_size), yb.reshape(-1))
+                loss = model.compute_chunked_loss(xb, yb, use_s3_loss=(arch == "strata3"), chunk_tokens=1024)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
@@ -232,8 +257,8 @@ def run_iso_wall_cloud_race(
                     bx = torch.from_numpy(np.stack([s[:-1] for s in xs])).to(device)
                     by = torch.from_numpy(np.stack([s[1:] for s in xs])).to(device)
                     with torch.amp.autocast("cuda", dtype=amp_dt):
-                        lg, _ = model(bx)
-                    tot_nll += float(F.cross_entropy(lg.float().reshape(-1, vocab_size), by.reshape(-1), reduction="sum").item())
+                        nll_mean = model.compute_chunked_loss(bx, by, use_s3_loss=False, chunk_tokens=1024)
+                    tot_nll += float(nll_mean.item()) * int(by.numel())
                     tot_tok += int(by.numel())
             return math.exp(min(tot_nll / max(1, tot_tok), 20.0))
 
@@ -472,16 +497,21 @@ def main() -> None:
 
     # Full 3-Phase Resumable Training
     if args.local_smoke:
-        prepare_local_smoke_pack(corpus_dir)
-    elif not (corpus_dir / "train_shards").is_dir():
-        prepare_cloud_corpus_pack(corpus_dir, target_tokens=min(args.target_tokens, 2_500_000_000))
+        manifest = prepare_local_smoke_pack(corpus_dir, REPO_ROOT)
+    else:
+        manifest = prepare_cloud_corpus_pack(
+            corpus_dir,
+            target_tokens=min(args.target_tokens, 2_500_000_000),
+            max_prep_seconds=1800.0,
+        )
 
     ckpt_p = out_dir / "latest.pt"
     state: dict[str, Any] = {
         "phase": 1,
         "step": 0,
         "tokens_seen": 0,
-        "cursor": StreamCursor().to_dict(),
+        "p1_cursor": StreamCursor().to_dict(),
+        "p2_cursor": StreamCursor().to_dict(),
         "sft_cursor": 0,
         "history": [],
     }
@@ -489,10 +519,21 @@ def main() -> None:
         state = load_strata3_ckpt(ckpt_p, model, opt)
         print(f"[Strata-3] Resumed at phase={state['phase']} step={state['step']} tokens={state['tokens_seen']}", flush=True)
 
-    train_shards = sorted((corpus_dir / "train_shards").glob("*.bin"))
-    streamer = ResumableShardStreamer(train_shards, cursor=StreamCursor.from_dict(state["cursor"]))
-    sft_path = corpus_dir / "sft_train.jsonl"
-    sft_streamer = ResumableSftStreamer(sft_path, cursor=int(state.get("sft_cursor", 0))) if sft_path.is_file() else None
+    micro_p1 = max(1, args.batch_size)
+    micro_p2 = max(1, args.batch_size // 2)
+    s1_streamer = ResumableShardStreamer(
+        manifest["train_p1_shards"], micro_p1, args.seq_len_p1, cursor=StreamCursor.from_dict(state["p1_cursor"])
+    )
+    s2_streamer = ResumableShardStreamer(
+        manifest["train_p2_shards"], micro_p2, args.seq_len_p2, cursor=StreamCursor.from_dict(state["p2_cursor"])
+    )
+    sft_seq_len = min(1024, args.seq_len_p1)
+    sft_path = Path(manifest["train_p3_sft"])
+    sft_streamer = (
+        ResumableSftStreamer(sft_path, micro_p1, sft_seq_len, index=int(state.get("sft_cursor", 0)))
+        if sft_path.is_file()
+        else None
+    )
 
     p1_toks = int(args.target_tokens * 0.72)
     p2_toks = int(args.target_tokens * 0.92)
@@ -522,7 +563,7 @@ def main() -> None:
             lr_now = args.lr * 0.25 * (0.2 + 0.8 * 0.5 * (1.0 + math.cos(math.pi * prog)))
         else:
             phase = 3
-            seq_len = min(1024, args.seq_len_p1)
+            seq_len = sft_seq_len
             model.set_wake_mode("bilevel_wake")
             prog = (tok_seen - p2_toks) / max(1, p3_toks - p2_toks)
             lr_now = args.lr * 0.12 * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * prog)))
@@ -530,8 +571,8 @@ def main() -> None:
         if phase != state["phase"]:
             print(f"[Strata-3] Transitioning Phase {state['phase']} -> Phase {phase} at {tok_seen/1e6:.2f}M tokens", flush=True)
             if phase == 3:
-                # Save base checkpoint before ChatML/FIM/DiffEdit SFT!
                 save_strata3_ckpt(out_dir / "strata3_base.pt", model, opt, state)
+                model.export_to_stpk(out_dir / "strata3_base.stpk", use_f16_weights=True)
             state["phase"] = phase
 
         for pg in opt.param_groups:
@@ -539,18 +580,17 @@ def main() -> None:
 
         opt.zero_grad(set_to_none=True)
         step_loss = 0.0
-        micro_bsz = max(1, args.batch_size // (2 if phase == 2 else 1))
         ga = args.grad_accum * (2 if phase == 2 else 1)
 
         for _ in range(ga):
             if phase == 3 and sft_streamer is not None:
-                xb_np, yb_np = sft_streamer.next_batch(micro_bsz, seq_len)
-                xb = torch.from_numpy(xb_np).to(device, non_blocking=True)
-                yb = torch.from_numpy(yb_np).to(device, non_blocking=True)
+                xb_np, yb_np = sft_streamer.next_batch()
+            elif phase == 2:
+                xb_np, yb_np = s2_streamer.next_batch()
             else:
-                xb_np, yb_np = streamer.next_batch(micro_bsz, seq_len)
-                xb = torch.from_numpy(xb_np).to(device, non_blocking=True)
-                yb = torch.from_numpy(yb_np).to(device, non_blocking=True)
+                xb_np, yb_np = s1_streamer.next_batch()
+            xb = torch.from_numpy(xb_np).to(device, non_blocking=True)
+            yb = torch.from_numpy(yb_np).to(device, non_blocking=True)
 
             with torch.amp.autocast("cuda", dtype=torch.bfloat16 if use_bf16 else torch.float16):
                 loss = model.forward_loss(xb, yb, use_discovered_loss=(phase < 3), include_z_loss=True)
@@ -573,9 +613,10 @@ def main() -> None:
         opt.step()
         model.step_host_engram_()
         state["step"] += 1
-        state["cursor"] = streamer.cursor.to_dict()
+        state["p1_cursor"] = s1_streamer.get_cursor().to_dict()
+        state["p2_cursor"] = s2_streamer.get_cursor().to_dict()
         if sft_streamer is not None:
-            state["sft_cursor"] = sft_streamer.cursor
+            state["sft_cursor"] = int(sft_streamer.index)
 
         if state["step"] % 25 == 0 or state["step"] == 1:
             el_s = time.perf_counter() - t_run_start
@@ -591,27 +632,35 @@ def main() -> None:
             t_last_ckpt = time.perf_counter()
             print(f"  [Checkpoint] Saved atomic checkpoint at step={state['step']} ({state['tokens_seen']/1e6:.1f}M tok)", flush=True)
 
+    s1_streamer.close()
+    s2_streamer.close()
+    if sft_streamer is not None:
+        sft_streamer.close()
+
     # Final evaluations on strictly disjoint held-out validation binaries (Plasticity OFF & ON)
-    val_fw = corpus_dir / "val_fineweb.bin"
-    val_cd = corpus_dir / "val_code.bin"
-    val_repo = corpus_dir / "val_repo_long.bin"
+    val_fw = Path(manifest["val_fineweb"])
+    val_cd = Path(manifest["val_code"])
+    val_repo = Path(manifest["val_repo_long"])
     eval_summary: dict[str, Any] = {}
+    val_sl = min(1024, args.seq_len_p1)
     if val_fw.is_file():
-        _, fw_off = eval_strata3_val(model, val_fw, 1024, 4, 16, device, plasticity=False)
-        _, fw_on = eval_strata3_val(model, val_fw, 1024, 4, 16, device, plasticity=True)
+        _, fw_off = eval_strata3_val(model, val_fw, val_sl, 4, 8, device, plasticity=False)
+        _, fw_on = eval_strata3_val(model, val_fw, val_sl, 4, 8, device, plasticity=True)
         eval_summary["fineweb_ppl_off"] = round(fw_off, 3)
         eval_summary["fineweb_ppl_on"] = round(fw_on, 3)
     if val_cd.is_file():
-        _, cd_off = eval_strata3_val(model, val_cd, 1024, 4, 16, device, plasticity=False)
-        _, cd_on = eval_strata3_val(model, val_cd, 1024, 4, 16, device, plasticity=True)
+        _, cd_off = eval_strata3_val(model, val_cd, val_sl, 4, 8, device, plasticity=False)
+        _, cd_on = eval_strata3_val(model, val_cd, val_sl, 4, 8, device, plasticity=True)
         eval_summary["code_ppl_off"] = round(cd_off, 3)
         eval_summary["code_ppl_on"] = round(cd_on, 3)
     if val_repo.is_file():
-        _, rp_off = eval_strata3_val(model, val_repo, 2048, 2, 8, device, plasticity=False)
-        _, rp_on = eval_strata3_val(model, val_repo, 2048, 2, 8, device, plasticity=True)
+        _, rp_off = eval_strata3_val(model, val_repo, min(2048, args.seq_len_p2), 2, 6, device, plasticity=False)
+        _, rp_on = eval_strata3_val(model, val_repo, min(2048, args.seq_len_p2), 2, 6, device, plasticity=True)
         eval_summary["repo_long_ppl_off"] = round(rp_off, 3)
         eval_summary["repo_long_ppl_on"] = round(rp_on, 3)
 
+    if not (out_dir / "strata3_base.stpk").is_file():
+        model.export_to_stpk(out_dir / "strata3_base.stpk", use_f16_weights=True)
     save_strata3_ckpt(out_dir / "strata3_chat.pt", model, opt, state)
     exp_chat = model.export_to_stpk(out_dir / "strata3_chat.stpk", use_f16_weights=True)
     summary = {
