@@ -167,7 +167,7 @@ pub fn autotune_gemm(
             continue;
         }
 
-        let loaded = session.load_cubin(&cubin)?;
+        let loaded = session.load_cubin_or_ptx(&cubin, &ptx)?;
         let grid = (n.div_ceil(cand.tile_n), m.div_ceil(cand.tile_m), 1);
         let block = (cand.block_x(), cand.block_y(), 1);
         let (mut pa, mut pb, mut pc) = (

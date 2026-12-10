@@ -447,13 +447,12 @@ pub fn probe_live_hardware(
         });
     }
 
-    let target = session.device.best_ptx_target().ok_or_else(|| {
-        RuntimeError::InvalidArgument(format!("GPU sm_{major}{minor} below sm_75"))
-    })?;
-    let ptx = emit_hw_probe_only_ptx(target)
-        .map_err(|e| RuntimeError::InvalidArgument(format!("hw probe PTX failed: {e}")))?;
-    let (cubin, _log) = session.compile_ptx_for_target_with_log(&ptx, target)?;
-    let module = session.load_cubin(&cubin)?;
+    // Load micro-probe kernels via forward-compatible driver PTX JIT (with automatic sm_120 -> sm_90
+    // fallback if an older driver rejects PTX 8.7). Never load a mismatched-arch SASS CUBIN via
+    // `load_cubin`, which throws `CUresult=209` (`CUDA_ERROR_NO_BINARY_FOR_GPU`) on consumer Blackwell
+    // (`sm_120`) when compiled for `sm_90`.
+    let (_loaded_target, module) =
+        session.load_emitted_ptx_with_fallback(emit_hw_probe_only_ptx)?;
 
     let f_hbm = session.get_function(&module, "strata_probe_hbm_bw")?;
     let f_l2 = session.get_function(&module, "strata_probe_l2_bw")?;

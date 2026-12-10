@@ -13,6 +13,7 @@ mod emit_dinov3_proto_loss;
 mod emit_dinov3_proto_tc;
 mod emit_dit_kernels;
 mod emit_flash_attn;
+mod emit_flash_attn_bias;
 mod emit_flash_attn_sm80;
 mod emit_flash_attn_tc;
 mod emit_flash_attn_tc_bwd;
@@ -58,6 +59,7 @@ mod emit_runtime_nd;
 mod emit_runtime_nn;
 mod emit_runtime_ops;
 mod emit_sm100;
+mod emit_sm120;
 mod emit_sm90;
 mod emit_special;
 mod emit_strata_zip;
@@ -97,6 +99,7 @@ pub use emit_decode_sampler::emit_decode_sampler_only_ptx;
 pub use emit_dflash2::emit_dflash2_only_ptx;
 pub use emit_dinov3_proto_loss::emit_dinov3_proto_loss_only_ptx;
 pub use emit_dit_kernels::emit_dit_only_ptx;
+pub use emit_flash_attn_bias::emit_flash_attn_bias_only_ptx;
 pub use emit_flash_attn_tc::emit_flash_attn_tc_only_ptx;
 pub use emit_flash_mla::emit_flash_mla_only_ptx;
 pub use emit_fp8::emit_fp8_only_ptx;
@@ -134,6 +137,7 @@ pub use emit_qwen4_qsa::emit_qwen4_qsa_only_ptx;
 pub use emit_runtime_ops::emit_runtime_ops_ptx;
 pub use emit_sm90::emit_hopper_sm90a_ptx;
 pub use emit_sm100::emit_blackwell_sm100a_ptx;
+pub use emit_sm120::{emit_blackwell_sm120_ptx, emit_nvfp4_ste_only_ptx};
 pub use emit_strata_zip::emit_strata_zip_only_ptx;
 pub use emit_superopt_tc::emit_superopt_tc_gemm_ptx;
 pub use emit_ttt_bwd::emit_ttt_bwd_only_ptx;
@@ -200,6 +204,10 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_ttt_bwd::emit_ttt_bwd_kernels(target, &mut out);
     out.push('\n');
     emit_ttt_plastic::emit_ttt_plastic_kernels(target, &mut out);
+    out.push('\n');
+    emit_sm120::emit_nvfp4_ste_kernels(target, &mut out);
+    out.push('\n');
+    emit_flash_attn_bias::emit_flash_attn_bias_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }
@@ -325,7 +333,7 @@ pub fn emit_module_ptx(
     let mut out = emit_header(target);
     let mut emitted_any = false;
 
-    // 0. For Hopper sm_90a and Blackwell sm_100a, emit architecture-native wgmma/TMA or tcgen05/TMEM kernels.
+    // 0. For Hopper sm_90a and Blackwell sm_100a/sm_120/sm_120a, emit architecture-native kernels.
     match target {
         PtxTarget::Sm90a => {
             emit_sm90::emit_hopper_kernels(&mut out);
@@ -334,6 +342,18 @@ pub fn emit_module_ptx(
         }
         PtxTarget::Sm100a => {
             emit_sm100::emit_blackwell_kernels(&mut out);
+            out.push('\n');
+            emitted_any = true;
+        }
+        PtxTarget::Sm120 => {
+            emit_sm120::emit_sm120_general_kernels(target, &mut out);
+            out.push('\n');
+            emitted_any = true;
+        }
+        PtxTarget::Sm120a => {
+            emit_sm120::emit_sm120_general_kernels(target, &mut out);
+            out.push('\n');
+            emit_sm120::emit_sm120_fp4_tc_kernels(&mut out);
             out.push('\n');
             emitted_any = true;
         }

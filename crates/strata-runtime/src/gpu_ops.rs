@@ -29,15 +29,7 @@ pub struct GpuKernelLib<'a> {
 impl<'a> GpuKernelLib<'a> {
     /// Emit, verify, and JIT-compile Strata's full runtime PTX kernel suite onto the active GPU.
     pub fn load(session: &'a CudaSession) -> Result<Self, RuntimeError> {
-        let target = session.device.best_ptx_target().ok_or_else(|| {
-            RuntimeError::InvalidArgument(format!(
-                "GPU sm_{}{} is below minimum supported sm_75",
-                session.device.compute_major, session.device.compute_minor
-            ))
-        })?;
-        let ptx = emit_runtime_ops_ptx(target)
-            .map_err(|e| RuntimeError::InvalidArgument(format!("runtime PTX emit failed: {e}")))?;
-        let module = session.load_ptx(&ptx)?;
+        let (target, module) = session.load_emitted_ptx_with_fallback(emit_runtime_ops_ptx)?;
         Ok(Self {
             session,
             target,

@@ -88,7 +88,7 @@ impl CompiledFusedModule {
                     .saturating_add(stats.total_spill_loads)
                     .saturating_add(stats.max_stack_frame_bytes);
                 let loaded = if spills == 0 {
-                    Some(session.load_cubin(&cubin)?)
+                    Some(session.load_cubin_or_ptx(&cubin, ptx)?)
                 } else {
                     None
                 };

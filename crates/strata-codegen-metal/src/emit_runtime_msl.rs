@@ -633,7 +633,7 @@ fn emit_genesis_metal4_kernels(out: &mut String) {
              if (lane == 0) {{ Y[row * N + col] = half(acc); }}\n\
          }}\n\
          \n\
-         // (c) M83/M86 SRAM-Resident `genesis_plasticity_v1` Nonlinear Living Weights Step (16 KiB SRAM)\n\
+         // (c) M83/M86 SRAM-Resident `genesis_plasticity_v1` Nonlinear Living Weights Step (16.5 KiB SRAM)\n\
          kernel void strata_metal_ttt_living_step_f32(\n\
              device const float* Q [[buffer(0)]],\n\
              device const float* K [[buffer(1)]],\n\
@@ -646,11 +646,14 @@ fn emit_genesis_metal4_kernels(out: &mut String) {
              uint tgid [[threadgroup_position_in_grid]],\n\
              uint tid [[thread_index_in_threadgroup]]\n\
          ) {{\n\
-             // 4 * 32 * 32 * 4 B = 16,384 B SRAM (half of Apple Silicon 32 KiB limit!)\n\
+             // 4 * 32 * 32 * 4 B + 3 * 32 * 4 B = 16,768 B SRAM (half of Apple Silicon 32 KiB limit!)\n\
              threadgroup float sh_w1[1024];\n\
              threadgroup float sh_w2[1024];\n\
              threadgroup float sh_m1[1024];\n\
              threadgroup float sh_m2[1024];\n\
+             threadgroup float sh_h[32];\n\
+             threadgroup float sh_d2[32];\n\
+             threadgroup float sh_hq[32];\n\
              const uint BH = cfg.x;\n\
              if (tgid >= BH || tid >= 32) return;\n\
              device float* st = State + tgid * 4096;\n\
@@ -666,24 +669,42 @@ fn emit_genesis_metal4_kernels(out: &mut String) {
              for (uint c = 0; c < 32; ++c) {{ z1 = fma(sh_w1[tid * 32 + c], K[tgid * 32 + c], z1); }}\n\
              float sig = 1.0f / (1.0f + exp(-clamp(z1, -20.0f, 20.0f)));\n\
              float h_i = z1 * sig;\n\
+             float dsilu_i = sig * (1.0f + z1 * (1.0f - sig));\n\
+             sh_h[tid] = h_i;\n\
+             threadgroup_barrier(mem_flags::mem_threadgroup);\n\
              float pred = K[tgid * 32 + tid];\n\
-             for (uint c = 0; c < 32; ++c) {{ pred = fma(sh_w2[tid * 32 + c], h_i, pred); }}\n\
+             for (uint c = 0; c < 32; ++c) {{ pred = fma(sh_w2[tid * 32 + c], sh_h[c], pred); }}\n\
              float err = pred - V[tgid * 32 + tid];\n\
              float d2 = tanh(err);\n\
+             sh_d2[tid] = d2;\n\
              float rms_e = sqrt(simd_sum(err * err) / 32.0f + 1e-6f);\n\
              float eta_eff = Eta[tgid] * (1.0f + 0.5f * (tanh(3.5f * rms_e) - 0.5f));\n\
              float lam = Lam[tgid];\n\
+             threadgroup_barrier(mem_flags::mem_threadgroup);\n\
+             float dh = 0.0f;\n\
+             for (uint r = 0; r < 32; ++r) {{ dh = fma(sh_w2[r * 32 + tid], sh_d2[r], dh); }}\n\
+             float dz1 = dh * dsilu_i;\n\
              for (uint c = 0; c < 32; ++c) {{\n\
                  uint idx = tid * 32 + c;\n\
-                 float m2n = 0.80f * sh_m2[idx] + d2 * h_i;\n\
+                 float m2n = 0.80f * sh_m2[idx] + d2 * sh_h[c];\n\
+                 float m1n = 0.80f * sh_m1[idx] + dz1 * K[tgid * 32 + c];\n\
                  sh_m2[idx] = m2n;\n\
-                 sh_w2[idx] = lam * sh_w2[idx] + 0.5f * (1.0f - lam) * st[1024 + idx] - eta_eff * m2n;\n\
+                 sh_m1[idx] = m1n;\n\
+                 sh_w2[idx] = lam * sh_w2[idx] - eta_eff * m2n;\n\
+                 sh_w1[idx] = lam * sh_w1[idx] - eta_eff * m1n;\n\
+                 st[idx] = sh_w1[idx];\n\
                  st[1024 + idx] = sh_w2[idx];\n\
+                 st[2048 + idx] = m1n;\n\
                  st[3072 + idx] = m2n;\n\
              }}\n\
              threadgroup_barrier(mem_flags::mem_threadgroup);\n\
+             float zq = 0.0f;\n\
+             for (uint c = 0; c < 32; ++c) {{ zq = fma(sh_w1[tid * 32 + c], Q[tgid * 32 + c], zq); }}\n\
+             float sigq = 1.0f / (1.0f + exp(-clamp(zq, -20.0f, 20.0f)));\n\
+             sh_hq[tid] = zq * sigq;\n\
+             threadgroup_barrier(mem_flags::mem_threadgroup);\n\
              float y_i = Q[tgid * 32 + tid];\n\
-             for (uint c = 0; c < 32; ++c) {{ y_i = fma(sh_w2[tid * 32 + c], Q[tgid * 32 + c], y_i); }}\n\
+             for (uint c = 0; c < 32; ++c) {{ y_i = fma(sh_w2[tid * 32 + c], sh_hq[c], y_i); }}\n\
              Out[tgid * 32 + tid] = y_i;\n\
          }}\n\
          \n\

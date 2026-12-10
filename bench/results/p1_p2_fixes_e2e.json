@@ -1,0 +1,250 @@
+{
+  "01_hw_probe": {
+    "ordinal": 0,
+    "device_uuid": "GPU-3f2aa57e-c156-428e-070f-46778f336833",
+    "device_name": "NVIDIA GeForce RTX 2070 SUPER",
+    "compute_major": 7,
+    "compute_minor": 5,
+    "sm_count": 40,
+    "cuda_cores_per_sm": 64,
+    "total_cuda_cores": 2560,
+    "warp_size": 32,
+    "max_threads_per_block": 1024,
+    "max_threads_per_sm": 1024,
+    "max_blocks_per_sm": 16,
+    "max_regs_per_block": 65536,
+    "max_regs_per_sm": 65536,
+    "max_sram_per_block": 49152,
+    "max_sram_per_block_optin": 65536,
+    "max_sram_per_sm": 65536,
+    "l2_cache_bytes": 4194304,
+    "max_persisting_l2_bytes": 0,
+    "max_access_policy_window_bytes": 0,
+    "mem_bus_width_bits": 256,
+    "mem_clock_khz": 7001000,
+    "sm_clock_khz": 1800000,
+    "total_vram_bytes": 8589475840,
+    "free_vram_bytes": 7477395456,
+    "measured_hbm_bw_gb_s": 360.65,
+    "measured_l2_bw_gb_s": 1477.28,
+    "measured_fp32_tflops": 7.991,
+    "measured_tc_tflops": 32.348,
+    "supports_fp8_mma": false,
+    "measured_fp8_tflops_est": 0.0,
+    "probe_wall_ms": 12.29,
+    "from_cache": false
+  },
+  "02_fa_bias_dwconv7": {
+    "fa_bias_max_err": 1.1920928955078125e-06,
+    "dwconv7_max_err": 1.52587890625e-05
+  },
+  "03_m78_cold_head": {
+    "loss_unscaled": 13.12069320678711,
+    "loss_cold_scaled": 2.2701563835144043
+  },
+  "04_fused_bwd_offload": {
+    "fused_bwd_max_err": 0.0,
+    "ckpt_grad_err": 0.0,
+    "vram_plan": {
+      "effective_depth": 120,
+      "base_nvfp4_gib": 18.335,
+      "lora_plus_m78_1state_gib": 1.043,
+      "fused_bwd_grad_gib": 0.013,
+      "double_buf_act_gpu_gib": 0.188,
+      "pinned_host_act_gib": 3.75,
+      "total_strata_vram_gib": 19.579,
+      "naive_bf16_vram_gib": 89.779,
+      "fits_budget": true,
+      "vram_budget_gib": 32.0
+    }
+  },
+  "05_continual": {
+    "leakage": 5.836712949658273e-05,
+    "fused_captured": [
+      "dw.weight",
+      "fc_mirrored.weight"
+    ]
+  },
+  "06_coreml_living": {
+    "ts_err": 0.0,
+    "cuda_out_err": 5.960464477539063e-08,
+    "cuda_state_err": 1.1920928955078125e-07,
+    "sram_bytes": 16768
+  },
+  "07_ste_nvfp4_fold": {
+    "nvfp4_snr_db": 22.42056442533022,
+    "rtn_snr_db": 20.495799862078524,
+    "survival": 1.200019496830283
+  },
+  "08_grouped_moe_lora": {
+    "inactive_diff": 0.0,
+    "active_delta": 0.009999774396419525
+  },
+  "09_delta_bundle": {
+    "parity_ok": true,
+    "max_abs_err": 0.0,
+    "prefold_byte_diffs": 0,
+    "checks_passed": 19,
+    "artifacts": {
+      "stdb": {
+        "path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\canonical.stdb",
+        "bytes": 32789,
+        "tensor_count": 7,
+        "payload_sha256": "54f099fd769c3cce2559c96d6c038402ca0f72f8a30296f93aa1e6c0161a52a1"
+      },
+      "basalt": {
+        "path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\model.basalt",
+        "bytes": 32789,
+        "tensor_count": 7,
+        "payload_sha256": "54f099fd769c3cce2559c96d6c038402ca0f72f8a30296f93aa1e6c0161a52a1"
+      },
+      "gguf": {
+        "path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\model.gguf",
+        "version": 3,
+        "tensor_count": 8,
+        "kv_count": 10,
+        "bytes": 32064
+      },
+      "mlx": {
+        "safetensors_path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\mlx_out\\adapters.safetensors",
+        "config_path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\mlx_out\\adapter_config.json",
+        "tensor_count": 7,
+        "bytes": 31523
+      }
+    }
+  },
+  "10_dflash2_codistill": {
+    "active_steps": 42,
+    "initial_kl": 5.347667694091797,
+    "final_kl": 0.38079899549484253,
+    "initial_top1_agreement": 0.0,
+    "final_top1_agreement": 0.3125,
+    "final_top5_agreement": 0.6875
+  },
+  "11_head_surgery_losses": {
+    "ce_err": 1.9073486328125e-06,
+    "kl_err": 1.9371509552001953e-07,
+    "margin_lift": 2.5000000298023224
+  },
+  "12_checkpoint_audit": {
+    "step": 4,
+    "checkpoint_tag": "e2e_v231",
+    "moe_router": {
+      "layers_audited": 1,
+      "mean_load_cv": 0.06591,
+      "total_dead_experts": 0,
+      "mean_entropy_drift": 0.00628,
+      "mean_kl_drift": 0.001382,
+      "per_layer": {
+        "moe": {
+          "num_experts": 8,
+          "load_cv": 0.06591,
+          "min_load_ratio": 0.864,
+          "max_load_ratio": 1.1024,
+          "dead_experts": 0,
+          "shannon_entropy": 2.03804,
+          "normalized_entropy": 0.98009,
+          "entropy_drift": 0.00628,
+          "kl_drift": 0.001382
+        }
+      }
+    },
+    "subspace_leakage": {
+      "global_leakage_ratio": 0.0004973585993244415,
+      "max_layer_leakage_ratio": 0.0014295473454266113,
+      "protected_layers": 3,
+      "fused_layers_captured": [],
+      "per_layer_leakage": {
+        "q_proj.weight": 0.00030795266160954277,
+        "moe.router.weight": 0.00099208017835422,
+        "lm_head.weight": 0.0014295473454266113
+      }
+    },
+    "quant_survival": {
+      "quant_format": "nvfp4",
+      "tensors_audited": 9,
+      "by_group": {
+        "attn": {
+          "tensors": 1,
+          "mean_survival_ratio": 1166.70171,
+          "min_survival_ratio": 1166.70171,
+          "mean_snr_db": 21.151,
+          "mean_rtn_snr_db": 20.018,
+          "snr_gain_db": 1.133
+        },
+        "head": {
+          "tensors": 1,
+          "mean_survival_ratio": 6283.93112,
+          "min_survival_ratio": 6283.93112,
+          "mean_snr_db": 20.988,
+          "mean_rtn_snr_db": 19.829,
+          "snr_gain_db": 1.16
+        },
+        "moe": {
+          "tensors": 7,
+          "mean_survival_ratio": 179847704.23237,
+          "min_survival_ratio": 0.99633,
+          "mean_snr_db": 22.186,
+          "mean_rtn_snr_db": 20.98,
+          "snr_gain_db": 1.205
+        }
+      },
+      "per_tensor": {
+        "q_proj.weight": {
+          "group": "attn",
+          "survival_ratio": 1166.70171,
+          "snr_db": 21.151,
+          "rtn_snr_db": 20.018
+        },
+        "moe.router.weight": {
+          "group": "moe",
+          "survival_ratio": 4523.17761,
+          "snr_db": 20.884,
+          "rtn_snr_db": 19.49
+        },
+        "moe.gate_proj.lora_A": {
+          "group": "moe",
+          "survival_ratio": 470471184.03749,
+          "snr_db": 21.092,
+          "rtn_snr_db": 19.783
+        },
+        "moe.gate_proj.lora_B": {
+          "group": "moe",
+          "survival_ratio": 0.99805,
+          "snr_db": 23.346,
+          "rtn_snr_db": 22.044
+        },
+        "moe.up_proj.lora_A": {
+          "group": "moe",
+          "survival_ratio": 494901947.63913,
+          "snr_db": 21.085,
+          "rtn_snr_db": 19.806
+        },
+        "moe.up_proj.lora_B": {
+          "group": "moe",
+          "survival_ratio": 0.99763,
+          "snr_db": 24.359,
+          "rtn_snr_db": 23.421
+        },
+        "moe.down_proj.lora_A": {
+          "group": "moe",
+          "survival_ratio": 293556271.78036,
+          "snr_db": 20.962,
+          "rtn_snr_db": 19.835
+        },
+        "moe.down_proj.lora_B": {
+          "group": "moe",
+          "survival_ratio": 0.99633,
+          "snr_db": 23.572,
+          "rtn_snr_db": 22.483
+        },
+        "lm_head.weight": {
+          "group": "head",
+          "survival_ratio": 6283.93112,
+          "snr_db": 20.988,
+          "rtn_snr_db": 19.829
+        }
+      }
+    }
+  }
+}

@@ -1397,6 +1397,205 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
 
     _torch_flash_attn_tc_fwd.register_autograd(_fa_tc_backward, setup_context=_fa_tc_setup_ctx)
 
+    class _FlashAttnBiasFn(torch.autograd.Function):
+        """2D Box-Biased & Rectangular Cross-Attention FlashAttention-2 (`O(Q*M)`-free HBM, exact `dBias`)."""
+
+        @staticmethod
+        def forward(  # type: ignore[override]
+            ctx,
+            q: torch.Tensor,
+            k: torch.Tensor,
+            v: torch.Tensor,
+            bias: torch.Tensor | None,
+            scale: float,
+            causal: bool,
+            window: int,
+            layout_bthd: bool,
+        ) -> torch.Tensor:
+            if not q.is_cuda:
+                raise StrataRuntimeError("flash_attention_tc (biased) requires CUDA tensors")
+            q_orig_dtype = q.dtype
+            if layout_bthd:
+                q_bhtd = q.transpose(1, 2).contiguous().float()
+                k_bhtd = k.transpose(1, 2).contiguous().float()
+                v_bhtd = v.transpose(1, 2).contiguous().float()
+            else:
+                q_bhtd = q.contiguous().float()
+                k_bhtd = k.contiguous().float()
+                v_bhtd = v.contiguous().float()
+            bsz, hq, qlen, hdim = (
+                int(q_bhtd.shape[0]),
+                int(q_bhtd.shape[1]),
+                int(q_bhtd.shape[2]),
+                int(q_bhtd.shape[3]),
+            )
+            hkv, kvlen = int(k_bhtd.shape[1]), int(k_bhtd.shape[2])
+            if hdim > 128:
+                raise StrataRuntimeError(f"flash_attention_tc (biased) supports hdim <= 128, got {hdim}")
+
+            bias_c: torch.Tensor | None = None
+            bias_orig_shape: tuple[int, ...] | None = None
+            bias_orig_dtype = q.dtype
+            bias_sb = 0
+            bias_sh = 0
+            dbias_atomic = False
+            if bias is not None:
+                bias_orig_shape = tuple(int(d) for d in bias.shape)
+                bias_orig_dtype = bias.dtype
+                if bias.dtype == torch.bool:
+                    bf = torch.where(bias, 0.0, -1.0e9).to(device=q.device, dtype=torch.float32)
+                else:
+                    bf = bias.to(device=q.device, dtype=torch.float32)
+                if bf.ndim == 2:
+                    bf = bf.view(1, 1, int(bf.shape[0]), int(bf.shape[1]))
+                elif bf.ndim == 3:
+                    bf = bf.unsqueeze(1)
+                elif bf.ndim != 4:
+                    raise StrataRuntimeError(
+                        f"attn_bias/attn_mask must have 2, 3, or 4 dims, got {bias.shape}"
+                    )
+                bb, bh, bq, bkv = (int(bf.shape[0]), int(bf.shape[1]), int(bf.shape[2]), int(bf.shape[3]))
+                if bq != qlen or bkv != kvlen or bb not in (1, bsz) or bh not in (1, hq):
+                    raise StrataRuntimeError(
+                        f"attn_bias shape {tuple(bias.shape)} incompatible with Q={q_bhtd.shape}, K={k_bhtd.shape}"
+                    )
+                bias_c = bf.contiguous()
+                bias_sh = (qlen * kvlen) if bh == hq else 0
+                bias_sb = (bh * qlen * kvlen) if bb == bsz else 0
+                dbias_atomic = (bb == 1 and bsz > 1) or (bh == 1 and hq > 1)
+
+            out = torch.empty_like(q_bhtd)
+            lse = torch.empty((bsz, hq, qlen), dtype=torch.float32, device=q_bhtd.device)
+            lib = get_lib()
+            lib.check(
+                lib.cdll.strata_py_flash_attn_bias_fwd(
+                    q_bhtd.data_ptr(),
+                    k_bhtd.data_ptr(),
+                    v_bhtd.data_ptr(),
+                    bias_c.data_ptr() if bias_c is not None else 0,
+                    out.data_ptr(),
+                    lse.data_ptr(),
+                    bsz,
+                    hq,
+                    hkv,
+                    qlen,
+                    kvlen,
+                    hdim,
+                    float(scale),
+                    1 if causal else 0,
+                    int(window),
+                    int(bias_sb),
+                    int(bias_sh),
+                    _cur_stream(q_bhtd),
+                ),
+                "strata_py_flash_attn_bias_fwd",
+            )
+            saved = [q_bhtd, k_bhtd, v_bhtd, out, lse]
+            if bias_c is not None:
+                saved.append(bias_c)
+            ctx.save_for_backward(*saved)
+            ctx.has_bias = bias_c is not None
+            ctx.meta = (
+                scale,
+                causal,
+                window,
+                layout_bthd,
+                q_orig_dtype,
+                k.dtype,
+                v.dtype,
+                bias_orig_shape,
+                bias_orig_dtype,
+                bias_sb,
+                bias_sh,
+                dbias_atomic,
+            )
+            res = out.transpose(1, 2).contiguous() if layout_bthd else out
+            return res if res.dtype == q_orig_dtype else res.to(q_orig_dtype)
+
+        @staticmethod
+        def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+            saved = ctx.saved_tensors
+            q_bhtd, k_bhtd, v_bhtd, out, lse = saved[:5]
+            bias_c = saved[5] if ctx.has_bias else None
+            (
+                scale,
+                causal,
+                window,
+                layout_bthd,
+                q_dt,
+                k_dt,
+                v_dt,
+                bias_orig_shape,
+                bias_orig_dtype,
+                bias_sb,
+                bias_sh,
+                dbias_atomic,
+            ) = ctx.meta
+            dout = (
+                grad_out.transpose(1, 2).contiguous().float()
+                if layout_bthd
+                else grad_out.contiguous().float()
+            )
+            bsz, hq, qlen, hdim = (
+                int(q_bhtd.shape[0]),
+                int(q_bhtd.shape[1]),
+                int(q_bhtd.shape[2]),
+                int(q_bhtd.shape[3]),
+            )
+            hkv, kvlen = int(k_bhtd.shape[1]), int(k_bhtd.shape[2])
+            dq = torch.empty_like(q_bhtd)
+            dk = torch.empty_like(k_bhtd)
+            dv = torch.empty_like(v_bhtd)
+            need_dbias = bias_c is not None and ctx.needs_input_grad[3]
+            dbias = torch.zeros_like(bias_c) if need_dbias else None
+            lib = get_lib()
+            lib.check(
+                lib.cdll.strata_py_flash_attn_bias_bwd(
+                    q_bhtd.data_ptr(),
+                    k_bhtd.data_ptr(),
+                    v_bhtd.data_ptr(),
+                    bias_c.data_ptr() if bias_c is not None else 0,
+                    out.data_ptr(),
+                    dout.data_ptr(),
+                    lse.data_ptr(),
+                    dq.data_ptr(),
+                    dk.data_ptr(),
+                    dv.data_ptr(),
+                    dbias.data_ptr() if dbias is not None else 0,
+                    bsz,
+                    hq,
+                    hkv,
+                    qlen,
+                    kvlen,
+                    hdim,
+                    float(scale),
+                    1 if causal else 0,
+                    int(window),
+                    int(bias_sb),
+                    int(bias_sh),
+                    1 if dbias_atomic else 0,
+                    _cur_stream(q_bhtd),
+                ),
+                "strata_py_flash_attn_bias_bwd",
+            )
+            if layout_bthd:
+                dq = dq.transpose(1, 2).contiguous()
+                dk = dk.transpose(1, 2).contiguous()
+                dv = dv.transpose(1, 2).contiguous()
+            db_ret = None
+            if dbias is not None and bias_orig_shape is not None:
+                db_ret = dbias.view(bias_orig_shape).to(bias_orig_dtype)
+            return (
+                dq.to(q_dt),
+                dk.to(k_dt),
+                dv.to(v_dt),
+                db_ret,
+                None,
+                None,
+                None,
+                None,
+            )
+
     def flash_attention_tc(
         q: torch.Tensor,
         k: torch.Tensor,
@@ -1405,8 +1604,23 @@ if torch is not None and hasattr(torch, "library") and hasattr(torch.library, "c
         causal: bool = True,
         window: int = 0,
         layout_bthd: bool = False,
+        attn_bias: torch.Tensor | None = None,
+        attn_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        """FlashAttention-2/4 with optional 2D broadcastable float bias / mask & rectangular `Q != M`.
+
+        Supports vision/DETR 2D spatial biases (`attn_mask = -gamma * dist2` of shape `[B, H, Q, M]`,
+        `[B, 1, Q, M]`, `[1, H, Q, M]`, `[1, 1, Q, M]`, or `[Q, M]`) with exact `dQ`/`dK`/`dV`/`dBias`.
+        """
         sc = scale if scale > 0.0 else 1.0 / math.sqrt(int(q.shape[-1]))
+        eff_bias = attn_bias if attn_bias is not None else attn_mask
+        qlen = int(q.shape[1] if layout_bthd else q.shape[2])
+        kvlen = int(k.shape[1] if layout_bthd else k.shape[2])
+        hdim = int(q.shape[-1])
+        if eff_bias is not None or qlen != kvlen or hdim not in (64, 80, 96, 128):
+            return _FlashAttnBiasFn.apply(
+                q, k, v, eff_bias, sc, bool(causal), int(window), bool(layout_bthd)
+            )
         out, _ = torch.ops.strata.flash_attention_tc_fwd(
             q, k, v, sc, causal, window, layout_bthd
         )

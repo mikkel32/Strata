@@ -21,6 +21,7 @@ pub const CU_MEMHOSTALLOC_PORTABLE: c_uint = 0x01;
 pub const CU_MEMHOSTALLOC_WRITECOMBINED: c_uint = 0x04;
 
 pub const CUDA_SUCCESS: CuResult = 0;
+pub const CUDA_ERROR_NO_BINARY_FOR_GPU: CuResult = 209;
 pub const CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK: c_int = 1;
 pub const CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK: c_int = 8;
 pub const CU_DEVICE_ATTRIBUTE_WARP_SIZE: c_int = 10;
@@ -81,6 +82,8 @@ pub const CU_TARGET_COMPUTE_90: usize = 90;
 pub const CU_COMPUTE_ACCELERATED_TARGET_BASE: usize = 0x10000;
 pub const CU_TARGET_COMPUTE_90A: usize = CU_COMPUTE_ACCELERATED_TARGET_BASE + 90;
 pub const CU_TARGET_COMPUTE_100A: usize = CU_COMPUTE_ACCELERATED_TARGET_BASE + 100;
+pub const CU_TARGET_COMPUTE_120: usize = 120;
+pub const CU_TARGET_COMPUTE_120A: usize = CU_COMPUTE_ACCELERATED_TARGET_BASE + 120;
 
 pub type FnCuInit = unsafe extern "system" fn(c_uint) -> CuResult;
 pub type FnCuDeviceGetCount = unsafe extern "system" fn(*mut c_int) -> CuResult;

@@ -253,7 +253,7 @@ fn eval_scalar_candidate_live(
         return Ok((1.0e9, spills, f32::INFINITY, elided));
     }
 
-    let loaded = session.load_cubin(&cubin)?;
+    let loaded = session.load_cubin_or_ptx(&cubin, &ptx)?;
     let func = session.get_function(&loaded, "strata_tuned_gemm")?;
     let mut pa = d_a_f32.as_device_ptr();
     let mut pb = d_b_f32.as_device_ptr();
@@ -412,7 +412,7 @@ fn evaluate_gene_live(
         return Ok((1.0e9, spills, f32::INFINITY, elided));
     }
 
-    let loaded = session.load_cubin(&cubin)?;
+    let loaded = session.load_cubin_or_ptx(&cubin, &ptx)?;
     let f_gemm = session.get_function(&loaded, "strata_superopt_tc_gemm")?;
     let f_red = if cfg.split_k > 1 {
         Some(session.get_function(&loaded, "strata_superopt_splitk_reduce")?)

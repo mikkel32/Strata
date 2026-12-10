@@ -905,6 +905,36 @@ def vit_ls_dp_res_ln(
     )
 
 
+# Global lightweight op-level activation capture hooks (so continual learning / GPM
+# covariance collection sees activations even inside fused Strata ops like `mirrored_linear`
+# and `convnext_dwconv7` that bypass `nn.Module.register_forward_pre_hook`).
+_FUSED_ACTIVATION_HOOKS: list = []
+
+
+def register_fused_activation_hook(fn) -> object:
+    """Register a callback `fn(weight_param, x_input, op_kind)` fired inside Strata fused ops.
+
+    Returns a removable handle with `.remove()`. Zero overhead when no hooks are registered.
+    """
+    _FUSED_ACTIVATION_HOOKS.append(fn)
+
+    class _Handle:
+        def remove(self) -> None:
+            try:
+                _FUSED_ACTIVATION_HOOKS.remove(fn)
+            except ValueError:
+                pass
+
+    return _Handle()
+
+
+def _notify_fused_activation(weight: torch.Tensor, x: torch.Tensor, op_kind: str) -> None:
+    if not _FUSED_ACTIVATION_HOOKS:
+        return
+    for hook in tuple(_FUSED_ACTIVATION_HOOKS):
+        hook(weight, x, op_kind)
+
+
 class _MirroredLinearFn(torch.autograd.Function):
     """M43 Zero-Weight-Cast TC Linear using a pre-mirrored FP16/BF16 weight tensor updated by AdamW+EMA.
 
@@ -920,6 +950,8 @@ class _MirroredLinearFn(torch.autograd.Function):
         w_half: torch.Tensor | None,
         bias: torch.Tensor | None,
     ) -> torch.Tensor:
+        if _FUSED_ACTIVATION_HOOKS:
+            _notify_fused_activation(w_f32, x, "linear")
         dev = x.device
         hdtype = _tc_half_dtype(dev)
         xh = x if (x.dtype == hdtype and x.is_contiguous()) else x.contiguous().to(hdtype)
@@ -2436,6 +2468,101 @@ def koleo_loss(x: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
 # =============================================================================
 # Milestone 41 — Fused ConvNeXt-V2 NHWC Kernels & Delayed-Scaling FP8 Ops
 # =============================================================================
+class _ConvNeXtDwConv7Fn(torch.autograd.Function):
+    """Standalone Halo-Tiled SRAM `7x7` Depthwise Conv2d (NHWC native, zero NCHW copies)."""
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx,
+        x_nhwc: torch.Tensor,
+        w: torch.Tensor,
+        b: torch.Tensor | None,
+    ) -> torch.Tensor:
+        if not x_nhwc.is_cuda:
+            raise StrataRuntimeError("convnext_dwconv7 requires CUDA tensors")
+        if _FUSED_ACTIVATION_HOOKS:
+            _notify_fused_activation(w, x_nhwc, "dwconv7_nhwc")
+        xc, is_half = _prepare_epilogue_tensor(x_nhwc)
+        n, h, w_dim, c = int(xc.shape[0]), int(xc.shape[1]), int(xc.shape[2]), int(xc.shape[3])
+        wc = w.contiguous().float().view(c, 49)
+        bc = b.contiguous().float() if b is not None else None
+        y = torch.empty_like(xc)
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_convnext_dwconv7_fwd(
+                xc.data_ptr(),
+                wc.data_ptr(),
+                bc.data_ptr() if bc is not None else 0,
+                y.data_ptr(),
+                n,
+                h,
+                w_dim,
+                c,
+                is_half,
+                _cur_stream(xc),
+            ),
+            "strata_py_convnext_dwconv7_fwd",
+        )
+        ctx.save_for_backward(xc, wc)
+        ctx.has_bias = bc is not None
+        ctx.is_half = is_half
+        ctx.x_dtype = x_nhwc.dtype
+        ctx.w_shape = w.shape
+        ctx.w_dtype = w.dtype
+        ctx.b_dtype = b.dtype if b is not None else torch.float32
+        return y if y.dtype == x_nhwc.dtype else y.to(x_nhwc.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):  # type: ignore[override]
+        xc, wc = ctx.saved_tensors
+        n, h, w_dim, c = int(xc.shape[0]), int(xc.shape[1]), int(xc.shape[2]), int(xc.shape[3])
+        dy_f32 = grad_out.contiguous().float()
+        dx = torch.empty_like(xc)
+        dw = torch.empty((c, 49), dtype=torch.float32, device=xc.device)
+        db = torch.empty((c,), dtype=torch.float32, device=xc.device) if ctx.has_bias else None
+        lib = get_lib()
+        lib.check(
+            lib.cdll.strata_py_convnext_dwconv7_bwd(
+                xc.data_ptr(),
+                wc.data_ptr(),
+                dy_f32.data_ptr(),
+                dx.data_ptr(),
+                dw.data_ptr(),
+                db.data_ptr() if db is not None else 0,
+                n,
+                h,
+                w_dim,
+                c,
+                ctx.is_half,
+                _cur_stream(xc),
+            ),
+            "strata_py_convnext_dwconv7_bwd",
+        )
+        return (
+            dx if dx.dtype == ctx.x_dtype else dx.to(ctx.x_dtype),
+            dw.view(ctx.w_shape).to(ctx.w_dtype),
+            db.to(ctx.b_dtype) if db is not None else None,
+        )
+
+
+def convnext_dwconv7(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None = None,
+    channels_last: bool = False,
+) -> torch.Tensor:
+    """Standalone Halo-Tiled SRAM `7x7` Depthwise Conv2d (`stride=1, padding=3, groups=C`).
+
+    Accepts either standard PyTorch NCHW `[N, C, H, W]` (`channels_last=False`) or native NHWC
+    `[N, H, W, C]` (`channels_last=True`), with weight `[C, 1, 7, 7]` or `[C, 49]`.
+    """
+    if channels_last:
+        return _ConvNeXtDwConv7Fn.apply(x, weight, bias)
+    x_nhwc = x.permute(0, 2, 3, 1).contiguous()
+    y_nhwc = _ConvNeXtDwConv7Fn.apply(x_nhwc, weight, bias)
+    return y_nhwc.permute(0, 3, 1, 2).contiguous()
+
+
 class _ConvNeXtDwConv7LnFn(torch.autograd.Function):
     """M41 Halo-Tiled SRAM `7x7` Depthwise Conv2d + LayerNorm (NHWC, zero saved DWConv buffer)."""
 
@@ -2451,6 +2578,8 @@ class _ConvNeXtDwConv7LnFn(torch.autograd.Function):
     ) -> torch.Tensor:
         if not x.is_cuda:
             raise StrataRuntimeError("convnext_dwconv7_ln requires CUDA tensors")
+        if _FUSED_ACTIVATION_HOOKS:
+            _notify_fused_activation(w, x, "dwconv7_nhwc")
         xc, is_half = _prepare_epilogue_tensor(x)
         n, h, w_dim, c = int(xc.shape[0]), int(xc.shape[1]), int(xc.shape[2]), int(xc.shape[3])
         wc = w.contiguous().float()

@@ -146,7 +146,7 @@ pub fn autotune_tc_gemm(
             continue;
         }
 
-        let loaded = session.load_cubin(&cubin)?;
+        let loaded = session.load_cubin_or_ptx(&cubin, &ptx)?;
         let bm = if cand.tile_m >= 128 { 128_u32 } else { 64_u32 };
         let threads = if bm == 128 { 256_u32 } else { 128_u32 };
         let grid = (n.div_ceil(64), m.div_ceil(bm), 1);
@@ -376,7 +376,7 @@ pub fn autotune_t158_gemm(
             continue;
         }
 
-        let loaded = session.load_cubin(&cubin)?;
+        let loaded = session.load_cubin_or_ptx(&cubin, &ptx)?;
         let grid = (n.div_ceil(64), m.div_ceil(32), 1);
         let block = (128, 1, 1);
         let (mut pa, mut pb, mut pc) = (
@@ -608,7 +608,7 @@ pub fn autotune_jagged_t158_moe(
             continue;
         }
 
-        let loaded = session.load_cubin(&cubin)?;
+        let loaded = session.load_cubin_or_ptx(&cubin, &ptx)?;
         let grid = (
             d_out.div_ceil(64),
             max_expert_tokens.div_ceil(32),
@@ -817,7 +817,7 @@ pub fn autotune_tc_splitk_gemm(
             });
             continue;
         }
-        let loaded = session.load_cubin(&cubin)?;
+        let loaded = session.load_cubin_or_ptx(&cubin, &ptx)?;
         let is_128 = cand.tile_m >= 128 && cand.tile_n >= 128;
         let split_k = cand.pipe_stages.max(1);
         let run_once = || -> Result<(), RuntimeError> {

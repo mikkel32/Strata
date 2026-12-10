@@ -2382,3 +2382,248 @@ pub unsafe extern "C" fn strata_py_finalize_ternary_gammas(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// 2D Box-Biased & Rectangular Cross-Attention FlashAttention-2 Forward (`D <= 128`).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`. `bias` may be `0`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_flash_attn_bias_fwd(
+    q: u64,
+    k: u64,
+    v: u64,
+    bias: u64,
+    out: u64,
+    lse: u64,
+    bsz: u32,
+    hq: u32,
+    hkv: u32,
+    qlen: u32,
+    kvlen: u32,
+    hdim: u32,
+    scale: f32,
+    causal: u32,
+    window: u32,
+    bias_stride_b: u64,
+    bias_stride_h: u64,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q, 4) };
+        let bk = unsafe { s.borrow_device_ptr(k, 4) };
+        let bv = unsafe { s.borrow_device_ptr(v, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out, 4) };
+        let bl = unsafe { s.borrow_device_ptr(lse, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.flash_attn_bias_fwd_async(
+            &bq,
+            &bk,
+            &bv,
+            bias,
+            &bo,
+            &bl,
+            bsz,
+            hq,
+            hkv,
+            qlen,
+            kvlen,
+            hdim,
+            scale,
+            causal != 0,
+            window,
+            bias_stride_b,
+            bias_stride_h,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// 2D Box-Biased & Rectangular Cross-Attention FlashAttention-2 Backward (`dQ`, `dK`, `dV`, optional `dBias`).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`. `bias`/`dbias` may be `0`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_flash_attn_bias_bwd(
+    q: u64,
+    k: u64,
+    v: u64,
+    bias: u64,
+    out: u64,
+    dout: u64,
+    lse: u64,
+    dq: u64,
+    dk: u64,
+    dv: u64,
+    dbias: u64,
+    bsz: u32,
+    hq: u32,
+    hkv: u32,
+    qlen: u32,
+    kvlen: u32,
+    hdim: u32,
+    scale: f32,
+    causal: u32,
+    window: u32,
+    bias_stride_b: u64,
+    bias_stride_h: u64,
+    dbias_atomic: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bq = unsafe { s.borrow_device_ptr(q, 4) };
+        let bk = unsafe { s.borrow_device_ptr(k, 4) };
+        let bv = unsafe { s.borrow_device_ptr(v, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out, 4) };
+        let bdo = unsafe { s.borrow_device_ptr(dout, 4) };
+        let bl = unsafe { s.borrow_device_ptr(lse, 4) };
+        let bdq = unsafe { s.borrow_device_ptr(dq, 4) };
+        let bdk = unsafe { s.borrow_device_ptr(dk, 4) };
+        let bdv = unsafe { s.borrow_device_ptr(dv, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.flash_attn_bias_bwd_async(
+            &bq,
+            &bk,
+            &bv,
+            bias,
+            &bo,
+            &bdo,
+            &bl,
+            &bdq,
+            &bdk,
+            &bdv,
+            dbias,
+            bsz,
+            hq,
+            hkv,
+            qlen,
+            kvlen,
+            hdim,
+            scale,
+            causal != 0,
+            window,
+            bias_stride_b,
+            bias_stride_h,
+            dbias_atomic != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Standalone Fused ConvNeXt `7x7` Depthwise Conv2d Forward + Optional Bias (NHWC).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`. `b` may be `0`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_convnext_dwconv7_fwd(
+    x: u64,
+    w: u64,
+    b: u64,
+    y_out: u64,
+    n: u32,
+    h: u32,
+    w_dim: u32,
+    c: u32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 4) };
+        let bw = unsafe { s.borrow_device_ptr(w, 4) };
+        let by = unsafe { s.borrow_device_ptr(y_out, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res =
+            st.kernels
+                .convnext_dwconv7_fwd_async(&bx, &bw, b, &by, n, h, w_dim, c, is_half != 0);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Standalone Fused ConvNeXt `7x7` Depthwise Conv2d Backward (`dX`, `dW`, optional `dbias`, NHWC).
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`. `db_out` may be `0`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_convnext_dwconv7_bwd(
+    x: u64,
+    w: u64,
+    dy_f32: u64,
+    dx_out: u64,
+    dw_out: u64,
+    db_out: u64,
+    n: u32,
+    h: u32,
+    w_dim: u32,
+    c: u32,
+    is_half: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 4) };
+        let bw = unsafe { s.borrow_device_ptr(w, 4) };
+        let bdy = unsafe { s.borrow_device_ptr(dy_f32, 4) };
+        let bdx = unsafe { s.borrow_device_ptr(dx_out, 4) };
+        let bdw = unsafe { s.borrow_device_ptr(dw_out, 4) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.convnext_dwconv7_bwd_async(
+            &bx,
+            &bw,
+            &bdy,
+            &bdx,
+            &bdw,
+            db_out,
+            n,
+            h,
+            w_dim,
+            c,
+            is_half != 0,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// Cross-Arch NVFP4 (`E2M1` + `UE4M3`, `block=16`) STE Quantize + Pack + Dequantize.
+///
+/// # Safety
+/// All device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_nvfp4_quant_dequant_f32(
+    x_in: u64,
+    out_deq: u64,
+    packed_u8: u64,
+    scales_u8: u64,
+    global_scale: f32,
+    num_blocks: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x_in, 4) };
+        let bo = unsafe { s.borrow_device_ptr(out_deq, 4) };
+        let bp = unsafe { s.borrow_device_ptr(packed_u8, 1) };
+        let bs = unsafe { s.borrow_device_ptr(scales_u8, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res =
+            st.kernels
+                .nvfp4_quant_dequant_f32_async(&bx, &bo, &bp, &bs, global_scale, num_blocks);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

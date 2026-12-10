@@ -599,8 +599,10 @@ fn verify_mma_instruction(
         return;
     }
 
-    let (exp_d, exp_a, exp_b, exp_c) = match opcode {
-        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32" => (4_usize, 2_usize, 1_usize, 4_usize),
+    let (exp_d, exp_a, exp_b, exp_c, is_block_scaled_fp4) = match opcode {
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32" => {
+            (4_usize, 2_usize, 1_usize, 4_usize, false)
+        }
         "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32"
         | "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" => {
             if !target.supports_cp_async() {
@@ -612,7 +614,7 @@ fn verify_mma_instruction(
                     ),
                 });
             }
-            (4, 4, 2, 4)
+            (4, 4, 2, 4, false)
         }
         "mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32"
         | "mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e4m3.f32"
@@ -627,7 +629,22 @@ fn verify_mma_instruction(
                     ),
                 });
             }
-            (4, 4, 2, 4)
+            (4, 4, 2, 4, false)
+        }
+        "mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3"
+        | "mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0"
+        | "mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0" =>
+        {
+            if !target.supports_sm120_fp4_mma() {
+                errors.push(PtxVerifyError {
+                    line: lineno,
+                    message: format!(
+                        "Blackwell block-scaled FP4 Tensor Core `{opcode}` requires `sm_120a` or `sm_100a` (illegal on `{}`)",
+                        target.sm_str()
+                    ),
+                });
+            }
+            (4, 4, 2, 4, true)
         }
         other => {
             errors.push(PtxVerifyError {
@@ -638,11 +655,12 @@ fn verify_mma_instruction(
         }
     };
 
-    if operands.len() != 4 {
+    let expected_operands = if is_block_scaled_fp4 { 8 } else { 4 };
+    if operands.len() != expected_operands {
         errors.push(PtxVerifyError {
             line: lineno,
             message: format!(
-                "`{opcode}` requires 4 vector operand groups `{{d}}, {{a}}, {{b}}, {{c}}`, found {}",
+                "`{opcode}` requires {expected_operands} operand groups, found {}",
                 operands.len()
             ),
         });
@@ -655,7 +673,7 @@ fn verify_mma_instruction(
         ("B", exp_b, false),
         ("C", exp_c, true),
     ];
-    for ((role, exp_n, want_f32), &tok) in expected_counts.iter().zip(operands) {
+    for ((role, exp_n, want_f32), &tok) in expected_counts.iter().zip(operands.iter().take(4)) {
         if !(tok.starts_with('{') && tok.ends_with('}')) {
             errors.push(PtxVerifyError {
                 line: lineno,

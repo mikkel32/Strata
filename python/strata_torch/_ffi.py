@@ -1381,6 +1381,39 @@ class StrataLib:
         ]
         c.strata_py_audit_ttt_plastic_6arch.restype = _C_I32
 
+        # M97 — 2D Box-Biased FlashAttn, Standalone ConvNeXt DWConv7, Cross-Arch NVFP4 STE
+        c.strata_py_flash_attn_bias_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32,
+            _C_F32, _C_U32, _C_U32, _C_U64, _C_U64, _C_U64,
+        ]
+        c.strata_py_flash_attn_bias_fwd.restype = _C_I32
+
+        c.strata_py_flash_attn_bias_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32,
+            _C_F32, _C_U32, _C_U32, _C_U64, _C_U64, _C_U32, _C_U64,
+        ]
+        c.strata_py_flash_attn_bias_bwd.restype = _C_I32
+
+        c.strata_py_convnext_dwconv7_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_convnext_dwconv7_fwd.restype = _C_I32
+
+        c.strata_py_convnext_dwconv7_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_convnext_dwconv7_bwd.restype = _C_I32
+
+        c.strata_py_nvfp4_quant_dequant_f32.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_F32, _C_U32, _C_U64,
+        ]
+        c.strata_py_nvfp4_quant_dequant_f32.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

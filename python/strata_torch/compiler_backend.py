@@ -1402,6 +1402,68 @@ class _VirtualizedFxRunner:
 # ---------------------------------------------------------------------------
 # Public `backend="strata"` Entrypoint & Registration
 # ---------------------------------------------------------------------------
+def _strata_convnext_dwconv7_dispatch(
+    x_nchw: torch.Tensor,
+    dw_weight: torch.Tensor,
+    dw_bias: torch.Tensor | None,
+) -> torch.Tensor:
+    if x_nchw.is_cuda and x_nchw.ndim == 4:
+        return ops_vision.convnext_dwconv7(x_nchw, dw_weight, dw_bias, channels_last=False)
+    c = int(x_nchw.shape[1])
+    return F.conv2d(x_nchw, dw_weight, dw_bias, stride=1, padding=3, groups=c)
+
+
+def _pass_fuse_convnext_dwconv7_standalone(gm: fx.GraphModule, report: StrataCompileReport) -> None:
+    """Rewrite standalone ConvNeXt 7x7 depthwise `Conv2d` (`k=7, stride=1, pad=3, groups=C`) -> Strata SRAM DWConv7."""
+    graph = gm.graph
+    for node in list(graph.nodes):
+        x_node = None
+        w_node = None
+        b_node = None
+        if node.op == "call_module" and isinstance(node.target, str):
+            mod = _get_module(gm, node)
+            if (
+                isinstance(mod, nn.Conv2d)
+                and mod.kernel_size == (7, 7)
+                and mod.stride == (1, 1)
+                and mod.padding == (3, 3)
+                and mod.dilation == (1, 1)
+                and mod.groups == mod.in_channels == mod.out_channels
+            ):
+                x_node = node.args[0]
+                with graph.inserting_before(node):
+                    w_node = graph.get_attr(f"{node.target}.weight")
+                    b_node = graph.get_attr(f"{node.target}.bias") if mod.bias is not None else None
+        elif node.op == "call_function" and (
+            node.target in (F.conv2d, torch.conv2d)
+            or getattr(node.target, "__name__", "") == "conv2d"
+        ):
+            args = node.args
+            stride = node.kwargs.get("stride", args[3] if len(args) > 3 else 1)
+            padding = node.kwargs.get("padding", args[4] if len(args) > 4 else 0)
+            dilation = node.kwargs.get("dilation", args[5] if len(args) > 5 else 1)
+            groups = node.kwargs.get("groups", args[6] if len(args) > 6 else 1)
+            if (
+                stride in (1, (1, 1), [1, 1])
+                and padding in (3, (3, 3), [3, 3])
+                and dilation in (1, (1, 1), [1, 1])
+                and isinstance(groups, int)
+                and groups > 1
+            ):
+                x_node = args[0]
+                w_node = args[1]
+                b_node = args[2] if len(args) > 2 else node.kwargs.get("bias", None)
+        if x_node is not None and w_node is not None:
+            with graph.inserting_before(node):
+                fused = graph.call_function(
+                    _strata_convnext_dwconv7_dispatch,
+                    args=(x_node, w_node, b_node),
+                )
+            node.replace_all_uses_with(fused)
+            graph.erase_node(node)
+            report.record("convnext_dwconv7")
+
+
 def strata_fx_backend(
     gm: fx.GraphModule,
     example_inputs: list[Any],
@@ -1420,6 +1482,7 @@ def strata_fx_backend(
     # Ordered fusion pipeline: multi-op super-fusions first, then single-op kernel lowering.
     _pass_fuse_adaln(gm, _LAST_REPORT)
     _pass_fuse_convnext_dwconv7_ln(gm, _LAST_REPORT)
+    _pass_fuse_convnext_dwconv7_standalone(gm, _LAST_REPORT)
     _pass_fuse_bthd_sdpa(gm, _LAST_REPORT)
     _pass_fuse_swiglu_ffn(gm, _LAST_REPORT)
     _pass_fuse_standalone_swiglu(gm, _LAST_REPORT)

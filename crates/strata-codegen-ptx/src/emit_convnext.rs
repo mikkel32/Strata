@@ -29,6 +29,8 @@ pub fn emit_convnext_only_ptx(target: PtxTarget) -> Result<String, PtxError> {
 
 /// Emit all M41 ConvNeXt-V2 vision kernels into the vision runtime module.
 pub(crate) fn emit_convnext_kernels(target: PtxTarget, out: &mut String) {
+    emit_dwconv7_fwd(target, out);
+    out.push('\n');
     emit_dwconv7_ln_fwd(target, out);
     out.push('\n');
     emit_dwconv7_ln_bwd_prep(target, out);
@@ -230,6 +232,218 @@ fn emit_load_smem_w_49x32(cfg: SmemWLoad<'_>, out: &mut String) {
     let _ = writeln!(out, "    add.u32 {r_idx}, {r_idx}, 256;");
     let _ = writeln!(out, "    bra {lbl}_WL;");
     let _ = writeln!(out, "{lbl}_WLD:");
+}
+
+/// Standalone Halo-Tiled `4x8` SRAM `7x7` Depthwise Conv2d Forward + Optional Bias (NHWC).
+///
+/// Grid: `(ceil(W / 8), ceil(H / 4), N * ceil(C / 32))`, Block: `(256, 1, 1)`.
+/// Total SRAM: `17,920 + 6,272 = 24,192 B` (`23.6 KiB` -> `2` CTAs/SM, 0 global weight loads!).
+fn emit_dwconv7_fwd(target: PtxTarget, out: &mut String) {
+    let zero = ptx_f32_hex(0.0);
+    let _ = writeln!(
+        out,
+        "// Strata Standalone 4x8 Halo-Tiled SRAM 7x7 DWConv Forward NHWC (target={})",
+        target.sm_str()
+    );
+    let _ = writeln!(out, ".visible .entry strata_rt_convnext_dwconv7_fwd(");
+    let _ = writeln!(out, "    .param .u64 p_x,");
+    let _ = writeln!(out, "    .param .u64 p_w,");
+    let _ = writeln!(out, "    .param .u64 p_b,");
+    let _ = writeln!(out, "    .param .u64 p_y_out,");
+    let _ = writeln!(out, "    .param .u32 p_n,");
+    let _ = writeln!(out, "    .param .u32 p_h,");
+    let _ = writeln!(out, "    .param .u32 p_w_dim,");
+    let _ = writeln!(out, "    .param .u32 p_c,");
+    let _ = writeln!(out, "    .param .u32 p_c_tiles,");
+    let _ = writeln!(out, "    .param .u32 p_is_half");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    .reg .pred %p<9>;");
+    let _ = writeln!(out, "    .reg .b16 %rh<2>;");
+    let _ = writeln!(out, "    .reg .u32 %r<32>;");
+    let _ = writeln!(out, "    .reg .u64 %rd<12>;");
+    let _ = writeln!(out, "    .reg .f32 %f<12>;");
+    let _ = writeln!(out, "    .shared .align 16 .b8 smem_halo[17920];");
+    let _ = writeln!(out, "    .shared .align 16 .b8 smem_w[6272];");
+
+    let _ = writeln!(out, "    ld.param.u64 %rd0, [p_x];");
+    let _ = writeln!(out, "    ld.param.u64 %rd1, [p_w];");
+    let _ = writeln!(out, "    ld.param.u64 %rd9, [p_b];");
+    let _ = writeln!(out, "    ld.param.u64 %rd2, [p_y_out];");
+    let _ = writeln!(out, "    ld.param.u32 %r0, [p_n];");
+    let _ = writeln!(out, "    ld.param.u32 %r1, [p_h];");
+    let _ = writeln!(out, "    ld.param.u32 %r2, [p_w_dim];");
+    let _ = writeln!(out, "    ld.param.u32 %r3, [p_c];");
+    let _ = writeln!(out, "    ld.param.u32 %r4, [p_c_tiles];");
+    let _ = writeln!(out, "    ld.param.u32 %r5, [p_is_half];");
+    let _ = writeln!(out, "    setp.ne.u32 %p0, %r5, 0;");
+    let _ = writeln!(out, "    setp.ne.u64 %p8, %rd9, 0;");
+
+    let _ = writeln!(out, "    mov.u32 %r6, %ctaid.z;");
+    let _ = writeln!(out, "    div.u32 %r7, %r6, %r4;"); // n
+    let _ = writeln!(out, "    rem.u32 %r8, %r6, %r4;"); // c_tile
+    let _ = writeln!(out, "    setp.ge.u32 %p7, %r7, %r0;");
+    let _ = writeln!(out, "    @%p7 bra L_CNXDWF_EXIT;");
+    let _ = writeln!(out, "    shl.b32 %r8, %r8, 5;"); // c0 = c_tile * 32
+    let _ = writeln!(out, "    mov.u32 %r9, %ctaid.y;");
+    let _ = writeln!(out, "    shl.b32 %r9, %r9, 2;"); // oh_base
+    let _ = writeln!(out, "    mov.u32 %r10, %ctaid.x;");
+    let _ = writeln!(out, "    shl.b32 %r10, %r10, 3;"); // ow_base
+
+    let _ = writeln!(out, "    mov.u32 %r11, %tid.x;");
+    let _ = writeln!(out, "    shr.u32 %r12, %r11, 5;");
+    let _ = writeln!(out, "    and.b32 %r13, %r11, 31;");
+    let _ = writeln!(out, "    add.u32 %r14, %r8, %r13;"); // c
+    let _ = writeln!(out, "    setp.lt.u32 %p1, %r14, %r3;");
+
+    let _ = writeln!(out, "    mul.lo.u32 %r15, %r7, %r1;"); // n * H
+    let _ = writeln!(out, "    mov.u64 %rd3, smem_halo;");
+    let _ = writeln!(out, "    mov.u64 %rd8, smem_w;");
+
+    emit_load_smem_w_49x32(
+        SmemWLoad {
+            tid: "%r11",
+            c0: "%r8",
+            c_dim: "%r3",
+            w_ptr: "%rd1",
+            smem_w_ptr: "%rd8",
+            u_tmps: ["%r16", "%r17", "%r18", "%r19"],
+            rd_tmp: "%rd4",
+            f_tmp: "%f0",
+            p_tmp: "%p2",
+            flip: false,
+            lbl: "L_CNXDWF",
+        },
+        out,
+    );
+
+    // Load 140-pixel halo (10x14) of x into smem_halo across all 8 warps!
+    let _ = writeln!(out, "    mov.u32 %r16, %r12;");
+    let _ = writeln!(out, "L_CNXDWF_HL:");
+    let _ = writeln!(out, "    setp.lt.u32 %p2, %r16, 140;");
+    let _ = writeln!(out, "    @!%p2 bra L_CNXDWF_LOAD_DONE;");
+    let _ = writeln!(out, "    mul.hi.u32 %r17, %r16, 306783379;");
+    let _ = writeln!(out, "    mul.lo.u32 %r19, %r17, 14;");
+    let _ = writeln!(out, "    sub.u32 %r18, %r16, %r19;");
+    let _ = writeln!(out, "    add.u32 %r28, %r9, %r17;");
+    let _ = writeln!(out, "    sub.u32 %r28, %r28, 3;");
+    let _ = writeln!(out, "    add.u32 %r29, %r10, %r18;");
+    let _ = writeln!(out, "    sub.u32 %r29, %r29, 3;");
+    let _ = writeln!(out, "    setp.lt.u32 %p3, %r28, %r1;");
+    let _ = writeln!(out, "    setp.lt.u32 %p4, %r29, %r2;");
+    let _ = writeln!(out, "    and.pred %p4, %p4, %p3;");
+    let _ = writeln!(out, "    and.pred %p4, %p4, %p1;");
+    let _ = writeln!(out, "    mov.f32 %f0, {zero};");
+    let _ = writeln!(out, "    @!%p4 bra L_CNXDWF_LST;");
+    let _ = writeln!(out, "    add.u32 %r19, %r15, %r28;");
+    let _ = writeln!(out, "    mad.lo.u32 %r19, %r19, %r2, %r29;");
+    let _ = writeln!(out, "    mad.lo.u32 %r19, %r19, %r3, %r14;");
+    emit_load_elem_f32(
+        target,
+        "%f0",
+        ElemIo {
+            ptr: "%rd0",
+            idx: "%r19",
+            is_half: "%p0",
+            tmp_rd: "%rd4",
+            tmp_rh: "%rh0",
+        },
+        "L_CNXDWF_LD",
+        out,
+    );
+    let _ = writeln!(out, "L_CNXDWF_LST:");
+    let _ = writeln!(out, "    shl.b32 %r20, %r16, 5;");
+    let _ = writeln!(out, "    add.u32 %r20, %r20, %r13;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r20, 4;");
+    let _ = writeln!(out, "    add.u64 %rd4, %rd3, %rd4;");
+    let _ = writeln!(out, "    st.shared.f32 [%rd4], %f0;");
+    let _ = writeln!(out, "    add.u32 %r16, %r16, 8;");
+    let _ = writeln!(out, "    bra L_CNXDWF_HL;");
+
+    let _ = writeln!(out, "L_CNXDWF_LOAD_DONE:");
+    let _ = writeln!(out, "    bar.sync 0;");
+    let _ = writeln!(out, "    @!%p1 bra L_CNXDWF_EXIT;");
+
+    let _ = writeln!(out, "    shr.u32 %r21, %r12, 1;");
+    let _ = writeln!(out, "    and.b32 %r22, %r12, 1;");
+    let _ = writeln!(out, "    shl.b32 %r22, %r22, 2;");
+    let _ = writeln!(out, "    add.u32 %r23, %r9, %r21;");
+    let _ = writeln!(out, "    setp.lt.u32 %p2, %r23, %r1;");
+    let _ = writeln!(out, "    @!%p2 bra L_CNXDWF_EXIT;");
+
+    // Initialize 4 horizontal pixel accumulators to optional bias b[c] (or 0.0):
+    let _ = writeln!(out, "    mov.f32 %f10, {zero};");
+    let _ = writeln!(out, "    @!%p8 bra L_CNXDWF_NOBIAS;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd4, %r14, 4;");
+    let _ = writeln!(out, "    add.u64 %rd4, %rd9, %rd4;");
+    let _ = writeln!(out, "    ld.global.f32 %f10, [%rd4];");
+    let _ = writeln!(out, "L_CNXDWF_NOBIAS:");
+    let _ = writeln!(out, "    mov.f32 %f1, %f10;");
+    let _ = writeln!(out, "    mov.f32 %f2, %f10;");
+    let _ = writeln!(out, "    mov.f32 %f3, %f10;");
+    let _ = writeln!(out, "    mov.f32 %f4, %f10;");
+
+    let _ = writeln!(out, "    mul.wide.u32 %rd5, %r13, 4;");
+    let _ = writeln!(out, "    add.u64 %rd5, %rd8, %rd5;");
+    let _ = writeln!(out, "    mov.u32 %r25, 0;");
+    let _ = writeln!(out, "L_CNXDWF_KH:");
+    let _ = writeln!(out, "    setp.lt.u32 %p5, %r25, 7;");
+    let _ = writeln!(out, "    @!%p5 bra L_CNXDWF_KH_DONE;");
+    let _ = writeln!(out, "    add.u32 %r26, %r21, %r25;");
+    let _ = writeln!(out, "    mad.lo.u32 %r26, %r26, 14, %r22;");
+    let _ = writeln!(out, "    shl.b32 %r26, %r26, 5;");
+    let _ = writeln!(out, "    add.u32 %r26, %r26, %r13;");
+    let _ = writeln!(out, "    mul.wide.u32 %rd6, %r26, 4;");
+    let _ = writeln!(out, "    add.u64 %rd6, %rd3, %rd6;");
+    let _ = writeln!(out, "    ld.shared.f32 %f5, [%rd6];");
+    let _ = writeln!(out, "    ld.shared.f32 %f6, [%rd6+128];");
+    let _ = writeln!(out, "    ld.shared.f32 %f7, [%rd6+256];");
+    for rw in 0_u32..7 {
+        let r0 = 5 + (rw % 4);
+        let r1 = 5 + ((rw + 1) % 4);
+        let r2 = 5 + ((rw + 2) % 4);
+        let r3 = 5 + ((rw + 3) % 4);
+        let _ = writeln!(out, "    ld.shared.f32 %f{r3}, [%rd6+{}];", (rw + 3) * 128);
+        let _ = writeln!(out, "    ld.shared.f32 %f9, [%rd5+{}];", rw * 128);
+        let _ = writeln!(out, "    fma.rn.f32 %f1, %f{r0}, %f9, %f1;");
+        let _ = writeln!(out, "    fma.rn.f32 %f2, %f{r1}, %f9, %f2;");
+        let _ = writeln!(out, "    fma.rn.f32 %f3, %f{r2}, %f9, %f3;");
+        let _ = writeln!(out, "    fma.rn.f32 %f4, %f{r3}, %f9, %f4;");
+    }
+    let _ = writeln!(out, "    add.u64 %rd5, %rd5, 896;");
+    let _ = writeln!(out, "    add.u32 %r25, %r25, 1;");
+    let _ = writeln!(out, "    bra L_CNXDWF_KH;");
+
+    let _ = writeln!(out, "L_CNXDWF_KH_DONE:");
+    let _ = writeln!(out, "    add.u32 %r24, %r10, %r22;");
+    let _ = writeln!(out, "    add.u32 %r26, %r15, %r23;");
+    let _ = writeln!(out, "    mul.lo.u32 %r26, %r26, %r2;");
+    for p in 0_u32..4 {
+        let acc_f = 1 + p;
+        let _ = writeln!(out, "    add.u32 %r27, %r24, {p};");
+        let _ = writeln!(out, "    setp.lt.u32 %p4, %r27, %r2;");
+        let _ = writeln!(out, "    @!%p4 bra L_CNXDWF_STD_{p};");
+        let _ = writeln!(out, "    add.u32 %r30, %r26, %r27;");
+        let _ = writeln!(out, "    mad.lo.u32 %r30, %r30, %r3, %r14;");
+        emit_store_elem_f32(
+            target,
+            &format!("%f{acc_f}"),
+            ElemIo {
+                ptr: "%rd2",
+                idx: "%r30",
+                is_half: "%p0",
+                tmp_rd: "%rd6",
+                tmp_rh: "%rh0",
+            },
+            &format!("L_CNXDWF_ST_{p}"),
+            out,
+        );
+        let _ = writeln!(out, "L_CNXDWF_STD_{p}:");
+    }
+
+    let _ = writeln!(out, "L_CNXDWF_EXIT:");
+    let _ = writeln!(out, "    ret;");
+    let _ = writeln!(out, "}}");
 }
 
 /// Fused Halo-Tiled `4x8` SRAM `7x7` Depthwise Conv2d + Exact 2-Pass LayerNorm Forward (NHWC).

@@ -215,7 +215,7 @@ pub fn superopt_tc_gemm(
                 continue;
             }
 
-            let loaded = session.load_cubin(&cubin)?;
+            let loaded = session.load_cubin_or_ptx(&cubin, &ptx)?;
             let f_gemm = session.get_function(&loaded, "strata_superopt_tc_gemm")?;
             let f_red = if cfg.split_k > 1 {
                 Some(session.get_function(&loaded, "strata_superopt_splitk_reduce")?)

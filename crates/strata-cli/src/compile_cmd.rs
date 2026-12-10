@@ -247,7 +247,7 @@ pub fn cmd_compile(rest: &[String], use_color: bool) -> ExitCode {
     }
 
     eprintln!(
-        "error: unknown `--target` `{tgt_raw}` (expected `m6-metal4`, `spirv`, `spirv-coopmat`, `cpu`, or `sm_75..sm_100a`)"
+        "error: unknown `--target` `{tgt_raw}` (expected `m6-metal4`, `spirv`, `spirv-coopmat`, `cpu`, or `sm_75..sm_120a`)"
     );
     ExitCode::from(2)
 }
@@ -260,6 +260,8 @@ fn parse_ptx_target(s: &str) -> Option<PtxTarget> {
         "sm_90" => Some(PtxTarget::Sm90),
         "sm_90a" => Some(PtxTarget::Sm90a),
         "sm_100a" => Some(PtxTarget::Sm100a),
+        "sm_120" => Some(PtxTarget::Sm120),
+        "sm_120a" => Some(PtxTarget::Sm120a),
         _ => None,
     }
 }

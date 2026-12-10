@@ -1059,9 +1059,13 @@ class StrataInventedOptimizer(Optimizer):
     Discovered Optimizer (`strata invent --mode optimizer`).
 
     Compiles ANY canonical `strata-invent` optimizer equation into a zero-host-sync, 0-spill
-    multi-tensor PTX pass with optional 1-state HBM elimination (`20 B/param` vs AdamW's
-    `28 B/param`, `2x` lower state VRAM!), fused global L2 gradient clipping, and fused
-    in-pass `zero_grad`.
+    multi-tensor PTX pass with:
+    - Optional 1-state HBM elimination (`20 B/param` vs AdamW's `28 B/param`, `2x` lower state VRAM!)
+    - Fused global L2 gradient clipping and fused in-pass `zero_grad`
+    - Optional per-tensor RMS & cold-head warm-start auto-scaling (`scale_by_param_rms=True`) so
+      freshly zero-initialized heads train alongside pretrained backbones without manual ~10x LR tuning
+    - Optional fused per-layer backward-step hooks (`enable_fused_backward_step(model)`) that run
+      the M78 PTX update as each parameter's gradient finishes and free `p.grad` immediately!
     """
 
     def __init__(
@@ -1073,6 +1077,12 @@ class StrataInventedOptimizer(Optimizer):
         modes: tuple[int, int, int, int, int, int] | list[int] = INVENTED_OPT_V1_DEFAULT_MODES,
         opt_params: tuple[float, ...] | list[float] = INVENTED_OPT_V1_DEFAULT_PARAMS,
         modules: torch.nn.Module | Iterable[torch.nn.Module] | None = None,
+        scale_by_param_rms: bool = False,
+        rms_floor: float = 1e-2,
+        rms_ref: float = 0.05,
+        cold_head_threshold: float = 1e-4,
+        cold_head_gain: float = 10.0,
+        cold_head_steps: int = 100,
     ) -> None:
         self.modes = tuple(int(x) for x in modes)
         assert len(self.modes) == 6, "modes must have 6 u32 entries"
@@ -1081,15 +1091,24 @@ class StrataInventedOptimizer(Optimizer):
         self.modes_packed = pack_invented_opt_modes(self.modes)
         self.one_state = self.modes[0] == 1
         self.max_grad_norm = float(max_grad_norm)
+        self.scale_by_param_rms = bool(scale_by_param_rms)
+        self.rms_floor = float(rms_floor)
+        self.rms_ref = float(rms_ref)
+        self.cold_head_threshold = float(cold_head_threshold)
+        self.cold_head_gain = float(cold_head_gain)
+        self.cold_head_steps = int(max(1, cold_head_steps))
         defaults = dict(lr=lr, weight_decay=weight_decay)
         super().__init__(params, defaults)
         self._dirty_modules = _collect_dirty_hooks(modules)
         self._mt_ready = False
         self._mt_step = 0
         self._mt_params: list[torch.nn.Parameter] = []
+        self._mt_param_groups_idx: list[int] = []
+        self._mt_is_cold_head: list[bool] = []
         self._mt_m: list[torch.Tensor] = []
         self._mt_v: list[torch.Tensor | None] = []
         self._mt_flags: list[int] = []
+        self._mt_lr_scales: torch.Tensor | None = None
         self._mt_last_grad_ptrs: list[int] = []
         self._mt_desc: torch.Tensor | None = None
         self._mt_chunks: torch.Tensor | None = None
@@ -1099,6 +1118,15 @@ class StrataInventedOptimizer(Optimizer):
         self._mt_sched_gpu: torch.Tensor | None = None
         self._mt_sched_ring: torch.Tensor | None = None
         self._mt_sched_events: list[torch.cuda.Event | None] = []
+        # Fused backward-step state (P2 #4)
+        self._fused_bwd_handles: list = []
+        self._fused_bwd_param_map: dict[int, int] = {}
+        self._fused_bwd_single_descs: list[torch.Tensor] = []
+        self._fused_bwd_single_chunks: list[torch.Tensor] = []
+        self._fused_bwd_single_n_chunks: list[int] = []
+        self._fused_bwd_steps_taken: int = 0
+        self._fused_bwd_grads_freed_bytes: int = 0
+        self._fused_bwd_active: bool = False
 
     def state_bytes(self) -> int:
         """Exact GPU bytes held by persistent optimizer state tensors (`m`, and `v` if 2-state)."""
@@ -1110,23 +1138,38 @@ class StrataInventedOptimizer(Optimizer):
         return int(total)
 
     def _init_multi_tensor(self) -> None:
-        ps = [p for g in self.param_groups for p in g["params"] if p.requires_grad]
+        ps: list[torch.nn.Parameter] = []
+        pg_indices: list[int] = []
+        for g_idx, g in enumerate(self.param_groups):
+            for p in g["params"]:
+                if p.requires_grad:
+                    ps.append(p)
+                    pg_indices.append(g_idx)
         assert ps and all(p.is_cuda and p.dtype == torch.float32 and p.is_contiguous() for p in ps), (
             "StrataInventedOptimizer requires contiguous CUDA float32 parameters"
         )
         dev = ps[0].device
         self._mt_params = ps
+        self._mt_param_groups_idx = pg_indices
         self._mt_m = []
         self._mt_v = []
         self._mt_flags = []
+        self._mt_is_cold_head = []
+        use_lr_scale_ptr = self.scale_by_param_rms or len(self.param_groups) > 1
         chunks: list[tuple[int, int]] = []
         for idx, p in enumerate(ps):
             self._mt_m.append(torch.zeros_like(p))
             self._mt_v.append(None if self.one_state else torch.zeros_like(p))
-            self._mt_flags.append(1 if p.ndim >= 2 else 0)
+            flag = 1 if p.ndim >= 2 else 0
+            if use_lr_scale_ptr:
+                flag |= 4  # read per-tensor GPU f32 lr_scale from descriptor +40
+            self._mt_flags.append(flag)
+            init_rms = float(p.detach().float().pow(2).mean().sqrt().item()) if p.numel() > 0 else 0.0
+            self._mt_is_cold_head.append(init_rms < self.cold_head_threshold)
             n = int(p.numel())
             for off in range(0, n, 4096):
                 chunks.append((idx, off))
+        self._mt_lr_scales = torch.ones((len(ps),), dtype=torch.float32, device=dev)
         self._mt_n_chunks = len(chunks)
         chunk_bytes = bytearray()
         for t_idx, off in chunks:
@@ -1141,6 +1184,33 @@ class StrataInventedOptimizer(Optimizer):
         self._mt_sched_events = [None] * 16
         self._mt_ready = True
 
+    def _update_per_tensor_lr_scales(self, step_num: int, base_lr: float) -> None:
+        """Compute per-tensor GPU `lr_scale` entries (zero host sync!) for param groups and
+        `scale_by_param_rms` cold-head warm-start auto-gain."""
+        assert self._mt_lr_scales is not None
+        if not self.scale_by_param_rms and len(self.param_groups) <= 1:
+            return
+        safe_base = base_lr if base_lr > 0.0 else 1.0
+        inv_ref = 1.0 / max(self.rms_ref, 1e-6)
+        warm_frac = max(0.0, 1.0 - float(step_num - 1) / float(self.cold_head_steps))
+        cold_mult = 1.0 + (self.cold_head_gain - 1.0) * warm_frac
+        for i, (p, pg_idx, is_cold) in enumerate(
+            zip(self._mt_params, self._mt_param_groups_idx, self._mt_is_cold_head)
+        ):
+            grp_ratio = float(self.param_groups[pg_idx]["lr"]) / safe_base
+            if self.scale_by_param_rms:
+                rms_t = torch.linalg.vector_norm(p.detach()) / math.sqrt(max(1, int(p.numel())))
+                eff_rms = torch.clamp(rms_t, min=self.rms_floor)
+                if is_cold:
+                    # Cold zero-initialized head: boost effective LR by warm-start auto-gain
+                    # while keeping smooth continuity as weight RMS grows toward `rms_ref`.
+                    scale_t = torch.clamp(eff_rms * inv_ref, min=1.0, max=2.0) * (cold_mult * grp_ratio)
+                else:
+                    scale_t = torch.clamp(eff_rms * inv_ref, min=0.2, max=4.0) * grp_ratio
+                self._mt_lr_scales[i].copy_(scale_t)
+            else:
+                self._mt_lr_scales[i].fill_(grp_ratio)
+
     def _sync_descriptors(self) -> None:
         cur_ptrs: list[int] = []
         for p in self._mt_params:
@@ -1152,10 +1222,13 @@ class StrataInventedOptimizer(Optimizer):
                 cur_ptrs.append(p.grad.data_ptr())
         if cur_ptrs == self._mt_last_grad_ptrs:
             return
+        assert self._mt_lr_scales is not None
+        scales_base = int(self._mt_lr_scales.data_ptr())
         desc = bytearray()
-        for p, g_ptr, m, v, flags in zip(
-            self._mt_params, cur_ptrs, self._mt_m, self._mt_v, self._mt_flags
+        for idx, (p, g_ptr, m, v, flags) in enumerate(
+            zip(self._mt_params, cur_ptrs, self._mt_m, self._mt_v, self._mt_flags)
         ):
+            lr_scale_ptr = (scales_base + idx * 4) if (flags & 4) else 0
             desc += struct.pack(
                 "<6Q2IQ",
                 p.data_ptr(),
@@ -1163,7 +1236,7 @@ class StrataInventedOptimizer(Optimizer):
                 m.data_ptr(),
                 0 if v is None else v.data_ptr(),
                 0,
-                0,
+                lr_scale_ptr,
                 int(p.numel()),
                 flags,
                 0,
@@ -1172,39 +1245,10 @@ class StrataInventedOptimizer(Optimizer):
         self._mt_desc.copy_(torch.frombuffer(desc, dtype=torch.uint8))
         self._mt_last_grad_ptrs = cur_ptrs
 
-    @torch.no_grad()
-    def step(
-        self,
-        closure: Callable[[], torch.Tensor] | None = None,
-        zero_grad: bool = False,
-        clip_norm: float | None = None,
-    ) -> torch.Tensor | None:
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        if not self._mt_ready:
-            self._init_multi_tensor()
-        self._sync_descriptors()
-
-        g = self.param_groups[0]
-        lr = float(g["lr"])
-        wd = float(g["weight_decay"])
-        eff_clip = self.max_grad_norm if clip_norm is None else float(clip_norm)
-
+    def _write_sched_row(self, t: int, lr: float, wd: float) -> None:
         b1, b2_raw, blend, trust_c, c_boost, c_floor, gd_alpha, eps = self.opt_params
         b2 = b2_raw if b2_raw > 0.0 else 0.99
-        self._mt_step += 1
-        t = self._mt_step
-
-        assert (
-            self._mt_sched_ring is not None
-            and self._mt_sched_gpu is not None
-            and self._mt_desc is not None
-            and self._mt_chunks is not None
-            and self._mt_sum_sq is not None
-            and self._mt_clip_scale is not None
-        )
+        assert self._mt_sched_ring is not None and self._mt_sched_gpu is not None
         slot = (t - 1) & 15
         prev_ev = self._mt_sched_events[slot]
         if prev_ev is not None:
@@ -1228,6 +1272,208 @@ class StrataInventedOptimizer(Optimizer):
         ev.record(cur_stream)
         self._mt_sched_events[slot] = ev
 
+    @torch.no_grad()
+    def enable_fused_backward_step(
+        self,
+        model: torch.nn.Module | None = None,
+        clear_grad: bool = True,
+        per_param_clip_norm: float = 0.0,
+    ) -> list:
+        """Fuse M78 PTX optimizer updates directly into PyTorch's per-parameter backward pass
+        via `register_post_accumulate_grad_hook`, freeing each `p.grad` buffer immediately!
+
+        Reduces peak gradient VRAM from `O(total_params)` to `O(single_layer)`. Call
+        `step_fused_finalize()` (instead of `step()`) after `loss.backward()` completes to
+        advance the step counter and mark dirty weight mirrors.
+        """
+        self.disable_fused_backward_step()
+        if not self._mt_ready:
+            self._init_multi_tensor()
+        assert self._mt_lr_scales is not None and self._mt_sched_gpu is not None
+        dev = self._mt_params[0].device
+        self._fused_bwd_param_map.clear()
+        self._fused_bwd_single_descs.clear()
+        self._fused_bwd_single_chunks.clear()
+        self._fused_bwd_single_n_chunks.clear()
+        self._fused_bwd_steps_taken = 0
+        self._fused_bwd_grads_freed_bytes = 0
+        self._fused_bwd_active = True
+
+        for idx, p in enumerate(self._mt_params):
+            self._fused_bwd_param_map[id(p)] = idx
+            n = int(p.numel())
+            offs = list(range(0, n, 4096))
+            cb = bytearray()
+            for off in offs:
+                cb += struct.pack("<II", 0, off)
+            self._fused_bwd_single_chunks.append(torch.frombuffer(cb, dtype=torch.uint8).to(dev))
+            self._fused_bwd_single_n_chunks.append(len(offs))
+            self._fused_bwd_single_descs.append(torch.empty((64,), dtype=torch.uint8, device=dev))
+
+        lib = get_lib()
+        clip_val = float(per_param_clip_norm)
+        step_prepared = [0]
+
+        def _make_hook(param_idx: int):
+            def _hook(param: torch.Tensor) -> None:
+                if not self._fused_bwd_active or param.grad is None:
+                    return
+                with torch.no_grad():
+                    cur_t = self._mt_step + 1
+                    g0 = self.param_groups[0]
+                    lr = float(g0["lr"])
+                    wd = float(g0["weight_decay"])
+                    if step_prepared[0] != cur_t:
+                        self._write_sched_row(cur_t, lr, wd)
+                        step_prepared[0] = cur_t
+                    grad = param.grad
+                    if not grad.is_contiguous() or grad.dtype != torch.float32:
+                        grad = grad.contiguous().float()
+                    # Per-tensor RMS/cold-head scale update (0 host sync)
+                    assert self._mt_lr_scales is not None and self._mt_sched_gpu is not None
+                    flags = self._mt_flags[param_idx]
+                    lr_scale_ptr = 0
+                    if flags & 4:
+                        pg_idx = self._mt_param_groups_idx[param_idx]
+                        grp_ratio = float(self.param_groups[pg_idx]["lr"]) / (lr if lr > 0.0 else 1.0)
+                        if self.scale_by_param_rms:
+                            inv_ref = 1.0 / max(self.rms_ref, 1e-6)
+                            warm_frac = max(0.0, 1.0 - float(cur_t - 1) / float(self.cold_head_steps))
+                            cold_mult = 1.0 + (self.cold_head_gain - 1.0) * warm_frac
+                            rms_t = torch.linalg.vector_norm(param.detach()) / math.sqrt(max(1, int(param.numel())))
+                            eff_rms = torch.clamp(rms_t, min=self.rms_floor)
+                            if self._mt_is_cold_head[param_idx]:
+                                st_val = torch.clamp(eff_rms * inv_ref, min=1.0, max=2.0) * (cold_mult * grp_ratio)
+                            else:
+                                st_val = torch.clamp(eff_rms * inv_ref, min=0.2, max=4.0) * grp_ratio
+                            self._mt_lr_scales[param_idx].copy_(st_val)
+                        else:
+                            self._mt_lr_scales[param_idx].fill_(grp_ratio)
+                        lr_scale_ptr = int(self._mt_lr_scales.data_ptr()) + param_idx * 4
+
+                    m = self._mt_m[param_idx]
+                    v = self._mt_v[param_idx]
+                    desc_bytes = bytearray(
+                        struct.pack(
+                            "<6Q2IQ",
+                            param.data_ptr(),
+                            grad.data_ptr(),
+                            m.data_ptr(),
+                            0 if v is None else v.data_ptr(),
+                            0,
+                            lr_scale_ptr,
+                            int(param.numel()),
+                            flags,
+                            0,
+                        )
+                    )
+                    s_desc = self._fused_bwd_single_descs[param_idx]
+                    s_desc.copy_(torch.frombuffer(desc_bytes, dtype=torch.uint8))
+                    s_chunks = self._fused_bwd_single_chunks[param_idx]
+                    n_chunks = self._fused_bwd_single_n_chunks[param_idx]
+                    stream = int(torch.cuda.current_stream(param.device).cuda_stream)
+                    clip_ptr = 0
+                    if clip_val > 0.0:
+                        assert self._mt_sum_sq is not None and self._mt_clip_scale is not None
+                        self._mt_sum_sq.zero_()
+                        lib.check(
+                            lib.cdll.strata_py_multi_grad_norm_sq(
+                                s_desc.data_ptr(), s_chunks.data_ptr(), self._mt_sum_sq.data_ptr(), n_chunks, stream
+                            ),
+                            "strata_py_multi_grad_norm_sq",
+                        )
+                        lib.check(
+                            lib.cdll.strata_py_compute_clip_scale(
+                                self._mt_sum_sq.data_ptr(), self._mt_clip_scale.data_ptr(), 0, clip_val, stream
+                            ),
+                            "strata_py_compute_clip_scale",
+                        )
+                        clip_ptr = self._mt_clip_scale.data_ptr()
+                    lib.check(
+                        lib.cdll.strata_py_multi_invented_opt_step(
+                            s_desc.data_ptr(),
+                            s_chunks.data_ptr(),
+                            self._mt_sched_gpu.data_ptr(),
+                            clip_ptr,
+                            n_chunks,
+                            0,
+                            self.modes_packed,
+                            stream,
+                        ),
+                        "strata_py_multi_invented_opt_step",
+                    )
+                    inc_ver = getattr(torch._C, "_increment_version", None)
+                    if inc_ver is not None:
+                        inc_ver([param])
+                    self._fused_bwd_steps_taken += 1
+                    if clear_grad:
+                        self._fused_bwd_grads_freed_bytes += int(param.grad.numel() * param.grad.element_size())
+                        param.grad = None
+
+            return _hook
+
+        for idx, p in enumerate(self._mt_params):
+            h = p.register_post_accumulate_grad_hook(_make_hook(idx))
+            self._fused_bwd_handles.append(h)
+        _ = model
+        return list(self._fused_bwd_handles)
+
+    def step_fused_finalize(self) -> dict[str, int]:
+        """Advance step counter & notify dirty weight mirrors after a fused-backward-step `loss.backward()`."""
+        self._mt_step += 1
+        for mod in self._dirty_modules:
+            mod.mark_dirty()
+        stats = {
+            "step": self._mt_step,
+            "params_updated": self._fused_bwd_steps_taken,
+            "grads_freed_bytes": self._fused_bwd_grads_freed_bytes,
+        }
+        self._fused_bwd_steps_taken = 0
+        self._fused_bwd_grads_freed_bytes = 0
+        return stats
+
+    def disable_fused_backward_step(self) -> None:
+        self._fused_bwd_active = False
+        for h in self._fused_bwd_handles:
+            try:
+                h.remove()
+            except Exception:
+                pass
+        self._fused_bwd_handles.clear()
+
+    @torch.no_grad()
+    def step(
+        self,
+        closure: Callable[[], torch.Tensor] | None = None,
+        zero_grad: bool = False,
+        clip_norm: float | None = None,
+    ) -> torch.Tensor | None:
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        if not self._mt_ready:
+            self._init_multi_tensor()
+        self._sync_descriptors()
+
+        g = self.param_groups[0]
+        lr = float(g["lr"])
+        wd = float(g["weight_decay"])
+        eff_clip = self.max_grad_norm if clip_norm is None else float(clip_norm)
+
+        self._mt_step += 1
+        t = self._mt_step
+        self._update_per_tensor_lr_scales(t, lr)
+        self._write_sched_row(t, lr, wd)
+
+        assert (
+            self._mt_sched_gpu is not None
+            and self._mt_desc is not None
+            and self._mt_chunks is not None
+            and self._mt_sum_sq is not None
+            and self._mt_clip_scale is not None
+        )
+        cur_stream = torch.cuda.current_stream(self._mt_sched_gpu.device)
         stream = int(cur_stream.cuda_stream)
         lib = get_lib()
         clip_ptr = 0

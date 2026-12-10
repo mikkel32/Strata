@@ -173,6 +173,16 @@ def check_python_baselines() -> bool:
         "bench/m91_genesis3_350m_smoke.py",
         "bench/m92_export_and_verify.py",
         "bench/m93_behavioral_eval_suite.py",
+        "bench/test_p1_p2_fixes_e2e.py",
+        "tools/build_manylinux_wheel.py",
+        "python/strata_torch/continual.py",
+        "python/strata_torch/export_coreml_living.py",
+        "python/strata_torch/quant.py",
+        "python/strata_torch/moe_nvfp4.py",
+        "python/strata_torch/delta_bundle.py",
+        "python/strata_torch/spec.py",
+        "python/strata_torch/wsp.py",
+        "python/strata_torch/audit.py",
     ]
     for rel in scripts:
         p = ROOT / rel

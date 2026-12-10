@@ -81,8 +81,8 @@ use crate::ffi::{
     CU_JIT_INPUT_PTX, CU_JIT_LOG_VERBOSE, CU_JIT_MAX_REGISTERS, CU_JIT_TARGET,
     CU_SHAREDMEM_CARVEOUT_MAX_SHARED, CU_TARGET_COMPUTE_75, CU_TARGET_COMPUTE_80,
     CU_TARGET_COMPUTE_89, CU_TARGET_COMPUTE_90, CU_TARGET_COMPUTE_90A, CU_TARGET_COMPUTE_100A,
-    CUDA_SUCCESS, CuContext, CuDevice, CuEvent, CuLinkState, CuModule, CuResult, CudaApi,
-    to_c_string,
+    CU_TARGET_COMPUTE_120, CU_TARGET_COMPUTE_120A, CUDA_ERROR_NO_BINARY_FOR_GPU, CUDA_SUCCESS,
+    CuContext, CuDevice, CuEvent, CuLinkState, CuModule, CuResult, CudaApi, to_c_string,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,12 +134,15 @@ pub struct CudaDeviceInfo {
 impl CudaDeviceInfo {
     /// Highest Strata PTX target directly executable on this GPU.
     ///
-    /// Note: `sm_100a` architecture-accelerated PTX (`tcgen05` / TMEM) is strictly valid on
-    /// datacenter Blackwell `sm_100` (`10.0`). Consumer Blackwell (`sm_120`, e.g., RTX 5090) and
-    /// other `>= 9.x` compute capabilities safely target forward-compatible `sm_90`.
+    /// - Datacenter Blackwell `sm_100` (`10.0`) -> `PtxTarget::Sm100a` (`tcgen05` / TMEM).
+    /// - Consumer Blackwell `sm_120` (`12.0`, e.g., RTX 5090 / RTX PRO 6000) -> `PtxTarget::Sm120`
+    ///   (native PTX 8.7 general compute; use `PtxTarget::Sm120a` explicitly for FP4 `m16n8k64` TC).
+    /// - Other `>= 9.x` compute capabilities safely target forward-compatible `PtxTarget::Sm90`.
     #[must_use]
     pub const fn best_ptx_target(&self) -> Option<PtxTarget> {
-        if self.compute_major == 10 && self.compute_minor == 0 {
+        if self.compute_major == 12 && self.compute_minor == 0 {
+            Some(PtxTarget::Sm120)
+        } else if self.compute_major == 10 && self.compute_minor == 0 {
             Some(PtxTarget::Sm100a)
         } else if self.compute_major >= 9 {
             Some(PtxTarget::Sm90)
@@ -151,6 +154,17 @@ impl CudaDeviceInfo {
             Some(PtxTarget::Sm75)
         } else {
             None
+        }
+    }
+
+    /// Safe forward-compatible baseline PTX target for JIT fallback (e.g., if a host CUDA driver
+    /// predates PTX 8.7 on a newer `sm_120`/`sm_12x` GPU).
+    #[must_use]
+    pub const fn safe_fallback_ptx_target(&self) -> Option<PtxTarget> {
+        if self.compute_major >= 9 {
+            Some(PtxTarget::Sm90)
+        } else {
+            self.best_ptx_target()
         }
     }
 }
@@ -674,6 +688,55 @@ impl CudaSession {
         })
     }
 
+    /// Load a precompiled CUBIN, automatically falling back to forward-compatible driver PTX JIT
+    /// if the CUBIN's SASS target does not match the live GPU (`CUresult=209`,
+    /// `CUDA_ERROR_NO_BINARY_FOR_GPU`, e.g. `sm_90` CUBIN loaded on `sm_120`/`sm_12x` silicon).
+    pub fn load_cubin_or_ptx(
+        &self,
+        cubin: &[u8],
+        ptx_source: &str,
+    ) -> Result<LoadedModule, RuntimeError> {
+        match self.load_cubin(cubin) {
+            Ok(m) => Ok(m),
+            Err(RuntimeError::PtxJitFailed { code, .. })
+                if code == CUDA_ERROR_NO_BINARY_FOR_GPU =>
+            {
+                self.load_ptx(ptx_source)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Emit and JIT-load PTX for this device's `best_ptx_target()`, falling back seamlessly to
+    /// `safe_fallback_ptx_target()` (`sm_90` PTX) if the installed CUDA driver rejects newer PTX
+    /// versions or target ISA headers (guaranteeing zero `CUresult=209` startup failures on `sm_120`).
+    pub fn load_emitted_ptx_with_fallback<E: fmt::Display>(
+        &self,
+        mut emit: impl FnMut(PtxTarget) -> Result<String, E>,
+    ) -> Result<(PtxTarget, LoadedModule), RuntimeError> {
+        let primary = self.device.best_ptx_target().ok_or_else(|| {
+            RuntimeError::InvalidArgument(format!(
+                "GPU sm_{}{} is below minimum supported sm_75",
+                self.device.compute_major, self.device.compute_minor
+            ))
+        })?;
+        let ptx = emit(primary)
+            .map_err(|e| RuntimeError::InvalidArgument(format!("PTX emit failed: {e}")))?;
+        match self.load_ptx(&ptx) {
+            Ok(module) => Ok((primary, module)),
+            Err(primary_err) => {
+                if let Some(fallback) = self.device.safe_fallback_ptx_target()
+                    && fallback != primary
+                    && let Ok(fb_ptx) = emit(fallback)
+                    && let Ok(module) = self.load_ptx(&fb_ptx)
+                {
+                    return Ok((fallback, module));
+                }
+                Err(primary_err)
+            }
+        }
+    }
+
     /// Output returned by NVIDIA's real in-driver `ptxas` compiler (`cuLinkComplete`).
     pub fn compile_ptx_for_target_with_log(
         &self,
@@ -704,6 +767,8 @@ impl CudaSession {
             PtxTarget::Sm90 => CU_TARGET_COMPUTE_90,
             PtxTarget::Sm90a => CU_TARGET_COMPUTE_90A,
             PtxTarget::Sm100a => CU_TARGET_COMPUTE_100A,
+            PtxTarget::Sm120 => CU_TARGET_COMPUTE_120,
+            PtxTarget::Sm120a => CU_TARGET_COMPUTE_120A,
         };
         let mut info_log = vec![0_u8; 32768];
         let mut error_log = vec![0_u8; 16384];
@@ -3256,6 +3321,8 @@ mod tests {
         assert_eq!(mk(9, 0).best_ptx_target(), Some(PtxTarget::Sm90));
         assert_eq!(mk(10, 0).best_ptx_target(), Some(PtxTarget::Sm100a));
         assert_eq!(mk(10, 3).best_ptx_target(), Some(PtxTarget::Sm90));
-        assert_eq!(mk(12, 0).best_ptx_target(), Some(PtxTarget::Sm90));
+        assert_eq!(mk(12, 0).best_ptx_target(), Some(PtxTarget::Sm120));
+        assert_eq!(mk(12, 0).safe_fallback_ptx_target(), Some(PtxTarget::Sm90));
+        assert_eq!(mk(12, 1).best_ptx_target(), Some(PtxTarget::Sm90));
     }
 }

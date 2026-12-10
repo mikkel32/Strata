@@ -17,6 +17,10 @@ pub enum PtxTarget {
     Sm90a,
     /// Blackwell Accelerated (`sm_100a`, NVIDIA B200): PTX 8.7 with 5th-gen `tcgen05` + 256 KiB `TMEM`/SM + `mxf4`/`nvf4` block-scaled FP4.
     Sm100a,
+    /// Consumer Blackwell (`sm_120`, NVIDIA RTX 5090 / RTX PRO 6000 / GB202): PTX 8.7 general compute + FP8 MMA + PDL.
+    Sm120,
+    /// Consumer Blackwell Accelerated (`sm_120a`, RTX 5090 / GB202): PTX 8.7 native warp-level `mma.sync.m16n8k64.kind::mxf4nvf4.block_scale` FP4 Tensor Cores.
+    Sm120a,
 }
 
 impl PtxTarget {
@@ -29,6 +33,8 @@ impl PtxTarget {
             "sm_90" | "h100" | "hopper" => Some(Self::Sm90),
             "sm_90a" | "h100a" | "h200" => Some(Self::Sm90a),
             "sm_100a" | "sm_100" | "b200" | "blackwell" => Some(Self::Sm100a),
+            "sm_120" | "rtx5090" | "gb202" | "blackwell-consumer" => Some(Self::Sm120),
+            "sm_120a" | "rtx5090a" | "gb202a" => Some(Self::Sm120a),
             _ => None,
         }
     }
@@ -42,6 +48,8 @@ impl PtxTarget {
             Self::Sm90 => "sm_90",
             Self::Sm90a => "sm_90a",
             Self::Sm100a => "sm_100a",
+            Self::Sm120 => "sm_120",
+            Self::Sm120a => "sm_120a",
         }
     }
 
@@ -51,7 +59,7 @@ impl PtxTarget {
             Self::Sm75 | Self::Sm80 => "8.0",
             Self::Sm89 | Self::Sm90 => "8.4",
             Self::Sm90a => "8.5",
-            Self::Sm100a => "8.7",
+            Self::Sm100a | Self::Sm120 | Self::Sm120a => "8.7",
         }
     }
 
@@ -59,7 +67,13 @@ impl PtxTarget {
     pub const fn supports_cp_async(self) -> bool {
         match self {
             Self::Sm75 => false,
-            Self::Sm80 | Self::Sm89 | Self::Sm90 | Self::Sm90a | Self::Sm100a => true,
+            Self::Sm80
+            | Self::Sm89
+            | Self::Sm90
+            | Self::Sm90a
+            | Self::Sm100a
+            | Self::Sm120
+            | Self::Sm120a => true,
         }
     }
 
@@ -67,14 +81,16 @@ impl PtxTarget {
     pub const fn supports_fp8_mma(self) -> bool {
         match self {
             Self::Sm75 | Self::Sm80 => false,
-            Self::Sm89 | Self::Sm90 | Self::Sm90a | Self::Sm100a => true,
+            Self::Sm89 | Self::Sm90 | Self::Sm90a | Self::Sm100a | Self::Sm120 | Self::Sm120a => {
+                true
+            }
         }
     }
 
     #[must_use]
     pub const fn supports_wgmma_tma(self) -> bool {
         match self {
-            Self::Sm75 | Self::Sm80 | Self::Sm89 | Self::Sm90 => false,
+            Self::Sm75 | Self::Sm80 | Self::Sm89 | Self::Sm90 | Self::Sm120 | Self::Sm120a => false,
             Self::Sm90a | Self::Sm100a => true,
         }
     }
@@ -82,18 +98,34 @@ impl PtxTarget {
     #[must_use]
     pub const fn supports_tcgen05_tmem(self) -> bool {
         match self {
-            Self::Sm75 | Self::Sm80 | Self::Sm89 | Self::Sm90 | Self::Sm90a => false,
+            Self::Sm75
+            | Self::Sm80
+            | Self::Sm89
+            | Self::Sm90
+            | Self::Sm90a
+            | Self::Sm120
+            | Self::Sm120a => false,
             Self::Sm100a => true,
         }
     }
 
-    /// True on Hopper (`sm_90`, `sm_90a`) and Blackwell (`sm_100a`) supporting Programmatic
-    /// Dependent Launch (`griddepcontrol.launch_dependents` / `griddepcontrol.wait`).
+    /// True on Consumer Blackwell Accelerated (`sm_120a`) and Datacenter Blackwell (`sm_100a`)
+    /// supporting warp-level block-scaled FP4 Tensor Core `mma.sync.m16n8k64.kind::mxf4nvf4.block_scale`.
+    #[must_use]
+    pub const fn supports_sm120_fp4_mma(self) -> bool {
+        match self {
+            Self::Sm75 | Self::Sm80 | Self::Sm89 | Self::Sm90 | Self::Sm90a | Self::Sm120 => false,
+            Self::Sm100a | Self::Sm120a => true,
+        }
+    }
+
+    /// True on Hopper (`sm_90`, `sm_90a`) and Blackwell (`sm_100a`, `sm_120`, `sm_120a`)
+    /// supporting Programmatic Dependent Launch (`griddepcontrol.launch_dependents` / `griddepcontrol.wait`).
     #[must_use]
     pub const fn supports_pdl(self) -> bool {
         match self {
             Self::Sm75 | Self::Sm80 | Self::Sm89 => false,
-            Self::Sm90 | Self::Sm90a | Self::Sm100a => true,
+            Self::Sm90 | Self::Sm90a | Self::Sm100a | Self::Sm120 | Self::Sm120a => true,
         }
     }
 
@@ -102,6 +134,7 @@ impl PtxTarget {
         match self {
             Self::Sm75 => 64 * 1024,
             Self::Sm89 => 100 * 1024,
+            Self::Sm120 | Self::Sm120a => 128 * 1024,
             Self::Sm80 => 164 * 1024,
             Self::Sm90 | Self::Sm90a | Self::Sm100a => 228 * 1024,
         }
@@ -110,7 +143,13 @@ impl PtxTarget {
     #[must_use]
     pub const fn max_tmem_per_sm_bytes(self) -> u64 {
         match self {
-            Self::Sm75 | Self::Sm80 | Self::Sm89 | Self::Sm90 | Self::Sm90a => 0,
+            Self::Sm75
+            | Self::Sm80
+            | Self::Sm89
+            | Self::Sm90
+            | Self::Sm90a
+            | Self::Sm120
+            | Self::Sm120a => 0,
             Self::Sm100a => 256 * 1024,
         }
     }
@@ -120,7 +159,7 @@ impl PtxTarget {
         match self {
             Self::Sm75 | Self::Sm80 | Self::Sm89 => GpuTarget::A100,
             Self::Sm90 | Self::Sm90a => GpuTarget::H100,
-            Self::Sm100a => GpuTarget::B200,
+            Self::Sm100a | Self::Sm120 | Self::Sm120a => GpuTarget::B200,
         }
     }
 }

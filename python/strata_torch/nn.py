@@ -685,3 +685,35 @@ from .living_weights import (  # noqa: E402
     ttt_plastic_living_weights,
     ttt_state_copy,
 )
+
+
+class StrataConvNeXtDwConv7(nn.Module):
+    """Drop-in fused Halo-Tiled SRAM `7x7` Depthwise Conv2d (`stride=1, padding=3, groups=C`)
+    for ConvNeXt / ConvNeXt-V2 backbones (supports both NCHW and native NHWC)."""
+
+    def __init__(
+        self,
+        channels: int,
+        bias: bool = True,
+        channels_last: bool = False,
+        device=None,
+        dtype=None,
+    ) -> None:
+        super().__init__()
+        self.channels = int(channels)
+        self.channels_last = bool(channels_last)
+        self.weight = nn.Parameter(
+            torch.empty((self.channels, 1, 7, 7), device=device, dtype=dtype or torch.float32)
+        )
+        nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
+        if bias:
+            self.bias = nn.Parameter(
+                torch.zeros((self.channels,), device=device, dtype=dtype or torch.float32)
+            )
+        else:
+            self.register_parameter("bias", None)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        from .ops_vision import convnext_dwconv7
+
+        return convnext_dwconv7(x, self.weight, self.bias, channels_last=self.channels_last)

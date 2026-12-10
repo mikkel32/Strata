@@ -4810,4 +4810,385 @@ impl<'a> GpuKernelLib<'a> {
             &mut params,
         )
     }
+
+    /// 2D Box-Biased & Rectangular Cross-Attention FlashAttention-2 Forward (`D <= 128`, `0` O(Q*M) HBM).
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attn_bias_fwd_async(
+        &self,
+        q: &DeviceBuffer,
+        k: &DeviceBuffer,
+        v: &DeviceBuffer,
+        bias_ptr: u64,
+        out: &DeviceBuffer,
+        lse: &DeviceBuffer,
+        bsz: u32,
+        hq: u32,
+        hkv: u32,
+        qlen: u32,
+        kvlen: u32,
+        hdim: u32,
+        scale: f32,
+        causal: bool,
+        window: u32,
+        bias_stride_b: u64,
+        bias_stride_h: u64,
+    ) -> Result<(), RuntimeError> {
+        if hdim == 0 || hdim > 128 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "flash_attn_bias requires 1 <= hdim <= 128, got {hdim}"
+            )));
+        }
+        if hkv == 0 || !hq.is_multiple_of(hkv) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "flash_attn_bias requires heads_q ({hq}) divisible by heads_kv ({hkv})"
+            )));
+        }
+        if bsz == 0 || hq == 0 || qlen == 0 || kvlen == 0 {
+            return Ok(());
+        }
+        let (mut pq, mut pk, mut pv, mut pb, mut po, mut pl) = (
+            q.as_device_ptr(),
+            k.as_device_ptr(),
+            v.as_device_ptr(),
+            bias_ptr,
+            out.as_device_ptr(),
+            lse.as_device_ptr(),
+        );
+        let (mut p_bsz, mut p_hq, mut p_hkv, mut p_ql, mut p_kvl, mut p_hd) =
+            (bsz, hq, hkv, qlen, kvlen, hdim);
+        let mut p_sc = scale;
+        let mut p_cs = u32::from(causal);
+        let mut p_win = window;
+        let (mut p_sb, mut p_sh) = (bias_stride_b, bias_stride_h);
+        let mut params: [*mut c_void; 17] = [
+            (&raw mut pq).cast(),
+            (&raw mut pk).cast(),
+            (&raw mut pv).cast(),
+            (&raw mut pb).cast(),
+            (&raw mut po).cast(),
+            (&raw mut pl).cast(),
+            (&raw mut p_bsz).cast(),
+            (&raw mut p_hq).cast(),
+            (&raw mut p_hkv).cast(),
+            (&raw mut p_ql).cast(),
+            (&raw mut p_kvl).cast(),
+            (&raw mut p_hd).cast(),
+            (&raw mut p_sc).cast(),
+            (&raw mut p_cs).cast(),
+            (&raw mut p_win).cast(),
+            (&raw mut p_sb).cast(),
+            (&raw mut p_sh).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_flash_attn_bias_fwd",
+            (qlen.div_ceil(4), hq, bsz),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// 2D Box-Biased & Rectangular Cross-Attention FlashAttention-2 Backward (`dQ`, `dK`, `dV`, optional `dBias`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attn_bias_bwd_async(
+        &self,
+        q: &DeviceBuffer,
+        k: &DeviceBuffer,
+        v: &DeviceBuffer,
+        bias_ptr: u64,
+        out: &DeviceBuffer,
+        dout: &DeviceBuffer,
+        lse: &DeviceBuffer,
+        dq: &DeviceBuffer,
+        dk: &DeviceBuffer,
+        dv: &DeviceBuffer,
+        dbias_ptr: u64,
+        bsz: u32,
+        hq: u32,
+        hkv: u32,
+        qlen: u32,
+        kvlen: u32,
+        hdim: u32,
+        scale: f32,
+        causal: bool,
+        window: u32,
+        bias_stride_b: u64,
+        bias_stride_h: u64,
+        dbias_atomic: bool,
+    ) -> Result<(), RuntimeError> {
+        if hdim == 0 || hdim > 128 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "flash_attn_bias_bwd requires 1 <= hdim <= 128, got {hdim}"
+            )));
+        }
+        if hkv == 0 || !hq.is_multiple_of(hkv) {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "flash_attn_bias_bwd requires heads_q ({hq}) divisible by heads_kv ({hkv})"
+            )));
+        }
+        if bsz == 0 || hq == 0 || qlen == 0 || kvlen == 0 {
+            return Ok(());
+        }
+        {
+            let (mut pq, mut pk, mut pv, mut pb, mut po, mut pdo, mut pl, mut pdq, mut pdb) = (
+                q.as_device_ptr(),
+                k.as_device_ptr(),
+                v.as_device_ptr(),
+                bias_ptr,
+                out.as_device_ptr(),
+                dout.as_device_ptr(),
+                lse.as_device_ptr(),
+                dq.as_device_ptr(),
+                dbias_ptr,
+            );
+            let (mut p_bsz, mut p_hq, mut p_hkv, mut p_ql, mut p_kvl, mut p_hd) =
+                (bsz, hq, hkv, qlen, kvlen, hdim);
+            let mut p_sc = scale;
+            let mut p_cs = u32::from(causal);
+            let mut p_win = window;
+            let (mut p_sb, mut p_sh) = (bias_stride_b, bias_stride_h);
+            let mut p_at = u32::from(dbias_atomic);
+            let mut params: [*mut c_void; 21] = [
+                (&raw mut pq).cast(),
+                (&raw mut pk).cast(),
+                (&raw mut pv).cast(),
+                (&raw mut pb).cast(),
+                (&raw mut po).cast(),
+                (&raw mut pdo).cast(),
+                (&raw mut pl).cast(),
+                (&raw mut pdq).cast(),
+                (&raw mut pdb).cast(),
+                (&raw mut p_bsz).cast(),
+                (&raw mut p_hq).cast(),
+                (&raw mut p_hkv).cast(),
+                (&raw mut p_ql).cast(),
+                (&raw mut p_kvl).cast(),
+                (&raw mut p_hd).cast(),
+                (&raw mut p_sc).cast(),
+                (&raw mut p_cs).cast(),
+                (&raw mut p_win).cast(),
+                (&raw mut p_sb).cast(),
+                (&raw mut p_sh).cast(),
+                (&raw mut p_at).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_flash_attn_bias_bwd_dq_dbias",
+                (qlen.div_ceil(4), hq, bsz),
+                (128, 1, 1),
+                &mut params,
+            )?;
+        }
+        {
+            let (mut pq, mut pk, mut pv, mut pb, mut po, mut pdo, mut pl, mut pdk, mut pdv) = (
+                q.as_device_ptr(),
+                k.as_device_ptr(),
+                v.as_device_ptr(),
+                bias_ptr,
+                out.as_device_ptr(),
+                dout.as_device_ptr(),
+                lse.as_device_ptr(),
+                dk.as_device_ptr(),
+                dv.as_device_ptr(),
+            );
+            let (mut p_bsz, mut p_hq, mut p_hkv, mut p_ql, mut p_kvl, mut p_hd) =
+                (bsz, hq, hkv, qlen, kvlen, hdim);
+            let mut p_sc = scale;
+            let mut p_cs = u32::from(causal);
+            let mut p_win = window;
+            let (mut p_sb, mut p_sh) = (bias_stride_b, bias_stride_h);
+            let mut params: [*mut c_void; 20] = [
+                (&raw mut pq).cast(),
+                (&raw mut pk).cast(),
+                (&raw mut pv).cast(),
+                (&raw mut pb).cast(),
+                (&raw mut po).cast(),
+                (&raw mut pdo).cast(),
+                (&raw mut pl).cast(),
+                (&raw mut pdk).cast(),
+                (&raw mut pdv).cast(),
+                (&raw mut p_bsz).cast(),
+                (&raw mut p_hq).cast(),
+                (&raw mut p_hkv).cast(),
+                (&raw mut p_ql).cast(),
+                (&raw mut p_kvl).cast(),
+                (&raw mut p_hd).cast(),
+                (&raw mut p_sc).cast(),
+                (&raw mut p_cs).cast(),
+                (&raw mut p_win).cast(),
+                (&raw mut p_sb).cast(),
+                (&raw mut p_sh).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_flash_attn_bias_bwd_dkv",
+                (kvlen.div_ceil(4), hkv, bsz),
+                (128, 1, 1),
+                &mut params,
+            )
+        }
+    }
+
+    /// Standalone Fused ConvNeXt `7x7` Depthwise Conv2d Forward + Optional Bias (NHWC).
+    #[allow(clippy::too_many_arguments)]
+    pub fn convnext_dwconv7_fwd_async(
+        &self,
+        x: &DeviceBuffer,
+        w: &DeviceBuffer,
+        b_ptr: u64,
+        y_out: &DeviceBuffer,
+        n: u32,
+        h: u32,
+        w_dim: u32,
+        c: u32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 || h == 0 || w_dim == 0 || c == 0 {
+            return Ok(());
+        }
+        let c_tiles = c.div_ceil(32);
+        let (mut p0, mut p1, mut p2, mut p3) = (
+            x.as_device_ptr(),
+            w.as_device_ptr(),
+            b_ptr,
+            y_out.as_device_ptr(),
+        );
+        let (mut pn, mut ph, mut pw, mut pc, mut pct, mut pih) =
+            (n, h, w_dim, c, c_tiles, u32::from(is_half));
+        let mut params: [*mut c_void; 10] = [
+            (&raw mut p0).cast(),
+            (&raw mut p1).cast(),
+            (&raw mut p2).cast(),
+            (&raw mut p3).cast(),
+            (&raw mut pn).cast(),
+            (&raw mut ph).cast(),
+            (&raw mut pw).cast(),
+            (&raw mut pc).cast(),
+            (&raw mut pct).cast(),
+            (&raw mut pih).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_convnext_dwconv7_fwd",
+            (w_dim.div_ceil(8), h.div_ceil(4), n * c_tiles),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// Standalone Fused ConvNeXt `7x7` Depthwise Conv2d Backward (`dX`, `dW`, optional `dbias`, NHWC).
+    #[allow(clippy::too_many_arguments)]
+    pub fn convnext_dwconv7_bwd_async(
+        &self,
+        x: &DeviceBuffer,
+        w: &DeviceBuffer,
+        dy_f32: &DeviceBuffer,
+        dx_out: &DeviceBuffer,
+        dw_out: &DeviceBuffer,
+        db_out_ptr: u64,
+        n: u32,
+        h: u32,
+        w_dim: u32,
+        c: u32,
+        is_half: bool,
+    ) -> Result<(), RuntimeError> {
+        if n == 0 || h == 0 || w_dim == 0 || c == 0 {
+            return Ok(());
+        }
+        self.fill_f32(dw_out, 0.0, c * 49)?;
+        if db_out_ptr != 0 {
+            let db_buf = unsafe { self.session.borrow_device_ptr(db_out_ptr, (c as usize) * 4) };
+            self.fill_f32(&db_buf, 0.0, c)?;
+        }
+        {
+            let c_tiles = c.div_ceil(32);
+            let (mut p0, mut p1, mut p2) = (
+                dy_f32.as_device_ptr(),
+                w.as_device_ptr(),
+                dx_out.as_device_ptr(),
+            );
+            let (mut pn, mut ph, mut pw, mut pc, mut pct, mut pih) =
+                (n, h, w_dim, c, c_tiles, u32::from(is_half));
+            let mut params: [*mut c_void; 9] = [
+                (&raw mut p0).cast(),
+                (&raw mut p1).cast(),
+                (&raw mut p2).cast(),
+                (&raw mut pn).cast(),
+                (&raw mut ph).cast(),
+                (&raw mut pw).cast(),
+                (&raw mut pc).cast(),
+                (&raw mut pct).cast(),
+                (&raw mut pih).cast(),
+            ];
+            self.launch_vision(
+                "strata_rt_convnext_dwconv7_bwd_dx",
+                (w_dim.div_ceil(8), h.div_ceil(4), n * c_tiles),
+                (256, 1, 1),
+                &mut params,
+            )?;
+        }
+        {
+            let (mut p0, mut p1, mut p2, mut p3) = (
+                x.as_device_ptr(),
+                dy_f32.as_device_ptr(),
+                dw_out.as_device_ptr(),
+                db_out_ptr,
+            );
+            let (mut pn, mut ph, mut pw, mut pc, mut pih) = (n, h, w_dim, c, u32::from(is_half));
+            let mut params: [*mut c_void; 9] = [
+                (&raw mut p0).cast(),
+                (&raw mut p1).cast(),
+                (&raw mut p2).cast(),
+                (&raw mut p3).cast(),
+                (&raw mut pn).cast(),
+                (&raw mut ph).cast(),
+                (&raw mut pw).cast(),
+                (&raw mut pc).cast(),
+                (&raw mut pih).cast(),
+            ];
+            let c_tiles = c.div_ceil(32);
+            let base_ctas = c_tiles.saturating_mul(n).max(1);
+            let h_grid = (160_u32.div_ceil(base_ctas)).clamp(1, h);
+            self.launch_vision(
+                "strata_rt_convnext_dwconv7_bwd_dw",
+                (c_tiles, h_grid, n),
+                (256, 1, 1),
+                &mut params,
+            )
+        }
+    }
+
+    /// Cross-Arch NVFP4 (`E2M1` + `UE4M3`, `block=16`) STE Quantize + Pack + Dequantize.
+    #[allow(clippy::too_many_arguments)]
+    pub fn nvfp4_quant_dequant_f32_async(
+        &self,
+        x_in: &DeviceBuffer,
+        out_deq: &DeviceBuffer,
+        packed_u8: &DeviceBuffer,
+        scales_u8: &DeviceBuffer,
+        global_scale: f32,
+        num_blocks: u32,
+    ) -> Result<(), RuntimeError> {
+        if num_blocks == 0 {
+            return Ok(());
+        }
+        let (mut p0, mut p1, mut p2, mut p3) = (
+            x_in.as_device_ptr(),
+            out_deq.as_device_ptr(),
+            packed_u8.as_device_ptr(),
+            scales_u8.as_device_ptr(),
+        );
+        let mut p_gs = global_scale;
+        let mut p_nb = num_blocks;
+        let mut params: [*mut c_void; 6] = [
+            (&raw mut p0).cast(),
+            (&raw mut p1).cast(),
+            (&raw mut p2).cast(),
+            (&raw mut p3).cast(),
+            (&raw mut p_gs).cast(),
+            (&raw mut p_nb).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_nvfp4_quant_dequant_f32",
+            (num_blocks.div_ceil(256), 1, 1),
+            (256, 1, 1),
+            &mut params,
+        )
+    }
 }

@@ -623,6 +623,24 @@ fn emit_universal_multi_invented_opt(target: PtxTarget, out: &mut String) {
     let _ = writeln!(out, "    and.b32 %r11, %r7, 1;");
     let _ = writeln!(out, "    setp.ne.u32 %p2, %r11, 0;");
     let _ = writeln!(out, "    selp.f32 %fs1, %fs1, {zero_hex}, %p2;");
+    // Per-tensor cold-head / RMS LR scaling:
+    //   flags & 2 -> inline f32 lr_scale stored at descriptor +32 (`aux32` low 32 bits)
+    //   flags & 4 -> GPU f32* lr_scale_ptr stored at descriptor +40 (`half40`)
+    let _ = writeln!(out, "    and.b32 %r11, %r7, 2;");
+    let _ = writeln!(out, "    setp.ne.u32 %p2, %r11, 0;");
+    let _ = writeln!(out, "    @!%p2 bra L_UI_NO_INLINE_LR;");
+    let _ = writeln!(out, "    ld.global.f32 %ft0, [%rd4+32];");
+    let _ = writeln!(out, "    mul.f32 %fs0, %fs0, %ft0;");
+    let _ = writeln!(out, "L_UI_NO_INLINE_LR:");
+    let _ = writeln!(out, "    and.b32 %r11, %r7, 4;");
+    let _ = writeln!(out, "    setp.ne.u32 %p2, %r11, 0;");
+    let _ = writeln!(out, "    @!%p2 bra L_UI_NO_PTR_LR;");
+    let _ = writeln!(out, "    ld.global.u64 %rd9, [%rd4+40];");
+    let _ = writeln!(out, "    setp.ne.u64 %p2, %rd9, 0;");
+    let _ = writeln!(out, "    @!%p2 bra L_UI_NO_PTR_LR;");
+    let _ = writeln!(out, "    ld.global.f32 %ft0, [%rd9];");
+    let _ = writeln!(out, "    mul.f32 %fs0, %fs0, %ft0;");
+    let _ = writeln!(out, "L_UI_NO_PTR_LR:");
     let _ = writeln!(out, "    setp.ne.u32 %p5, %r1, 0;");
     // Also check rd8 != 0 for has_v_state safety!
     let _ = writeln!(out, "    setp.ne.u64 %p8, %rd8, 0;");
