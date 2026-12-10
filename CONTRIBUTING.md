@@ -31,12 +31,12 @@ cargo test --workspace --exclude strata-cli
 cargo test -p strata-cli --lib --test suite --test m5_stdlib_sched --test m6_fmt_bench --test m7_tiny_lm
 ```
 
-### On an NVIDIA CUDA Host (Full 165-Step Silicon Gate)
+### On an NVIDIA CUDA Host (Full 168-Step Silicon Gate)
 ```bash
 python tools/gate.py
 ```
 
-`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full 16-crate workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_90a`, `sm_100a`), Apple Metal 4 MSL & Binary Vulkan SPIR-V 1.6 verifiers, `strata invent` autonomous discovery, Sub-1-Bit LUT-VQ & Procedural Weights, SRAM Living Weights & Bilevel AD, `GENESIS-1`/`2.5`/`3` dual-timescale `STGP0002` + zero-forgetting `strata consolidate` sleep distillation + 4-Backend Export, `strata evolve`, `strata doctor`, oversized `torch.compile(backend="strata")`, `strata_torch` PyTorch `torch.autograd.gradcheck`, 300-seed TC differential fuzzing, Universal & Project SINGULARITY S1–S5 Crucibles (`global_aliased_bytes == 0 B`), real HF/GGUF `v101_reality_contact` & M67–M90 proofs, `strata-serve` E2E & living-session serving tests, Python AST checks, VS Code extension integrity, and release packaging.
+`tools/gate.py` checks zero stubs, formatting, strict Clippy (`-D warnings`), the full 16-crate workspace test suite, live CUDA parity and numerical tolerances (`f32 <= 1e-5`, `bf16 <= 1e-2`, autodiff central finite-difference relative error `<= 1e-4`), real NVIDIA `ptxas` ELF64 CUBIN compilation (`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_90a`, `sm_100a`, `sm_120`, `sm_120a`), Apple Metal 4 MSL & Binary Vulkan SPIR-V 1.6 verifiers, `strata invent` autonomous discovery, Sub-1-Bit LUT-VQ & Procedural Weights, SRAM Living Weights & Bilevel AD, `GENESIS-1`/`2.5`/`3-350M` dual-timescale `STGP0002` + 10-domain zero-forgetting `strata consolidate` sleep distillation + local Living Desktop Copilot (`strata-serve`, `strata watch`, VS Code `v2.3.0`) + 4-Backend Export, `strata evolve`, `strata doctor`, oversized `torch.compile(backend="strata")`, `strata_torch` PyTorch `torch.autograd.gradcheck`, 300-seed TC differential fuzzing, Universal & Project SINGULARITY S1–S5 Crucibles (`global_aliased_bytes == 0 B`), real HF/GGUF `v101_reality_contact` & M67–M96 + P1/P2 proofs, `strata-serve` E2E & living-session serving tests, Python AST checks, VS Code extension integrity, and release packaging.
 
 ### Building Release Artifacts
 ```bash

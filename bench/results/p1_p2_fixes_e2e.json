@@ -87,27 +87,27 @@
     "checks_passed": 19,
     "artifacts": {
       "stdb": {
-        "path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\canonical.stdb",
+        "path": "canonical.stdb",
         "bytes": 32789,
         "tensor_count": 7,
         "payload_sha256": "54f099fd769c3cce2559c96d6c038402ca0f72f8a30296f93aa1e6c0161a52a1"
       },
       "basalt": {
-        "path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\model.basalt",
+        "path": "model.basalt",
         "bytes": 32789,
         "tensor_count": 7,
         "payload_sha256": "54f099fd769c3cce2559c96d6c038402ca0f72f8a30296f93aa1e6c0161a52a1"
       },
       "gguf": {
-        "path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\model.gguf",
+        "path": "model.gguf",
         "version": 3,
         "tensor_count": 8,
         "kv_count": 10,
         "bytes": 32064
       },
       "mlx": {
-        "safetensors_path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\mlx_out\\adapters.safetensors",
-        "config_path": "C:\\Users\\mikke\\AppData\\Local\\Temp\\tmpb6x5suyt\\mlx_out\\adapter_config.json",
+        "safetensors_path": "mlx_out/adapters.safetensors",
+        "config_path": "mlx_out/adapter_config.json",
         "tensor_count": 7,
         "bytes": 31523
       }

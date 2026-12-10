@@ -55,13 +55,13 @@
   - **Compact Footprints (`0 B` aliased):** **`201.70 MiB`** `.stpk` on disk (`w4a16`) + **`256.0 MiB`** 0-VRAM Host Engram -> **`356.5 MiB` GPU VRAM** live in `strata-serve.exe` (**nearly 2× below `< 700 MiB` budget!**).
   - **Live Parity:** Exact **`21/21`** token alignment (`rust_tok_nll = 5.275262 == rust_prompt_nll = 5.275262`), `W4A16` vs FP32 PyTorch NLL diff `2.14e-02` (`0.40%`), exact greedy top-1 match (`198 == 198`).
   - **Live Unseen Strata Codebase (`crates/strata-ir/src/lib.rs`):** Plasticity OFF **`10.289 PPL`** -> Live Plasticity + `STGP0002` ON **`4.419 PPL`** (**`+57.06%`, `2.33×` lower PPL** — smashing the `>= 10%` gate!).
-  - **Linux Wheel Built & Live-Verified on `sm_89`:** [`dist/strata_torch-2.3.0-py3-none-manylinux_2_17_x86_64.whl`](file:///c:/Users/mikke/Desktop/strata/dist/strata_torch-2.3.0-py3-none-manylinux_2_17_x86_64.whl) (`2.75 MiB`, `WHEEL_V230_LIVE_SM89_PASS`).
+  - **Linux Wheel Built & Live-Verified on `sm_89`:** [`dist/strata_torch-2.3.0-py3-none-manylinux_2_17_x86_64.whl`](../dist/strata_torch-2.3.0-py3-none-manylinux_2_17_x86_64.whl) (`2.75 MiB`, `WHEEL_V230_LIVE_SM89_PASS`).
 
 ---
 
 ## Milestone 93 — Real Behavioral Intelligence, Executable Python/Rust FIM & 262K Non-Verbatim Audit
 
-All measurements below executed **100% live on RTX 2070 SUPER** through deployed `target/release/strata-serve.exe` (`GpuGenesisHandle`, **`356.5 MiB` GPU VRAM**, `256.0 MiB` 0-VRAM Host Engram; [`bench/m93_behavioral_eval_suite.py`](file:///c:/Users/mikke/Desktop/strata/bench/m93_behavioral_eval_suite.py) -> [`bench/results/m93_behavioral_eval.json`](file:///c:/Users/mikke/Desktop/strata/bench/results/m93_behavioral_eval.json)).
+All measurements below executed **100% live on RTX 2070 SUPER** through deployed `target/release/strata-serve.exe` (`GpuGenesisHandle`, **`356.5 MiB` GPU VRAM**, `256.0 MiB` 0-VRAM Host Engram; [`bench/m93_behavioral_eval_suite.py`](m93_behavioral_eval_suite.py) -> [`bench/results/m93_behavioral_eval.json`](results/m93_behavioral_eval.json)).
 
 ### 1. Zero-Shot Standard Benchmarks (100 Official HuggingFace Items Each)
 
@@ -115,7 +115,7 @@ Streamed **262,144 continuous unseen tokens** (`crates/` Rust files + 6 syntheti
 
 ## Milestone 94 — Orthogonal 10-Domain Zero-Forgetting Sleep Stress Test (`GENESIS-3-350M`)
 
-Closes Caveat #2 from `v2.2` by testing `strata consolidate --mode zero-forget` on our **real cloud-trained `GENESIS-3-350M` (`checkpoints/genesis3_350m_base.pt` + 256.0 MiB 0-VRAM Host Engram, `0 B` aliased)** across **10 genuinely orthogonal, mutually conflicting real-world public domains** (strictly split 70% sleep-train vs 30% unseen held-out eval, SHA-256 locked in `.strata-cache/m94_domains/manifest_v1.json`; [`bench/m94_orthogonal_10domain_sleep.py`](file:///c:/Users/mikke/Desktop/strata/bench/m94_orthogonal_10domain_sleep.py) -> [`bench/results/m94_orthogonal_10domain_sleep.json`](file:///c:/Users/mikke/Desktop/strata/bench/results/m94_orthogonal_10domain_sleep.json)):
+Closes Caveat #2 from `v2.2` by testing `strata consolidate --mode zero-forget` on our **real cloud-trained `GENESIS-3-350M` (`checkpoints/genesis3_350m_base.pt` + 256.0 MiB 0-VRAM Host Engram, `0 B` aliased)** across **10 genuinely orthogonal, mutually conflicting real-world public domains** (strictly split 70% sleep-train vs 30% unseen held-out eval, SHA-256 locked in `.strata-cache/m94_domains/manifest_v1.json`; [`bench/m94_orthogonal_10domain_sleep.py`](m94_orthogonal_10domain_sleep.py) -> [`bench/results/m94_orthogonal_10domain_sleep.json`](results/m94_orthogonal_10domain_sleep.json)):
 
 `D1` Rust (`crates/strata-{syntax,types,ir}`) -> `D2` Python (`flytech/python-codes-25k`) -> `D3` SQL (`b-mc2/sql-create-context`) -> `D4` C++ (`Evol-Instruct-Code-80k-v1`) -> `D5` Bash/Shell (`aelhalili/bash-commands-dataset`) -> `D6` SEC Legal Contracts (`coastalcph/lex_glue/ledgar`) -> `D7` PubMed Biology (`qiaojin/PubMedQA`) -> `D8` Finance (`gbharti/finance-alpaca`) -> `D9` Math & LaTeX Proofs (`EleutherAI/hendrycks_math`) -> `D10` World History (`wikimedia/wikipedia`).
 
@@ -150,7 +150,7 @@ Closes Caveat #2 from `v2.2` by testing `strata consolidate --mode zero-forget` 
 
 ## Milestone 95 — Daily Local Living Desktop Copilot (`strata-serve`, `strata watch` & VS Code `v2.3.0`)
 
-Turns `GENESIS-3-350M` (`checkpoints/genesis3_350m_chat.stpk`, `201.70 MiB` + `256.0 MiB` 0-VRAM Host Engram) into a real, sub-15 ms desktop coding copilot running locally on an 8 GiB RTX 2070 SUPER ([`crates/strata-cli/tests/m95_living_copilot_e2e.rs`](file:///c:/Users/mikke/Desktop/strata/crates/strata-cli/tests/m95_living_copilot_e2e.rs) -> [`bench/results/m95_living_copilot_e2e.json`](file:///c:/Users/mikke/Desktop/strata/bench/results/m95_living_copilot_e2e.json)):
+Turns `GENESIS-3-350M` (`checkpoints/genesis3_350m_chat.stpk`, `201.70 MiB` + `256.0 MiB` 0-VRAM Host Engram) into a real, sub-15 ms desktop coding copilot running locally on an 8 GiB RTX 2070 SUPER ([`crates/strata-cli/tests/m95_living_copilot_e2e.rs`](../crates/strata-cli/tests/m95_living_copilot_e2e.rs) -> [`bench/results/m95_living_copilot_e2e.json`](results/m95_living_copilot_e2e.json)):
 
 ### Engineering Architecture
 1. **15 Zero-Spill GENESIS PTX Kernels (`emit_genesis_decode.rs` + `emit_genesis_prefill.rs`):**

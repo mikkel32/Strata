@@ -10,20 +10,25 @@
 [![Backends](https://img.shields.io/badge/Backends-PTX%20%7C%20Metal%204%20%7C%20SPIR--V%201.6%20%7C%20SIMD%20CPU-76B900)](crates/strata-codegen-ptx)
 [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
-*245k LOC Pure Rust &bull; 16 Crates (`14/16` `#![forbid(unsafe_code)]`) &bull; Zero C++/LLVM FFI &bull; `GENESIS-3-350M` (`393.5 tok/s`, `10.5 ms` TTFT, `528.8 MiB` VRAM) &bull; 10-Domain `+0.72%` Zero-Forget Sleep &bull; Linux + Windows `2.3.0` Wheels &bull; 168/168 Gate Green*
+*248k LOC Pure Rust &bull; 16 Crates (`14/16` `#![forbid(unsafe_code)]`) &bull; Zero C++/LLVM FFI &bull; Native `sm_75..sm_120a` Blackwell PTX 8.7 &bull; `GENESIS-3-350M` (`393.5 tok/s`, `10.5 ms` TTFT, `528.8 MiB` VRAM) &bull; 10-Domain `+0.72%` Zero-Forget Sleep &bull; Linux + Windows `2.3.0` Wheels (36 Modules) &bull; 168/168 Gate Green*
 
 </div>
 
 ---
 
-## Strata `v2.3.0` — Project AWAKENING (Milestones 91–96)
+## Strata `v2.3.0` — Project AWAKENING (Milestones 91–96 + `P1/P2` Blackwell & Production Hardening)
 
-**Strata `v2.3.0`** takes `GENESIS-3` from micro-scale scaling ladders into a **real, cloud-trained 350M-class Living Brain (`GENESIS-3-350M`: `328.66M` GPU virt + `256.0 MiB` 0-VRAM Host Engram, `201.70 MiB` `.stpk`)**, proves **10-domain orthogonal zero-forgetting continual sleep**, and ships it as a **sub-15 ms local Living Desktop Copilot** running inside **`528.75 MiB` VRAM** on a consumer RTX 2070 SUPER (full empirical monograph with unedited raw generations and honest limitations: [`bench/AWAKENING_REPORT.md`](bench/AWAKENING_REPORT.md)):
+**Strata `v2.3.0`** takes `GENESIS-3` from micro-scale scaling ladders into a **real, cloud-trained 350M-class Living Brain (`GENESIS-3-350M`: `328.66M` GPU virt + `256.0 MiB` 0-VRAM Host Engram, `201.70 MiB` `.stpk`)**, proves **10-domain orthogonal zero-forgetting continual sleep**, ships a **sub-15 ms local Living Desktop Copilot** running inside **`528.75 MiB` VRAM** on a consumer RTX 2070 SUPER, and adds **native Blackwell `sm_120`/`sm_120a` PTX 8.7 + FP4 Tensor Core codegen, vision/continual training & universal DeltaBundle export** (full empirical monograph with unedited raw generations and honest limitations: [`bench/AWAKENING_REPORT.md`](bench/AWAKENING_REPORT.md)):
 
 - **Cloud `GENESIS-3-350M` Birth & Live `v2.3.0` Linux Wheel (M91–M92):** 24L `D=1024 FFN=2816 V=50304`, `3:1` Rec:Living (`18` `StrataGatedRecurrence` + `6` Dual-Timescale M86 SRAM Living layers) trained on `340M` balanced real tokens + 2nd-order Bilevel Awakening + Replay-Regularized ChatML/FIM SFT (`0` NaNs) -> **`Code PPL = 4.52/4.84`**, **`Repo8K = 2.690`**, **`FW = 52.68/54.78`**, **`+57.06%` (`2.33×`)** live unseen `strata-ir` PPL in `strata-serve.exe`.
 - **Real Behavioral Intelligence & 262,144-Token 3-Way Ablation (M93):** Live on RTX 2070 SUPER (`356.5 MiB` VRAM): **HellaSwag `43.0%` `acc_norm`** (matching 40B-token GPT-2 Medium at half the VRAM and `0.85%` of the tokens), **ARC-Easy `39.0%`**, **`95%` Python AST valid / `25%` executed `pass@1`**, and **262K flat-VRAM non-verbatim comprehension `129.16 -> 47.26 PPL` (`+63.41%`, `2.73×`)** with `9.28 MiB` `STGP0002` (`0.00e+00` reload).
 - **10-Domain Orthogonal Zero-Forgetting Sleep (M94):** Across 10 mutually conflicting real domains (`Rust -> Python -> SQL -> C++ -> Shell -> SEC Legal -> PubMed Bio -> Finance -> LaTeX Math -> Wikipedia`, Plasticity OFF, zero `.stgp`, `0 B` aliased), **`GENESIS-3` won #1 on ALL 4 axes simultaneously** — **`+0.72%`** cumulative FineWeb drift (vs `+2.60%` tuned EWC & `+31.40%` Naive SFT), **`+0.00%`** HellaSwag+ARC behavioral anchor delta, **`120.4%`** D1 Rust retention, and **`+48.3%`** 10-domain held-out GeoMean gain (`36.95 -> 19.12`)!
 - **Daily Local Living Desktop Copilot (M95–M96):** 15 new zero-spill PTX kernels (`7` `M=1` decode + `8` zero-sync batched GPU prefill, **6/6 SM `sm_75..sm_100a` `0 B` spills**), whole-step CUDA Graphs + `0.02 ms` GPU-to-GPU session snapshot cache, OpenAI `POST /v1/completions` (native FIM + `repetition_penalty`), `GET /v1/sessions/{id}/status`, non-blocking async `/consolidate`, pure-safe Rust `strata watch`, and opt-in VS Code `v2.3.0` Living Copilot extension -> **`10.50 ms` median warm FIM TTFT (`p95 = 12.61 ms`)**, **`393.5 tok/s` median decode (`413.1` peak)**, **`528.75 MiB` VRAM (`0 B` leak across 50 HTTP requests)**, exact **`0.00000`** first-token parity!
+- **Native Blackwell `sm_120`/`sm_120a` & `P1+P2` Production Training/Export Stack (`bench/results/p1_p2_fixes_e2e.json`):**
+  - Native `PtxTarget::Sm120` / `Sm120a` PTX 8.7 codegen (FP4 `mma.sync.aligned.m16n8k64...mxf4nvf4.block_scale` fwd/bwd/grouped-MoE + cross-arch NVFP4 STE, `0` spills via real NVIDIA `cuLink*`) & zero-`CUresult=209` `hw_probe` PTX JIT fallback.
+  - 2D box-biased rectangular `flash_attention_tc` (`dQ`/`dK`/`dV`/`dBias`, `1.19e-6` parity, live `gradcheck` PASS) + standalone fused `convnext_dwconv7` / `StrataConvNeXtDwConv7` (`1.53e-5`) + automatic FX fusion.
+  - M78 `StrataInventedOptimizer(scale_by_param_rms=True)` (`5.78×` lower cold-head MSE), `enable_fused_backward_step` (`0.00e0` parity), & double-buffered `AsyncHostOffloadContext` (`19.58 GiB <= 32 GiB` L0..L39 MoE plan vs `89.78 GiB` naive BF16).
+  - First-class `StrataZeroForgetConsolidator` (`5.84e-5` subspace leakage, `Conv2d`/`BatchNorm*`/fused-op capture), pure-4D CoreML 9 / Metal 4 Living Weights (`5.96e-8` CUDA parity), STE-NVFP4 + GPTQ-lite `fold_nvfp4` (`22.42 dB` vs `20.50 dB` RTN), `GroupedNVFP4Linear`/`GroupedLoRA` (`0.0` inactive-expert drift), unified `DeltaBundle` (`.stdb` ↔ `.basalt` ↔ GGUF v3 ↔ MLX, `0.00e0` parity), online `DFlash2` `co_distill` (`5.35 -> 0.38` KL), `HeadSurgery`, `strata_torch.audit`, and `tools/build_manylinux_wheel.py`.
 
 ---
 
@@ -54,9 +59,9 @@
 
 Every number below was **measured directly on real GPU hardware** via CUDA hardware events (`cuEventElapsedTime` / `torch.cuda.Event`), with multi-layer runs audited via `verify_distinct_layer_allocations()` (`aliased_bytes == 0 B`). Full monographs & raw JSONs live in [`bench/GENESIS_REPORT.md`](bench/GENESIS_REPORT.md), [`bench/GENESIS_LOG.md`](bench/GENESIS_LOG.md), [`bench/ARENA_REPORT.md`](bench/ARENA_REPORT.md), and [`bench/CLOUD_ARENA_REPORT.md`](bench/CLOUD_ARENA_REPORT.md).
 
-### 1. Project GENESIS (`v2.0.0`, Milestones 77–88 — RTX 2070 SUPER 8 GiB, `sm_75`, `0 B` Aliased)
+### 1. Project AWAKENING (`v2.3.0`, M91–M96 + P1/P2) & Project GENESIS (M77–M90 — RTX 2070 SUPER 8 GiB, `sm_75`, `0 B` Aliased)
 
-| Pillar / Milestone | Workload | Baseline (Live Measured) | **Strata `v2.0.0` GENESIS (Live)** | Integrity & Parity Proof |
+| Pillar / Milestone | Workload | Baseline (Live Measured) | **Strata `v2.3.0` (Live)** | Integrity & Parity Proof |
 |---|---|---|---|---|
 | **M77–M78 `strata invent` Optimizer** | 160 eqs -> `6.52×` Hybrid LM & DINOv3 SSL | AdamW `3.7393` (`46.55 MiB`, `1.056 ms`) \| Lion `3.7582` | **`3.6964` (`23.27 MiB`, `0.882 ms`)** \| SSL **`4.3772`** | **`2.00×` less state VRAM**, `5.96e-8` parity, 6/6 SM 0-spill |
 | **M79 `strata invent` Mixer** | 110 blocks -> 8L LM (`6.42M`) & MQAR | DeltaNet `3.9137` / `43.1%` \| FA4 `4.3180` / `32.0%` | **`3.8860` (3/3 seeds)** \| **`49.8%` MQAR** ($O(1)$) | All 5 rules + split-head CUDA `gradcheck` PASS, 6/6 SM 0-spill |
@@ -71,6 +76,7 @@ Every number below was **measured directly on real GPU hardware** via CUDA hardw
 | **10-Cycle Zero-Forget Sleep (`C1..C10`)** | 10 consecutive Strata crates (Plasticity OFF!) | Naive SFT `+346.7%` \| v2.1 Sleep `+62.7%` FW drift | **`+0.72%` FW drift (`87×` less!)**, **`222.4%` C1 ret**, **#1 `12.53` PPL** | **72L SVD GPM + `M0` KL + Fisher Engram**, `0` `.stgp` needed |
 | **M94 10-Domain Orthogonal Sleep** | 10 conflicting domains (`Rust..History`) on `350M` | Naive SFT `+31.40%` \| EWC `+2.60%` FW drift | **`+0.72%` FW drift**, **`+0.00%` HS+ARC**, **`120.4%` D1**, **`+48.3%` GeoMean** | **#1 on ALL 4 axes**, Plasticity OFF, `0 B` aliased |
 | **M95 Local Living Desktop Copilot** | 50 HTTP FIM/Chat reqs on `genesis3_350m_chat.stpk` | Chunked prefill `84.5 ms` \| `< 35 ms` / `>= 120 tok/s` gate | **`10.50 ms` warm TTFT (`p95 12.61 ms`)**, **`393.5 tok/s` (`413.1` peak)** | **`528.75 MiB` VRAM (`0 B` leak)**, `0.00000` parity, **6/6 SM 0-spill** |
+| **P1+P2 Blackwell `sm_120` & Vision/Export** | `sm_120`/`sm_120a` FP4 TC, Box-FA2, M78 RMS, STE-NVFP4, `DeltaBundle` | Unscaled head `13.12` \| RTN `20.50 dB` \| Naive BF16 `89.8 GiB` | **Head `2.27` (`5.78×`)**, **NVFP4 `22.42 dB`**, **MoE `19.58 GiB`**, **CoreML `5.96e-8`** | **`0` spills `sm_120`/`sm_120a`**, `0.00e0` `DeltaBundle` & fused-bwd, **12/12 PASS** |
 
 ### 2. Project SINGULARITY (`v1.1.0`, M67–M76) & Project OMNISCIENCE (`v1.0.0`, M55–M66)
 
@@ -84,7 +90,7 @@ Every number below was **measured directly on real GPU hardware** via CUDA hardw
 
 ---
 
-## A Taste of Strata `v2.0.0`
+## A Taste of Strata `v2.3.0`
 
 ### 1. Autonomous Discovery (`strata invent`) & Unified 3-Pillar `GENESIS-1` in Pure `.str`
 
@@ -103,7 +109,7 @@ strata check examples/genesis1_native.str
 
 ```python
 import torch
-import strata_torch  # 27 modules: genesis3, sleep_consolidate_v3, genesis2, alchemy, living_weights, solo_zero, backend="strata"
+import strata_torch  # 36 modules: genesis3_350m, sleep_consolidate_v3, continual, quant, moe_nvfp4, delta_bundle, spec, wsp, audit, backend="strata"
 
 # 1. Unified 3-Pillar GENESIS-1 Model (Procedural/LUT-VQ Spine + SRAM Living Weights + 1-State Invented Optimizer)
 cfg = strata_torch.Genesis1Config(vocab_size=1024, d_model=256, n_layers=6, n_heads=8)
@@ -114,18 +120,26 @@ opt = strata_torch.StrataInventedOptimizer(model.parameters(), lr=3e-3, weight_d
 fast_model = torch.compile(unmodified_model, backend="strata", options={"vram_budget_mb": 2500})
 ```
 
-### 3. Persistent Living-Weights Serving (`strata-serve`) & Cross-Model Speculation
+### 3. Local Living Desktop Copilot (`strata-serve`, `strata watch`) & Zero-Forgetting Sleep
 
 ```bash
-# Serve real open-weight HF/GGUF models (480+ tok/s 0.5B->1.5B spec) or Living-Session GENESIS-1 models
-strata-serve --model qwen2.5-1.5b.stpk --draft-model qwen2.5-0.5b.stpk --bind 127.0.0.1:8080
+# Serve GENESIS-3-350M locally (528.8 MiB VRAM, 10.5 ms warm FIM TTFT, 393.5 tok/s) or real open-weight HF/GGUF models
+strata-serve --model checkpoints/genesis3_350m_chat.stpk --bind 127.0.0.1:8080
 
-# Persist & restore bit-exact (0.00e0) test-time adapted SRAM plastic state across restarts (.stgp + SHA-256)
-curl -X POST http://127.0.0.1:8080/v1/sessions/user-42/save_plastic_state -d '{"path":"user42.stgp"}'
-curl -X POST http://127.0.0.1:8080/v1/sessions/user-42/load_plastic_state -d '{"path":"user42.stgp"}'
+# Request native Fill-in-the-Middle (FIM) code completion over OpenAI /v1/completions
+curl -X POST http://127.0.0.1:8080/v1/completions \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"def fib(n: int) -> int:\n    return ","suffix":"\n","max_tokens":32,"session_id":"workspace"}'
+
+# Stream live workspace edits (.gitignore-aware) into persistent STGP0002 memory
+strata watch . --session workspace --server http://127.0.0.1:8080 --ingest-now --stgp-path workspace.stgp
+
+# Persist & restore bit-exact (0.00e0) adapted SRAM + STGP0002 state across restarts
+curl -X POST http://127.0.0.1:8080/v1/sessions/workspace/save_plastic_state -d '{"path":"workspace.stgp"}'
+curl -X POST http://127.0.0.1:8080/v1/sessions/workspace/load_plastic_state -d '{"path":"workspace.stgp"}'
 
 # Zero-Forgetting Offline Sleep Consolidation (SVD null-space GPM + immutable M0 KL + Fisher Engram)
-strata consolidate --model genesis_brain.stpk --plastic-state user42.stgp --out genesis_brain_consolidated.stpk --mode zero-forget
+strata consolidate --model genesis_brain.stpk --plastic-state workspace.stgp --out genesis_brain_consolidated.stpk --mode zero-forget
 ```
 
 ---
@@ -148,16 +162,16 @@ flowchart LR
     OPT --> CPU["8. strata-codegen-cpu\nMulti-Core SIMD CPU + GENESIS Oracles"]
     OPT --> MTL["9. strata-codegen-metal\nApple Silicon Metal 4 / MSL 4.0 (+ GENESIS)"]
     OPT --> SPV["10. strata-codegen-spirv\nBinary Vulkan SPIR-V 1.6 (+ GENESIS)"]
-    OPT --> PTX["11. strata-codegen-ptx\nPure-Rust PTX sm_75..sm_100a (LUT-VQ, Proc, TTT, LLM v2)"]
-    PTX --> RT["12. strata-runtime\nInvent JIT, GpuDenseLlmHandle v2, LayerPipe, SoloZeRO, BitTune"]
+    OPT --> PTX["11. strata-codegen-ptx\nPure-Rust PTX sm_75..sm_120a (Blackwell FP4 TC, GENESIS M1, LUT-VQ, TTT)"]
+    PTX --> RT["12. strata-runtime\nGpuGenesisM1Engine, Invent JIT, GpuDenseLlmHandle v2, LayerPipe, SoloZeRO, BitTune"]
     INV --> RT
-    CPU --> CLI["16. strata-cli\nstrata invent|consolidate|compile|evolve|doctor|pack|profile"]
+    CPU --> CLI["16. strata-cli\nstrata invent|watch|consolidate|compile|evolve|doctor|pack|profile"]
     MTL --> CLI
     SPV --> CLI
     RT --> CLI
-    RT --> SRV["15. strata-serve\n6-Family Zoo (GENESIS-1/2.5/3 STGP0002 Living Sessions), OpenAI/Anthropic SSE"]
-    RT --> PY["13. strata-py\nC-ABI cdylib -> strata_torch (27 modules + backend='strata')"]
-    RF --> LSP["14. strata-lsp\nZero-Dep JSON-RPC LSP + VS Code .vsix"]
+    RT --> SRV["15. strata-serve\n6-Family Zoo (GENESIS-3-350M FIM Copilot + STGP0002), OpenAI/Anthropic SSE"]
+    RT --> PY["13. strata-py\nC-ABI cdylib -> strata_torch (36 modules + backend='strata')"]
+    RF --> LSP["14. strata-lsp\nZero-Dep JSON-RPC LSP + VS Code v2.3.0 Living Copilot .vsix"]
 ```
 
 | Layer | Crate | Safety | Responsibility |
@@ -172,12 +186,12 @@ flowchart LR
 | 8 | [`crates/strata-codegen-cpu`](crates/strata-codegen-cpu) | `forbid(unsafe)` | Multi-core cache-blocked SIMD CPU + GENESIS (`genesis_ops.rs`) golden oracles (`f32`/`bf16`/`f64`, FP8, FWHT, SPMD collectives, `TileIR`) |
 | 9 | [`crates/strata-codegen-metal`](crates/strata-codegen-metal) | `forbid(unsafe)` | Direct `TensorIR -> MSL 4.0` compiler, 17 Apple Silicon Metal 4 kernels (incl. 4 GENESIS kernels), static `verify_msl`, `MTL4CommandBuffer` plans |
 | 10 | [`crates/strata-codegen-spirv`](crates/strata-codegen-spirv) | `forbid(unsafe)` | Direct binary Khronos Vulkan SPIR-V 1.6 (`0x07230203`, `CooperativeMatrixKHR`, 4 GENESIS kernels) + pure-Rust binary SSA/CFG `verify_spirv` |
-| 11 | [`crates/strata-codegen-ptx`](crates/strata-codegen-ptx) | `forbid(unsafe)` | Pure-Rust PTX 8.0–8.7 (`sm_75`–`sm_100a`): `LUT-VQ`, `Procedural` TC+Hash, `TTT` Fwd/Bilevel Bwd/Plastic, `InventedOpt`/`Mixer`, 40-kernel LLM v2, `BitPlane`, `FWHT-KV`, `BitTune` DoRA, FA4, `FlashMLA`, Video-DiT, Multi-LoRA, P2P AR, Grammar FSM, Hopper `wgmma`+PDL, Blackwell `tcgen05` |
-| 12 | [`crates/strata-runtime`](crates/strata-runtime) | Audited FFI | Dynamic `nvcuda`/`libcuda`/`nccl` FFI, `gpu_genesis` (`GpuGenesisHandle`), `invent_jit`, `GpuDenseLlmHandle` v2, `BitPlaneSpec`, `LayerPipe` + `nvme_stream`, `TieredSparseKvManager`, `SoloZeroSlabRuntime` + AVX2+F16C `cpu_async_optim`, `BitTune`, `vram_virtual_exec`, `draft_fit`, `ColdMoePool`, HF/GGUF loaders |
-| 13 | [`crates/strata-py`](crates/strata-py) | Audited FFI | Zero-copy C-ABI `cdylib` powering [`python/strata_torch`](python/strata_torch) (27 modules incl. `genesis3.py`, `sleep_consolidate_v3.py`, `genesis2.py`, `genesis.py`, `sleep_consolidate.py`, `stpk_export.py`, `alchemy.py`, `living_weights.py`, `compiler_backend.py`, `solo_zero.py`, `bittune.py`) |
-| 14 | [`crates/strata-lsp`](crates/strata-lsp) | `forbid(unsafe)` | Zero-dependency JSON-RPC 2.0 LSP server (`diagnostics`, `hover`, `definition`, `@target`, `@vram_budget`, `static_assert`) + self-contained VS Code extension [`editors/vscode-strata`](editors/vscode-strata) |
-| 15 | [`crates/strata-serve`](crates/strata-serve) | `forbid(unsafe)` | HTTP/1.1 + SSE server: 6-family Model Zoo (incl. `GENESIS-1/2.5/3` dual-timescale 0-VRAM Engram + `STGP0002` episodic index `/v1/sessions/{id}/*`), `CrossModelSpecEngine`, OpenAI + Anthropic + VLM, GPU FSM JSON grammar, Sarathi chunked prefill, `/v1/lora/*`, disaggregated `STRDAG01` TCP |
-| 16 | [`crates/strata-cli`](crates/strata-cli) | `forbid(unsafe)` | `strata invent \| consolidate \| check \| fmt \| ir \| grad \| roofline \| opt \| compile \| emit-ptx \| run \| train \| chat \| sample \| pack \| draft-fit \| quantize \| tune \| hw-probe \| superopt \| evolve \| doctor \| profile \| bench` |
+| 11 | [`crates/strata-codegen-ptx`](crates/strata-codegen-ptx) | `forbid(unsafe)` | Pure-Rust PTX 8.0–8.7 (`sm_75`–`sm_120a`): native Blackwell `sm_120`/`sm_120a` NVFP4 TC fwd/bwd/MoE, 15 GENESIS decode/prefill kernels, 2D box-biased FA2, standalone `convnext_dwconv7`, `LUT-VQ`, `Procedural`, `TTT`, `InventedOpt`/`Mixer`, 40-kernel LLM v2, `BitPlane`, `FWHT-KV`, `BitTune`, FA4, `FlashMLA`, Video-DiT, Multi-LoRA, Hopper `wgmma`+PDL, `tcgen05` |
+| 12 | [`crates/strata-runtime`](crates/strata-runtime) | Audited FFI | Dynamic `nvcuda`/`libcuda`/`nccl` FFI, `GpuGenesisHandle` & whole-step CUDA-Graphed `GpuGenesisM1Engine`, `hw_probe` PTX JIT fallback, `invent_jit`, `GpuDenseLlmHandle` v2, `BitPlaneSpec`, `LayerPipe` + `nvme_stream`, `TieredSparseKvManager`, `SoloZeroSlabRuntime` + AVX2+F16C `cpu_async_optim`, `BitTune`, `vram_virtual_exec`, `draft_fit`, `ColdMoePool`, HF/GGUF loaders |
+| 13 | [`crates/strata-py`](crates/strata-py) | Audited FFI | Zero-copy C-ABI `cdylib` powering [`python/strata_torch`](python/strata_torch) (36 modules incl. `genesis3_350m`, `genesis3`, `sleep_consolidate_v3`, `continual`, `export_coreml_living`, `quant`, `moe_nvfp4`, `delta_bundle`, `spec`, `wsp`, `audit`, `ops_vision`, `memory`, `alchemy`, `living_weights`, `compiler_backend`, `solo_zero`, `bittune`) |
+| 14 | [`crates/strata-lsp`](crates/strata-lsp) | `forbid(unsafe)` | Zero-dependency JSON-RPC 2.0 LSP server (`diagnostics`, `hover`, `definition`, `@target`, `@vram_budget`, `static_assert`) + self-contained VS Code `v2.3.0` Living Copilot extension [`editors/vscode-strata`](editors/vscode-strata) |
+| 15 | [`crates/strata-serve`](crates/strata-serve) | `forbid(unsafe)` | HTTP/1.1 + SSE server: 6-family Model Zoo (incl. `GENESIS-3-350M` sub-15 ms FIM `/v1/completions`, `STGP0002` `/v1/sessions/{id}/{status,toggle_plasticity,consolidate,save_plastic_state,load_plastic_state}`), `CrossModelSpecEngine`, OpenAI + Anthropic + VLM, GPU FSM JSON grammar, Sarathi chunked prefill, `/v1/lora/*`, disaggregated `STRDAG01` TCP |
+| 16 | [`crates/strata-cli`](crates/strata-cli) | `forbid(unsafe)` | `strata invent \| watch \| consolidate \| check \| fmt \| ir \| grad \| roofline \| opt \| compile \| emit-ptx \| run \| train \| chat \| sample \| pack \| draft-fit \| quantize \| tune \| hw-probe \| superopt \| evolve \| doctor \| profile \| bench` |
 
 ---
 
@@ -197,39 +211,41 @@ cargo build --release -p strata-cli -p strata-lsp -p strata-serve -p strata-py
 # Verify all 4 backends (PTX, Metal 4, SPIR-V 1.6, SIMD CPU), Lang 2.0 & live GPU health
 cargo run -p strata-cli -- doctor
 
-# Compile to Apple Metal 4, Binary Vulkan SPIR-V 1.6, or NVIDIA PTX (sm_75..sm_100a)
+# Compile to Apple Metal 4, Binary Vulkan SPIR-V 1.6, or NVIDIA PTX (sm_75..sm_120a)
 cargo run -p strata-cli -- compile examples/genesis1_native.str --target m6-metal4 -o genesis1.metal
 cargo run -p strata-cli -- compile examples/genesis1_native.str --target spirv-coopmat -o genesis1.spv
-cargo run -p strata-cli -- emit-ptx examples/matmul.str --target sm_100a --dims M=2048,K=2048,N=2048
+cargo run -p strata-cli -- emit-ptx examples/matmul.str --target sm_120a --dims M=2048,K=2048,N=2048
 ```
 
-### 2. Package & Install `strata_torch` `v2.0.0` Wheel + VS Code Extension
+### 2. Package & Install `strata_torch` `v2.3.0` Wheel + VS Code Extension
 
 ```bash
-# Build all binaries, PEP 427 strata_torch-2.0.0 wheel (.whl), VS Code .vsix & SHA256SUMS.txt into dist/
+# Build all binaries, PEP 427 strata_torch-2.3.0 wheel (.whl), VS Code .vsix & SHA256SUMS.txt into dist/
 python tools/package_release.py
 
-# Install the zero-copy PyTorch wheel (27 modules: GENESIS-1/2.5/3, Zero-Forget Sleep, Alchemy, Living Weights, SoloZeRO, backend="strata")
+# Install the zero-copy PyTorch wheel (36 modules: GENESIS-3-350M, Zero-Forget Sleep, Continual, STE-NVFP4, DeltaBundle, SoloZeRO, backend="strata")
 # Both Linux (manylinux_2_17_x86_64) and Windows (win_amd64) wheels are published on GitHub Releases!
-pip install dist/strata_torch-2.0.0-*.whl
+pip install dist/strata_torch-2.3.0-*.whl
 python python/strata_torch/test_strata_torch.py
 
-# Install the self-contained VS Code extension
-code --install-extension dist/strata-lang-2.0.0.vsix
+# Install the self-contained VS Code v2.3.0 Living Copilot extension
+code --install-extension dist/strata-lang-2.3.0.vsix
 ```
 
-### 3. Reproduce `GENESIS-3`, Cloud Scaling Ladder & 165-Step Gate
+### 3. Reproduce Project AWAKENING (`GENESIS-3-350M`), `P1+P2` Proofs & 168-Step Gate
 
 ```bash
-# GENESIS-3 dual-timescale 500K-distractor working memory & 10-cycle zero-forgetting sleep proofs
-python bench/m89_dual_timescale_retention.py --distractor-tokens 500000
-python bench/m90_ten_cycle_continual_sleep.py --steps-per-cycle 45
+# Project AWAKENING behavioral, 10-domain orthogonal sleep & P1/P2 Blackwell/vision proofs
+python bench/m93_behavioral_eval_suite.py
+python bench/m94_orthogonal_10domain_sleep.py
+python bench/test_p1_p2_fixes_e2e.py
+cargo test --release -p strata-cli --test m95_living_copilot_e2e --test m97_blackwell_and_vision_fixes -- --nocapture
 
 # Unified cloud GPU & Apple Silicon Metal 4 GENESIS / SINGULARITY harness
 python tools/strata_cloud_arena.py --suite genesis --local-check --dry-run
 python tools/strata_cloud_arena.py --suite singularity --local-check --dry-run
 
-# Full 165-step live silicon verification gate
+# Full 168-step live silicon verification gate
 python tools/gate.py
 ```
 
@@ -237,12 +253,13 @@ python tools/gate.py
 
 ## Documentation
 
+- [`bench/AWAKENING_REPORT.md`](bench/AWAKENING_REPORT.md) — **Strata `v2.3.0` Project AWAKENING Monograph (`GENESIS-3-350M` 340M-Token Cloud Birth, M93 Behavioral & 262K Ablation, M94 10-Domain Orthogonal Zero-Forgetting Sleep, M95 Sub-15 ms Living Desktop Copilot & Unedited Raw Generations)**.
 - [`bench/GENESIS3_CONTINUAL_LEARNING_REPORT.md`](bench/GENESIS3_CONTINUAL_LEARNING_REPORT.md) — **`GENESIS-3` Zero-Tax Pretraining (#1 on L4 Scale 3), 500K-Distractor `STGP0002` Dual-Timescale Working Memory & 10-Cycle Zero-Forgetting Continual Sleep Report**.
 - [`bench/SCALING_AND_GENESIS2_REPORT.md`](bench/SCALING_AND_GENESIS2_REPORT.md) — **Real-Silicon NVIDIA L4 (`sm_89`) Scaling Ladder, `GENESIS-2.5` 3-Memory-System Brain, Live 5.69M-Token Codebase Plasticity & Offline Sleep Consolidation (`strata consolidate`)**.
 - [`bench/GENESIS_REPORT.md`](bench/GENESIS_REPORT.md) — **Strata `v2.0.0` Project GENESIS Scientific Monograph** covering `strata invent`, Sub-1-Bit LUT-VQ & Procedural Alchemy, SRAM Living Weights, Bilevel AD, and `GENESIS-1`.
 - [`bench/GENESIS_LOG.md`](bench/GENESIS_LOG.md) — Transparent multi-iteration scientific falsification & discovery log across Milestones 77–88.
-- [`SPEC.md`](SPEC.md) — Canonical language grammar, `DType::ProceduralWeight`, `DType::BitPlane`, `@vram_budget`, memory hierarchy, SSA IR invariants, and 4-backend contracts.
-- [`ROADMAP.md`](ROADMAP.md) — Complete milestone engineering log from Phase 0 through Milestone 88 (`v2.0.0` Project GENESIS).
+- [`SPEC.md`](SPEC.md) — Canonical language grammar, `DType::ProceduralWeight`, `DType::BitPlane`, `@vram_budget`, memory hierarchy, SSA IR invariants, and 4-backend contracts (`sm_75..sm_120a`, Metal 4, SPIR-V 1.6, SIMD CPU).
+- [`ROADMAP.md`](ROADMAP.md) — Complete milestone engineering log from Phase 0 through Milestone 96 + `P1/P2` Production Hardening (`v2.3.0` Project AWAKENING).
 - [`bench/ARENA_REPORT.md`](bench/ARENA_REPORT.md) — Complete Anti-Cheat Live Silicon Scoreboard & Project SINGULARITY S1–S5 Master Crucible.
 - [`bench/CLOUD_ARENA_REPORT.md`](bench/CLOUD_ARENA_REPORT.md) — Live NVIDIA L4 (`sm_89`, CUDA 13.0) Linux Triton / `torch.compile` Arena & Real-Data Scale Training Report.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Dependency DAG rules, compiler invariants, and verification workflows.

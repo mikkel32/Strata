@@ -485,7 +485,7 @@
         }
       ],
       "export": {
-        "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_350m_sleep10.stpk",
+        "stpk_path": "checkpoints/genesis3_350m_sleep10.stpk",
         "stpk_mib": 201.7,
         "engram_mib": 256.0
       }

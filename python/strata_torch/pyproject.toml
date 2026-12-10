@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "strata-torch"
-version = "2.0.0"
-description = "Zero-copy CUDA, PyTorch custom_op, GENESIS-1 Living Weights, Sub-1-Bit Alchemy & oversized torch.compile(backend='strata') bridge for Strata v2.0.0 (Project GENESIS)"
+version = "2.3.0"
+description = "Zero-copy CUDA (sm_75..sm_120a), PyTorch custom_op, GENESIS-3 Living Weights, 10-Domain Zero-Forgetting Sleep, STE-NVFP4, DeltaBundle & oversized torch.compile(backend='strata') bridge for Strata v2.3.0 (Project AWAKENING)"
 readme = "../../README.md"
 requires-python = ">=3.10"
 license = { text = "MIT OR Apache-2.0" }

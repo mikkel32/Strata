@@ -366,9 +366,9 @@
       }
     ],
     "export": {
-      "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_10cycle_consolidated.stpk",
+      "stpk_path": "checkpoints/genesis3_10cycle_consolidated.stpk",
       "stpk_bytes": 196268565,
-      "engram_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_10cycle_consolidated.engram",
+      "engram_path": "checkpoints/genesis3_10cycle_consolidated.engram",
       "engram_bytes": 67108928,
       "model_type": "genesis2",
       "vocab_size": 50257,

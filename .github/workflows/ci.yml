@@ -152,6 +152,7 @@ jobs:
           --test m88_genesis_4backend_export
           --test genesis2_engram_and_consolidate
           --test genesis3_continual_learning
+          --test m97_blackwell_and_vision_fixes
 
       - name: Run CPU-compatible M62-M79 SPIR-V, PipeLink, Language 2.0, SoloZeRO & strata-invent tests
         shell: bash
@@ -164,6 +165,7 @@ jobs:
           cargo test -p strata-cli --test m77_strata_invent m77_canonicalizer_
           cargo test -p strata-cli --test m78_invented_optimizer m78_optimizer_space_
           cargo test -p strata-cli --test m79_invented_mixer m79_mixer_space_
+          cargo test -p strata-cli --test m95_living_copilot_e2e m95_six_arch_zero_spill_cubin_audit
 
       - name: Build CLI, LSP, Serving Engine & C-ABI cdylib
         run: cargo build -p strata-cli -p strata-lsp -p strata-serve -p strata-py
@@ -204,6 +206,8 @@ jobs:
           "$STRATA" emit-ptx examples/matmul.str --target sm_89 --dims M=2048,K=2048,N=2048 > /dev/null
           "$STRATA" emit-ptx examples/matmul.str --target sm_90a --dims M=2048,K=2048,N=2048 > /dev/null
           "$STRATA" emit-ptx examples/matmul.str --target sm_100a --dims M=2048,K=2048,N=2048 > /dev/null
+          "$STRATA" emit-ptx examples/matmul.str --target sm_120 --dims M=2048,K=2048,N=2048 > /dev/null
+          "$STRATA" emit-ptx examples/matmul.str --target sm_120a --dims M=2048,K=2048,N=2048 > /dev/null
           "$STRATA" emit-ptx examples/moe_jagged.str --target sm_90 > /dev/null
           "$STRATA" run examples/megakernel_step.str --device cpu > /dev/null
           "$STRATA" opt examples/megakernel_step.str --sched --target a100 > /dev/null

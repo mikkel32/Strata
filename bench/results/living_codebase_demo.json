@@ -1,5 +1,5 @@
 {
-  "model_stpk": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis_brain.stpk",
+  "model_stpk": "checkpoints/genesis_brain.stpk",
   "model_stpk_mib": 187.18,
   "health": {
     "active_slots": 0,
@@ -13,7 +13,7 @@
   "tokens_ingested": 5689231,
   "ingest_wall_s": 2365.87,
   "ingest_tok_s": 2404.7,
-  "stgp_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata_codebase.stgp",
+  "stgp_path": "checkpoints/strata_codebase.stgp",
   "stgp_bytes": 3227104,
   "stgp_sha256": "364d5095c2dcc27af6ea8c111f97a9306ecc0c7fbc1fe9bb1dc8e3c626d056d1",
   "reload_exact_match": true,
