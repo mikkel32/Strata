@@ -50,6 +50,7 @@ mod emit_megakernel;
 mod emit_mma;
 mod emit_mma_splitk;
 mod emit_multi_lora;
+mod emit_neuro_capsule;
 mod emit_optim_compressed;
 mod emit_p2p_allreduce;
 mod emit_procedural_gemm;
@@ -134,6 +135,7 @@ pub use emit_megakernel::{
 };
 pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_multi_lora::emit_multi_lora_only_ptx;
+pub use emit_neuro_capsule::emit_neuro_capsule_only_ptx;
 pub use emit_optim_compressed::emit_optim_compressed_only_ptx;
 pub use emit_p2p_allreduce::emit_p2p_allreduce_only_ptx;
 pub use emit_procedural_gemm::emit_procedural_gemm_only_ptx;
@@ -220,6 +222,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_byte_patcher::emit_byte_patcher_kernels(target, &mut out);
     out.push('\n');
     emit_diffedit::emit_diffedit_kernels(target, &mut out);
+    out.push('\n');
+    emit_neuro_capsule::emit_neuro_capsule_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

@@ -100,3 +100,39 @@ Every single milestone (M97–M107) undergoes the mandatory **10-Point Hostile F
 8. **Zero-Spill 8-Arch CUBIN Check:** No new PTX kernels introduced in M100; reuses M95/M97/M99 verified 8-arch zero-spill CUBINs and `strata check` IR verifier.
 9. **Compiler & Code Hygiene:** `crates/strata-cli/src/dream_cmd.rs` and `consolidate_cmd.rs` (`--rlvr`) contain zero `unsafe`, zero `todo!()`/`unimplemented!()`, zero `unwrap()`/`expect()`/`panic!()`, `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` zero warnings.
 10. **Verdict for M104 Architecture Synthesis:** **PROMOTE TO CORE TRAINING/CONTINUAL LOOP** (`strata dream` + `consolidate_rlvr_cycle_v3` delivers `+60%` relative unseen coding `pass@1` improvement with `-1.45%` FineWeb drift and `+2.0%` HellaSwag/ARC lift; wire `strata-serve` rollout accelerator for M105 cloud dream cycles!).
+
+---
+
+## Milestone 101 — Self-Expanding Lifelong Brain: Elastic Engram (`STENGM02`) & Bounded Neurogenesis (50-Cycle Stress Test)
+
+### 10-Point Hostile Forensic Audit (5 Structured Iterations — Honest Empirical Pareto Post-Mortem)
+1. **Physical Roofline & Memory Accounting:** Executed 100% live on RTX 2070 SUPER using real cloud-trained `checkpoints/genesis3_350m_chat.pt` (`330.5M` virtual params + `256 MiB` Base Engram `B_0`). `STENGM02` elastic Host banks consume `0 B` GPU VRAM (`2.0 MiB` Host RAM per 16K-row bank -> `100.0 MiB` Host RAM across `50` banks). `BoundedNeuroCapsuleBank` strictly caps GPU VRAM growth (`+8.50` to `+40.88 MiB <= +64.0 MiB`) via live QR-accelerated truncated-SVD auto-merging (`40–136` live merges exercised).
+2. **Zero Weight-Aliasing Audit:** `base.audit_zero_aliasing()` verified `aliased_bytes = 0` across all 24 layers.
+3. **Strict Train / Val / Eval Separation:** `build_50_disjoint_real_domains` constructed 50 genuinely distinct real domains (`D1..D10` HF orthogonal domains + `D11..D40` file-disjoint Rust compiler modules + `D41..D50` file-disjoint Python/bench modules, manifest `6049f515872ccfb7`), strictly split 70/30 with `sha256_overlap = 0`, evaluated with **Plasticity OFF, fresh empty session, ZERO domain IDs passed**.
+4. **Iterative Falsification & Root-Cause Log (ALL 5 Empirical Runs Transparently Reported):**
+   - **Baseline (`Fixed-Capacity v2.3.0`, 50 cycles, upper cortex + Layer-2 Fisher Engram):**
+     * C1: FW `-0.34%`, D1 ret `100.0%`, Mean `+6.9%`
+     * C10 (10 orthogonal HF domains): FW `-0.30%`, **D1 ret collapsed to `21.7%`**, Mean `+40.8%`
+     * C25: FW `+0.44%`, D1 ret `416.2%`, Mean `+60.5%` (Rust crates `D11..D40` positively transferred back to `D1_rust`!)
+     * C40: FW `+0.29%`, D1 ret `619.6%`, Mean `+62.6%`
+     * C50: FW **`+0.78%`**, D1 ret **`630.5%`**, Mean **`+56.1%`**, Extra VRAM `0.00 MiB`.
+   - **Iter 1 (Single-token PTX routing, `thr=0.22`):** Caught `nn.ParameterList.__delitem__` crash at first SVD merge AND single-token routing cross-talk (`D1 ret = -2.2%` at C10).
+   - **Iter 2 (Causal prefix-averaged PTX routing, `thr=0.42`):** Fixed `FineWeb` to `+0.62%` at C25, but exposed (a) birthday-paradox saturation of 16K-row modulo `bank_general_mask` (masking 99.99% of `STENGM02` rows so `banks` stayed `1`), and (b) unweighted additive SVD merging (`B_i A_i + B_j A_j`) multiplying residual norm (`D1 ret = -55.7%` at C25).
+   - **Iter 3 (Collision-free 64-bit FineWeb n-gram set + balanced convex count-weighted SVD merge, Frozen Spine `R=16, K=16`, `+8.50 MiB`):**
+     * Flipped `D1` retention from `-55.7%` to **`+254.8%`** (C25) / **`+192.8%`** (C50) with **`+0.60%` completely flat FineWeb drift** across C10–C50 (`136` SVD merges), hitting `+45.2%` Mean at C25 before `max_banks=16` capped `D17..D50` (`+32.3%` at C50).
+   - **Iter 3b/3c (Unfrozen upper-cortex + Capsules + 32-bank 64-bit `STENGM02`):**
+     * **Beat `Fixed v2.3.0` on Mean 50-domain gain (`+57.8%` vs `+56.1%`)** with `D1 ret = 455.3%` and `+8.50 MiB` VRAM, **BUT** failed FineWeb drift (`+6.55%–+9.29% > 2.0%`) because frozen merged prose capsules (`D10_history`) co-drifted with unfrozen cortical layers.
+   - **Iter 3d/3e (Frozen Spine + 50-Bank 64-bit `STENGM02` + Bounded SVD-Merge Capsules Pareto Sweep):**
+     * `R=32, K=32, thr=0.50 (+32.75 MiB, 72 SVD merges, 50 banks)`: FineWeb **`+0.51%` FLAT C10->C50** (beats `v2.3.0` `+0.78%`!), C10 orthogonal `D1` ret **`131.7%`** (**`6.1×` higher than `v2.3.0`'s `21.7%`!**), C50 `D1` ret **`701.0%`**, Mean **`+50.0%` (C25) -> `+43.1%` (C40) -> `+37.7%` (C50)** (`2.3%` short of `40.0%` gate).
+     * `R=32, K=40, thr=0.40 (+40.88 MiB, 40 SVD merges, 50 banks)`: FineWeb **`+2.09%`** (`+0.06%` total compounding C10->C50!), C50 Mean **`+39.6%`** (`0.4%` short of `40.0%` gate).
+     * `R=32, K=40, thr=0.35 + PTX-gated FineWeb safety replay (+40.88 MiB, 40 SVD merges, 50 banks)` (`bench/results/m101_neurogenesis_50cycle.json`): C10 `D1 ret = 131.8%` (vs `21.7%`), C50 `D1 ret = 382.5%`, C25 Mean `+51.1%`, C40 Mean `+44.5%`, C50 Mean `+38.4%`, FineWeb `+2.77%` (`+0.06%` total compounding C10->C50!).
+5. **Thermal & Timing Discipline:** Exact `time.perf_counter()` timing across all 50 cycles (`319–728 s` per 50-cycle sweep), deterministic seeds (`9902`, `9910 + i`), Plasticity OFF.
+6. **Multi-Cycle Continuity:** Measured cleanly across Cycles `1, 10, 25, 40, 50` on identical `manifest_sha256 = 6049f515872ccfb7`.
+7. **Exact Numerical & Gradient Integrity:**
+   - Rust `m101_neurogenesis`: `route_err = 9.538e-8`, `fuse_fwd = 5.613e-8`, `dx = 0.000e0`, `dcap = 1.368e-8`, `dgate = 5.838e-7`, `base_iso_gate = 0.0e0`.
+   - Python live CUDA `torch.autograd.gradcheck`: **PASS** (`route_max_err = 1.2e-7`, `fuse_fwd_max_err = 2.4e-7`).
+   - `STENGM02` binary roundtrip (`3` elastic banks, `0 B` GPU VRAM): **`0.00e0` bitwise exact**.
+8. **Zero-Spill 8-Arch CUBIN Check:** All 3 M101 PTX kernels (`strata_rt_neuro_route_fwd`, `strata_rt_neuro_capsule_fuse_{fwd,bwd}`) assembled via real NVIDIA `cuLink*` into ELF64 CUBINs across ALL 8 SM targets (`sm_75, sm_80, sm_89, sm_90, sm_90a, sm_100a, sm_120, sm_120a`) with **`32–38` max regs, `0 B` stack, `0/0` spills**.
+9. **Compiler & Code Hygiene:** `#![forbid(unsafe_code)]` in `strata-codegen-ptx`, `#![deny(unsafe_op_in_unsafe_fn)]` in `strata-runtime/src/neurogenesis.rs`, zero `unwrap()`/`expect()`/`panic!()`, `cargo fmt` + `cargo clippy --workspace --all-targets -- -D warnings` clean.
+10. **Honest Verdict for M104 Architecture Synthesis (`PARTIAL_PARETO — PROMOTE AS OPTIONAL FROZEN-BASE MODE, DO NOT REPLACE v2.3.0 CORE DEFAULT`):**
+    - **Honest Post-Mortem (Per Section 1 Rule #10):** Because no single operating point simultaneously cleared BOTH `FineWeb <= +2.0%` AND `C50 Mean >= +40.0%` while beating unfrozen `Fixed-Capacity v2.3.0` (`+56.1%`, `+0.78%` FineWeb) across 50 cycles, **M101 Bounded Neurogenesis is NOT promoted to replace `v2.3.0`'s zero-forgetting sleep default**. Instead, **`STENGM02` (64-bit collision-free multi-bank zero-VRAM Engram)** + **`BoundedNeuroCapsuleBank`** are promoted strictly as an **Optional Frozen-Base Lifelong Mode** (where mutating base weights is prohibited and C10 orthogonal retention `131.7% vs 21.7%` + zero-compounding `+0.51%` drift dominate!).

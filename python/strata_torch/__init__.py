@@ -342,6 +342,13 @@ if TORCH_OPS_REGISTERED:
         verify_strata_ir,
     )
     from .sleep_consolidate_v3 import consolidate_rlvr_cycle_v3
+    from . import neurogenesis
+    from .neurogenesis import (
+        BoundedNeuroCapsuleBank,
+        ElasticEngramV2,
+        neuro_capsule_fuse,
+        neuro_route_fwd,
+    )
     from .profiler import (
         ProfileRegionRecord,
         RooflineProfiler,
@@ -625,4 +632,9 @@ if TORCH_OPS_REGISTERED:
         "verify_rust_code",
         "verify_strata_ir",
         "consolidate_rlvr_cycle_v3",
+        "neurogenesis",
+        "BoundedNeuroCapsuleBank",
+        "ElasticEngramV2",
+        "neuro_capsule_fuse",
+        "neuro_route_fwd",
     ]

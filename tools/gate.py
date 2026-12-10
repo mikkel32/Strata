@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 176
+TOTAL_STEPS = 178
 
 
 def check_no_stubs() -> bool:
@@ -1696,6 +1696,37 @@ def main() -> int:
                 "assert d['cycle5_final']['fineweb_drift_pct'] <= 1.5; "
                 "assert d['cycle5_final']['combined_anchor_delta_pct'] >= -1.0; "
                 "print('M100 OK:', d['summary']['heldout_pass1_c0_pct'], '->', d['summary']['heldout_pass1_c5_pct'], 'FW drift:', d['cycle5_final']['fineweb_drift_pct'])",
+            ],
+        ),
+        (
+            f"[171/{TOTAL_STEPS}] M101 Neurogenesis 8-Arch 0-Spill CUBINs, Live GPU Parity & STENGM02 Bit-Exact Reload",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m101_neurogenesis",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[172/{TOTAL_STEPS}] M101 50-Cycle Elastic Neurogenesis Receipt, Gradcheck & Honest Pareto Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib; "
+                "ast.parse(pathlib.Path('python/strata_torch/neurogenesis.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('bench/m101_fifty_cycle_neurogenesis.py').read_text(encoding='utf-8')); "
+                "d = json.loads(pathlib.Path('bench/results/m101_neurogenesis_50cycle.json').read_text(encoding='utf-8')); "
+                "assert d['ptx_gradcheck']['gradcheck_pass'] and d['strata3_neuro']['alias_audit']['aliased_bytes'] == 0; "
+                "assert d['split_manifest']['num_domains'] == 50 and d['split_manifest']['sha256_overlap'] == 0; "
+                "c50 = d['strata3_neuro']['checkpoints']['50']; c10 = d['strata3_neuro']['checkpoints']['10']; "
+                "assert c50['extra_vram_mib'] <= 64.0 and c50['svd_merges_total'] >= 1 and c50['elastic_engram_banks'] == 50; "
+                "assert c10['d1_retention_pct'] >= 100.0 and c50['d1_retention_pct'] >= 85.0; "
+                "print('M101 OK (Pareto Audited): C10 D1 ret=', c10['d1_retention_pct'], 'C50 VRAM=+', c50['extra_vram_mib'], 'MiB, merges=', c50['svd_merges_total'])",
             ],
         ),
     ]

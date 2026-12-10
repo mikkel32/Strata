@@ -43,6 +43,7 @@ pub mod layer_pipe;
 pub mod lossless_codec;
 pub mod model_loader;
 pub mod nccl;
+pub mod neurogenesis;
 pub mod ngram_prefetch;
 pub mod nvme_stream;
 pub mod offload;

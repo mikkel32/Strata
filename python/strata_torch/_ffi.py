@@ -1489,6 +1489,23 @@ class StrataLib:
         ]
         c.strata_py_diffedit_conf_remask_step.restype = _C_I32
 
+        # M101 — Bounded Neurogenesis Capsule Routing & Sparse Residual Fusion
+        c.strata_py_neuro_route_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_neuro_route_fwd.restype = _C_I32
+
+        c.strata_py_neuro_capsule_fuse_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_neuro_capsule_fuse_fwd.restype = _C_I32
+
+        c.strata_py_neuro_capsule_fuse_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_F32, _C_U64,
+        ]
+        c.strata_py_neuro_capsule_fuse_bwd.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

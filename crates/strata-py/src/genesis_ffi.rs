@@ -1976,3 +1976,105 @@ pub unsafe extern "C" fn strata_py_diffedit_conf_remask_step(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// M101 Top-2 Sparse L2 Cosine Capsule Router Forward (`strata_rt_neuro_route_fwd`).
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_neuro_route_fwd(
+    x: u64,
+    keys: u64,
+    gates_out: u64,
+    n_tok: u32,
+    d_dim: u32,
+    n_caps: u32,
+    scale: f32,
+    threshold: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bk = unsafe { s.borrow_device_ptr(keys, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gates_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .neuro_route_fwd_async(&bx, &bk, &bg, n_tok, d_dim, n_caps, scale, threshold);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M101 Sparse Gated Multi-Capsule Residual Fusion Forward (`strata_rt_neuro_capsule_fuse_fwd`).
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_neuro_capsule_fuse_fwd(
+    x: u64,
+    gates: u64,
+    cap_out: u64,
+    y: u64,
+    n_tok: u32,
+    n_caps: u32,
+    d_dim: u32,
+    alpha: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bx = unsafe { s.borrow_device_ptr(x, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gates, 1) };
+        let bc = unsafe { s.borrow_device_ptr(cap_out, 1) };
+        let by = unsafe { s.borrow_device_ptr(y, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .neuro_capsule_fuse_fwd_async(&bx, &bg, &bc, &by, n_tok, n_caps, d_dim, alpha);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M101 Atomic-Free Gated Multi-Capsule Residual Fusion Backward (`strata_rt_neuro_capsule_fuse_bwd`).
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_neuro_capsule_fuse_bwd(
+    dy: u64,
+    gates: u64,
+    cap_out: u64,
+    dx: u64,
+    d_cap_out: u64,
+    d_gates: u64,
+    n_tok: u32,
+    n_caps: u32,
+    d_dim: u32,
+    alpha: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bg = unsafe { s.borrow_device_ptr(gates, 1) };
+        let bc = unsafe { s.borrow_device_ptr(cap_out, 1) };
+        let bdx = unsafe { s.borrow_device_ptr(dx, 1) };
+        let bdc = unsafe { s.borrow_device_ptr(d_cap_out, 1) };
+        let bdg = unsafe { s.borrow_device_ptr(d_gates, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.neuro_capsule_fuse_bwd_async(
+            &bdy, &bg, &bc, &bdx, &bdc, &bdg, n_tok, n_caps, d_dim, alpha,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
