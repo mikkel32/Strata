@@ -10,6 +10,7 @@ mod emit_convnext_vec;
 mod emit_decode_megakernel;
 mod emit_decode_sampler;
 mod emit_dflash2;
+mod emit_diffedit;
 mod emit_dinov3_proto_loss;
 mod emit_dinov3_proto_tc;
 mod emit_dit_kernels;
@@ -100,6 +101,7 @@ pub use emit_convnext::emit_convnext_only_ptx;
 pub use emit_decode_megakernel::emit_decode_megakernel_only_ptx;
 pub use emit_decode_sampler::emit_decode_sampler_only_ptx;
 pub use emit_dflash2::emit_dflash2_only_ptx;
+pub use emit_diffedit::emit_diffedit_only_ptx;
 pub use emit_dinov3_proto_loss::emit_dinov3_proto_loss_only_ptx;
 pub use emit_dit_kernels::emit_dit_only_ptx;
 pub use emit_flash_attn_bias::emit_flash_attn_bias_only_ptx;
@@ -216,6 +218,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_latent_thought::emit_latent_thought_kernels(target, &mut out);
     out.push('\n');
     emit_byte_patcher::emit_byte_patcher_kernels(target, &mut out);
+    out.push('\n');
+    emit_diffedit::emit_diffedit_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

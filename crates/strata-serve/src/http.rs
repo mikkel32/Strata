@@ -229,6 +229,7 @@ fn handle_connection(mut stream: TcpStream, engine: &StrataServeEngine) {
             );
         }
         ("POST", "/v1/completions") => handle_openai_completions(&mut stream, engine, &body_str),
+        ("POST", "/v1/diffedit") => handle_diffedit(&mut stream, engine, &body_str),
         ("POST", "/v1/chat/completions") => handle_openai_chat(&mut stream, engine, &body_str),
         ("POST", "/v1/messages") => handle_anthropic_messages(&mut stream, engine, &body_str),
         ("POST", "/v1/lora/load") => handle_lora_load(&mut stream, engine, &body_str),
@@ -1565,6 +1566,131 @@ fn write_sse_headers(stream: &mut TcpStream) -> std::io::Result<()> {
                Connection: close\r\n\r\n";
     stream.write_all(hdr.as_bytes())?;
     stream.flush()
+}
+
+fn handle_diffedit(stream: &mut TcpStream, engine: &StrataServeEngine, body: &str) {
+    let json = match parse_json(body) {
+        Ok(v) => v,
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                400,
+                "Bad Request",
+                &JsonValue::Object(err).to_json_string(),
+            );
+            return;
+        }
+    };
+    let steps = json
+        .get("steps")
+        .and_then(JsonValue::as_u64)
+        .map_or(6, |v| (v as usize).clamp(2, 16));
+    let max_hole_tokens = json
+        .get("max_hole_tokens")
+        .and_then(JsonValue::as_u64)
+        .map_or(32, |v| (v as usize).clamp(1, 128));
+    let temperature = json
+        .get("temperature")
+        .and_then(JsonValue::as_f64)
+        .unwrap_or(0.0) as f32;
+    let session_id = json
+        .get("session_id")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("copilot")
+        .to_owned();
+
+    let parsed = if let Some(tmpl) = json.get("template").and_then(JsonValue::as_str) {
+        crate::diffedit::parse_diffedit_template(tmpl, max_hole_tokens)
+    } else if let Some(arr) = json.get("anchors").and_then(JsonValue::as_array) {
+        let anchors: Vec<String> = arr
+            .iter()
+            .filter_map(JsonValue::as_str)
+            .map(ToOwned::to_owned)
+            .collect();
+        let holes = (0..anchors.len().saturating_sub(1))
+            .map(|i| crate::diffedit::DiffEditHole {
+                index: i,
+                max_tokens: max_hole_tokens,
+            })
+            .collect();
+        Ok((anchors, holes))
+    } else {
+        Err(strata_runtime::RuntimeError::InvalidArgument(
+            "expected `template` (with `<|diff_mask|>`) or `anchors` array".to_owned(),
+        ))
+    };
+
+    let (anchors, holes) = match parsed {
+        Ok(pair) => pair,
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                400,
+                "Bad Request",
+                &JsonValue::Object(err).to_json_string(),
+            );
+            return;
+        }
+    };
+
+    let req = crate::diffedit::DiffEditRequest {
+        anchors,
+        holes,
+        steps,
+        session_id,
+        temperature,
+    };
+    match crate::diffedit::run_diffedit(engine, &req) {
+        Ok(resp) => {
+            let mut root = BTreeMap::new();
+            root.insert(
+                "assembled_code".to_owned(),
+                JsonValue::Str(resp.assembled_code),
+            );
+            root.insert(
+                "hole_fills".to_owned(),
+                JsonValue::Array(resp.hole_fills.into_iter().map(JsonValue::Str).collect()),
+            );
+            root.insert(
+                "steps_executed".to_owned(),
+                JsonValue::Int(resp.steps_executed as i64),
+            );
+            root.insert(
+                "unmask_schedule".to_owned(),
+                JsonValue::Array(
+                    resp.unmask_schedule
+                        .into_iter()
+                        .map(|n| JsonValue::Int(n as i64))
+                        .collect(),
+                ),
+            );
+            root.insert(
+                "total_tokens_filled".to_owned(),
+                JsonValue::Int(resp.total_tokens_filled as i64),
+            );
+            root.insert("elapsed_ms".to_owned(), JsonValue::Float(resp.elapsed_ms));
+            root.insert(
+                "effective_tok_s".to_owned(),
+                JsonValue::Float(resp.effective_tok_s),
+            );
+            let _ =
+                write_json_response(stream, 200, "OK", &JsonValue::Object(root).to_json_string());
+        }
+        Err(e) => {
+            let mut err = BTreeMap::new();
+            err.insert("error".to_owned(), JsonValue::Str(e.to_string()));
+            let _ = write_json_response(
+                stream,
+                503,
+                "Service Unavailable",
+                &JsonValue::Object(err).to_json_string(),
+            );
+        }
+    }
 }
 
 fn write_json_response(

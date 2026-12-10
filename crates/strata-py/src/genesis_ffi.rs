@@ -1868,3 +1868,111 @@ pub unsafe extern "C" fn strata_py_byte_patch_unpool_bwd(
         res.map_err(|e| e.to_string())
     })
 }
+
+// =============================================================================
+// Milestone 99 — Parallel Masked Block Diffusion (`Strata-DiffEdit`) FFI
+// =============================================================================
+
+/// M99 Masked Diffusion ELBO Forward (`loss_out`, `lse_out`).
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_diffedit_elbo_fwd(
+    logits: u64,
+    targets: u64,
+    mask: u64,
+    inv_t: u64,
+    loss_out: u64,
+    lse_out: u64,
+    n_tok: u32,
+    vocab: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bl = unsafe { s.borrow_device_ptr(logits, 1) };
+        let bt = unsafe { s.borrow_device_ptr(targets, 1) };
+        let bm = unsafe { s.borrow_device_ptr(mask, 1) };
+        let bi = unsafe { s.borrow_device_ptr(inv_t, 1) };
+        let blo = unsafe { s.borrow_device_ptr(loss_out, 1) };
+        let blse = unsafe { s.borrow_device_ptr(lse_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .diffedit_elbo_fwd_async(&bl, &bt, &bm, &bi, &blo, &blse, n_tok, vocab);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M99 Masked Diffusion ELBO Exact Backward (`dlogits`).
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_diffedit_elbo_bwd(
+    logits: u64,
+    targets: u64,
+    mask: u64,
+    inv_t: u64,
+    lse: u64,
+    dloss: u64,
+    dlogits: u64,
+    n_tok: u32,
+    vocab: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bl = unsafe { s.borrow_device_ptr(logits, 1) };
+        let bt = unsafe { s.borrow_device_ptr(targets, 1) };
+        let bm = unsafe { s.borrow_device_ptr(mask, 1) };
+        let bi = unsafe { s.borrow_device_ptr(inv_t, 1) };
+        let blse = unsafe { s.borrow_device_ptr(lse, 1) };
+        let bdl = unsafe { s.borrow_device_ptr(dloss, 1) };
+        let bdlg = unsafe { s.borrow_device_ptr(dlogits, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .diffedit_elbo_bwd_async(&bl, &bt, &bm, &bi, &blse, &bdl, &bdlg, n_tok, vocab);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M99 100% GPU Confidence-Ordered Parallel Unmasking Step (`span_len <= 256`).
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_diffedit_conf_remask_step(
+    logits: u64,
+    tokens: u64,
+    conf_out: u64,
+    batch: u32,
+    span_len: u32,
+    vocab: u32,
+    mask_id: u32,
+    n_unmask: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bl = unsafe { s.borrow_device_ptr(logits, 1) };
+        let bt = unsafe { s.borrow_device_ptr(tokens, 1) };
+        let bc = unsafe { s.borrow_device_ptr(conf_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.diffedit_conf_remask_step_async(
+            &bl, &bt, &bc, batch, span_len, vocab, mask_id, n_unmask,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

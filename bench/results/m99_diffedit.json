@@ -1,0 +1,99 @@
+{
+  "milestone": "M99",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "aliased_bytes": 0,
+  "split_overlap_count": 0,
+  "elbo_gradcheck": true,
+  "burst_throughput": {
+    "model_params": 20191744,
+    "aliased_bytes": 0,
+    "spans": {
+      "64": {
+        "ar_ms": 820.875244140625,
+        "ar_tok_s": 77.96556231513797,
+        "steps": {
+          "4": {
+            "ms": 53.990400314331055,
+            "effective_tok_s": 1185.3959153366757,
+            "speedup_vs_iso_ar": 15.204096271957708,
+            "speedup_vs_v230_ar": 3.01244197036004
+          },
+          "6": {
+            "ms": 83.66694259643555,
+            "effective_tok_s": 764.9377163057299,
+            "speedup_vs_iso_ar": 9.811225541013096,
+            "speedup_vs_v230_ar": 1.943933205351283
+          },
+          "8": {
+            "ms": 106.15278625488281,
+            "effective_tok_s": 602.9045704587536,
+            "speedup_vs_iso_ar": 7.7329599448254385,
+            "speedup_vs_v230_ar": 1.5321590100603648
+          }
+        }
+      },
+      "128": {
+        "ar_ms": 1642.5103759765625,
+        "ar_tok_s": 77.92949248426937,
+        "steps": {
+          "4": {
+            "ms": 54.2042236328125,
+            "effective_tok_s": 2361.43959679399,
+            "speedup_vs_iso_ar": 30.302258124812802,
+            "speedup_vs_v230_ar": 6.001117145600991
+          },
+          "6": {
+            "ms": 81.46531295776367,
+            "effective_tok_s": 1571.2208712235918,
+            "speedup_vs_iso_ar": 20.162082686997532,
+            "speedup_vs_v230_ar": 3.9929374109875266
+          },
+          "8": {
+            "ms": 106.86048126220703,
+            "effective_tok_s": 1197.8235404529225,
+            "speedup_vs_iso_ar": 15.370606201428963,
+            "speedup_vs_v230_ar": 3.0440242451154322
+          }
+        }
+      }
+    }
+  },
+  "multihole_edit_quality": {
+    "mean_ar_exact": 0.045000000000000005,
+    "mean_ar_ast": 0.6666666666666666,
+    "mean_ar_exec": 0.21083333333333332,
+    "mean_diffedit_exact": 0.6583333333333333,
+    "mean_diffedit_ast": 1.0,
+    "mean_diffedit_exec": 0.6583333333333333,
+    "seeds_won_exact": 3,
+    "per_seed": [
+      {
+        "seed": 42,
+        "ar_exact": 0.035,
+        "ar_ast": 0.875,
+        "ar_exec": 0.295,
+        "diffedit_exact": 0.55,
+        "diffedit_ast": 1.0,
+        "diffedit_exec": 0.55
+      },
+      {
+        "seed": 1337,
+        "ar_exact": 0.0475,
+        "ar_ast": 0.125,
+        "ar_exec": 0.0475,
+        "diffedit_exact": 0.6275,
+        "diffedit_ast": 1.0,
+        "diffedit_exec": 0.6275
+      },
+      {
+        "seed": 2026,
+        "ar_exact": 0.0525,
+        "ar_ast": 1.0,
+        "ar_exec": 0.29,
+        "diffedit_exact": 0.7975,
+        "diffedit_ast": 1.0,
+        "diffedit_exec": 0.7975
+      }
+    ]
+  }
+}

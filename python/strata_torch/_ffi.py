@@ -1473,6 +1473,22 @@ class StrataLib:
         ]
         c.strata_py_byte_patch_unpool_bwd.restype = _C_I32
 
+        # M99 — Parallel Masked Block Diffusion (`Strata-DiffEdit`)
+        c.strata_py_diffedit_elbo_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_diffedit_elbo_fwd.restype = _C_I32
+
+        c.strata_py_diffedit_elbo_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_diffedit_elbo_bwd.restype = _C_I32
+
+        c.strata_py_diffedit_conf_remask_step.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_diffedit_conf_remask_step.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)

@@ -322,6 +322,13 @@ if TORCH_OPS_REGISTERED:
         byte_entropy_and_boundaries,
         byte_patch_unpool,
     )
+    from . import diffedit
+    from .diffedit import (
+        StrataDiffEditModel,
+        cosine_unmask_schedule,
+        diffedit_conf_remask_step,
+        diffedit_elbo_loss,
+    )
     from .profiler import (
         ProfileRegionRecord,
         RooflineProfiler,
@@ -589,4 +596,9 @@ if TORCH_OPS_REGISTERED:
         "byte_csr_pool",
         "byte_entropy_and_boundaries",
         "byte_patch_unpool",
+        "diffedit",
+        "StrataDiffEditModel",
+        "cosine_unmask_schedule",
+        "diffedit_conf_remask_step",
+        "diffedit_elbo_loss",
     ]

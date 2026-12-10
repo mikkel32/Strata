@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 172
+TOTAL_STEPS = 174
 
 
 def check_no_stubs() -> bool:
@@ -1636,6 +1636,36 @@ def main() -> int:
                 "assert d['check2_real_rust_bpb']['mean_entropy_boundary_corr'] > 0.20; "
                 "assert d['check3_char_hex_b64_typo']['mean_abs_gain_pct'] >= 20.0; "
                 "print('M98 OK:', d['check2_real_rust_bpb']['mean_compression_ratio'], d['check3_char_hex_b64_typo']['mean_abs_gain_pct'])",
+            ],
+        ),
+        (
+            f"[167/{TOTAL_STEPS}] M99 Parallel Masked Block Diffusion (Strata-DiffEdit) 8-Arch 0-Spill CUBINs & Live GPU Parity",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m99_diffedit",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[168/{TOTAL_STEPS}] M99 Strata-DiffEdit Receipt & 3-Seed Burst/Multi-Hole AST+Exec Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib; "
+                "ast.parse(pathlib.Path('python/strata_torch/diffedit.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('bench/m99_diffedit_crucible.py').read_text(encoding='utf-8')); "
+                "d = json.loads(pathlib.Path('bench/results/m99_diffedit.json').read_text(encoding='utf-8')); "
+                "assert d['aliased_bytes'] == 0 and d['split_overlap_count'] == 0 and d['elbo_gradcheck']; "
+                "assert d['burst_throughput']['spans']['128']['steps']['6']['effective_tok_s'] >= 1000.0; "
+                "q = d['multihole_edit_quality']; "
+                "assert q['seeds_won_exact'] == 3 and q['mean_diffedit_exec'] > q['mean_ar_exec'] + 0.25; "
+                "print('M99 OK:', d['burst_throughput']['spans']['128']['steps']['6']['effective_tok_s'], q['mean_diffedit_exec'])",
             ],
         ),
     ]

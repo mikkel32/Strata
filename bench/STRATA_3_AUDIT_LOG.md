@@ -53,3 +53,28 @@ Every single milestone (M97–M107) undergoes the mandatory **10-Point Hostile F
 8. **Zero-Spill 8-Architecture CUBIN Check:** PASS — All 6 PTX kernels compiled via real NVIDIA `cuLink*` to **0 B stack / 0 spills** ELF64 CUBINs across ALL 8 SM targets (`sm_75..sm_120a`, `30–32` regs).
 9. **Compiler & Code Hygiene:** PASS — Zero stubs, zero `unwrap()`/`expect()`/`panic!()` in libraries, `#![forbid(unsafe_code)]` preserved in `strata-codegen-ptx`, `cargo fmt --check` & `cargo clippy --workspace --all-targets -- -D warnings` clean.
 10. **Verdict for M104 Architecture Synthesis:** **PROMOTE AS OPTIONAL MODE / MULTIMODAL BYTE FRONTEND** (crushes BPE by `+32.33%` on tokenizer-hostile char/hex/base64/typo workloads and serves M102's 4-modality byte encoder cleanly, while keeping BPE primary for peak iso-wall 350M throughput unless cloud-scale M105 flips BPB).
+
+---
+
+## Milestone 99 — Parallel Masked Block Diffusion (`Strata-DiffEdit`)
+
+### Iterative Falsification & Root-Cause Refinement History
+| Iter | What Was Tested | Honest Outcome | Root-Cause Diagnosis |
+|---|---|---|---|
+| **Iter 1** | 8-arch CUBINs + `gradcheck` + burst speed + multi-hole Python refactoring | **HUNG** in Check 3 generator | `generate_multihole_python_edits` requested `8,000` unique samples from a `3,240`-combination space (`8*3*15*9`) with no attempt cap! |
+| **Iter 2** | Expanded `(a, b)` domain to `>105K` unique combinations with hard `attempts` guard + batched AR eval | **PASSED ALL GATES (3/3 SEEDS)** | Zero hang (`3m53s` total), `1,185–2,361 tok/s` burst (`3.01×–6.00×` vs real KV-cached `v2.3.0` AR `393.5 tok/s`), `100.0%` AST valid & `65.8%` vs `21.1%` live exec on multi-hole edits! |
+
+### 10-Point Hostile Forensic Audit (M99 Final)
+1. **Physical Roofline & Sanity Check:** PASS — Single 100% GPU confidence-ordered parallel unmasking step (`B=1, L=64, V=128`) = **`15.6 us`** (zero CPU sort/host sync). Live 6-layer `D=512` (`aliased_bytes = 0`) burst throughput on RTX 2070 SUPER: `Span=64, S=4` = **`1,185.4 tok/s`** (`3.01×` vs v2.3.0 KV-cached AR `393.5 tok/s`), `Span=128, S=6` = **`1,571.2 tok/s`** (`3.99×`), `Span=128, S=4` = **`2,361.4 tok/s`** (`6.00×`). *(Honest disclosure: the `78 tok/s` `iso-AR` column ran PyTorch without KV-cache, so our headline speedup comparison is anchored strictly against Strata `v2.3.0`'s real CUDA-Graphed `393.5 tok/s` AR ceiling!)*
+2. **Zero Weight-Aliasing Audit:** PASS — `verify_distinct_layer_allocations()` confirmed `aliased_bytes == 0` across all 6 layers of `StrataDiffEditModel`.
+3. **Strict Train / Val / Eval Separation:** PASS — SHA-256 disjointness verified (`8,000` train / `400` unseen eval multi-hole Python functions, `0` overlaps).
+4. **Ablation Reality Check:** PASS — Identical 3-layer `D=160` architecture & parameter count raced Causal AR vs. Bidirectional `Strata-DiffEdit (S=6)` on 3 seeds:
+   - Exact Match: AR `4.5%` vs DiffEdit **`65.8%`** (`+61.3%` abs, `3/3` wins).
+   - Python `ast.parse` Validity: AR `66.7%` vs DiffEdit **`100.0%`** (`1,200/1,200` valid!).
+   - Live Sandboxed Unit-Test `exec`: AR `21.1%` vs DiffEdit **`65.8%`** (`+44.7%` abs, `3/3` wins).
+5. **Thermal & Timing Discipline:** PASS — 1.0 s GPU Boost warmup + ABBA median of 25 `torch.cuda.Event` runs.
+6. **Multi-Seed Guard:** PASS — `3/3` seeds (`42, 1337, 2026`) all achieved `100.0%` AST validity and `55.0%–79.8%` exact/exec vs AR `3.5%–5.2%` exact.
+7. **Exact Numerical & Gradient Integrity:** PASS — Rust FP64 parity `elbo fwd = 7.77e-7`, `bwd = 3.91e-8`; 6-step cosine unmasking `100%` exact with `0` `mask_id` leaks even when `logits[mask_id] = 99.0`; live CUDA `torch.autograd.gradcheck` PASS on `diffedit_elbo_loss`.
+8. **Zero-Spill 8-Architecture CUBIN Check:** PASS — All 3 PTX kernels compiled via real NVIDIA `cuLink*` into **0 B stack / 0 spills** ELF64 CUBINs across ALL 8 targets (`sm_75..sm_120a`, `28–34` regs).
+9. **Compiler & Code Hygiene:** PASS — Zero stubs, zero `unwrap()`/`expect()`/`panic!()`, `#![forbid(unsafe_code)]` preserved in `strata-codegen-ptx` and `strata-serve` (`POST /v1/diffedit`), `cargo fmt --check` & `cargo clippy --workspace --all-targets -- -D warnings` clean.
+10. **Verdict for M104 Architecture Synthesis:** **PROMOTE TO CORE / OPTIONAL EDIT MODE** (`POST /v1/diffedit` + GPU `StrataDiffEditModel` parallel masked block editing head delivering `1,571–2,361 tok/s` bursts and `100%` multi-hole bidirectional AST consistency).

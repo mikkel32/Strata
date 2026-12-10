@@ -18,6 +18,7 @@ pub mod cpu_cold_moe;
 pub mod cuda_graph;
 pub mod dataset;
 pub mod decode_graph;
+pub mod diffedit;
 pub mod dist_serve;
 pub mod draft_fit;
 pub mod evolve_runner;

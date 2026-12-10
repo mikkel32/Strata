@@ -12,6 +12,7 @@
 
 pub mod architectures;
 pub mod cross_spec;
+pub mod diffedit;
 pub mod disagg;
 pub mod engine;
 pub mod grammar;
