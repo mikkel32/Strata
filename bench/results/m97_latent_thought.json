@@ -1,0 +1,308 @@
+{
+  "milestone": "M97",
+  "iteration": "3-final",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "gradcheck": {
+    "tick_gradcheck": true,
+    "mix_gradcheck": true
+  },
+  "timing": {
+    "tick_fwd_ms": 0.1963520050048828,
+    "tick_fwd_gbps": 170.88917426213996,
+    "tick_hbm_pct": 45.328693438233415,
+    "mix_fwd_ms": 0.23046399652957916,
+    "mix_fwd_gbps": 254.7914506570812,
+    "mix_hbm_pct": 67.58393916633455,
+    "ref_ms": 0.38230399787425995
+  },
+  "split_overlap_count": 0,
+  "aliased_bytes": 0,
+  "flat_params": 575616,
+  "latent_params": 231937,
+  "mean_id_flat_hard_acc": 0.992,
+  "mean_id_latent_hard_acc": 1.0,
+  "mean_adaptive_ratio_expected": 2.8164569702148436,
+  "mean_adaptive_ratio_early_exit": 2.8160000000000003,
+  "mean_ood_flat_hard_acc": 0.8161666666666667,
+  "mean_ood_depth_scaling": {
+    "1": 0.1215,
+    "2": 0.16516666666666666,
+    "4": 0.519,
+    "8": 0.993
+  },
+  "mean_ood_depth_scaling_unroll": {
+    "1": 0.1215,
+    "2": 0.16516666666666666,
+    "4": 0.519,
+    "8": 0.9958333333333332
+  },
+  "seeds_won_id": 3,
+  "seeds_positive_ood_scaling": 3,
+  "monotonic_ood_scaling": true,
+  "per_seed": [
+    {
+      "seed": 42,
+      "flat_params": 575616,
+      "latent_params": 231937,
+      "aliased_bytes": 0,
+      "id_flat": {
+        "easy_acc": 1.0,
+        "hard_acc": 0.987
+      },
+      "id_latent": {
+        "easy_acc": 1.0,
+        "hard_acc": 1.0,
+        "mean_ticks_easy": 1.0,
+        "mean_ticks_hard": 2.8164088745117186,
+        "adaptive_ratio": 2.8164088745117186
+      },
+      "id_latent_early_exit": {
+        "easy_acc": 1.0,
+        "hard_acc": 1.0,
+        "mean_ticks_easy": 1.0,
+        "mean_ticks_hard": 2.816,
+        "adaptive_ratio": 2.816
+      },
+      "ood_flat": {
+        "easy_acc": 1.0,
+        "hard_acc": 0.817
+      },
+      "ood_depth_scaling": {
+        "1": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.122,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.0,
+          "adaptive_ratio": 1.0
+        },
+        "2": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.1945,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.9999974060058594,
+          "adaptive_ratio": 1.9999974060058594
+        },
+        "4": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.533,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 3.9999871826171876,
+          "adaptive_ratio": 3.9999871826171876
+        },
+        "8": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.995,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 5.3185970458984375,
+          "adaptive_ratio": 5.3185970458984375
+        }
+      },
+      "ood_depth_scaling_unroll": {
+        "1": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.122,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.0,
+          "adaptive_ratio": 1.0
+        },
+        "2": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.1945,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.9999974060058594,
+          "adaptive_ratio": 1.9999974060058594
+        },
+        "4": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.533,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 3.9999871826171876,
+          "adaptive_ratio": 3.9999871826171876
+        },
+        "8": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.9965,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 5.3185970458984375,
+          "adaptive_ratio": 5.3185970458984375
+        }
+      }
+    },
+    {
+      "seed": 1337,
+      "flat_params": 575616,
+      "latent_params": 231937,
+      "aliased_bytes": 0,
+      "id_flat": {
+        "easy_acc": 1.0,
+        "hard_acc": 0.9965
+      },
+      "id_latent": {
+        "easy_acc": 1.0,
+        "hard_acc": 1.0,
+        "mean_ticks_easy": 1.0,
+        "mean_ticks_hard": 2.816806640625,
+        "adaptive_ratio": 2.816806640625
+      },
+      "id_latent_early_exit": {
+        "easy_acc": 1.0,
+        "hard_acc": 1.0,
+        "mean_ticks_easy": 1.0,
+        "mean_ticks_hard": 2.816,
+        "adaptive_ratio": 2.816
+      },
+      "ood_flat": {
+        "easy_acc": 1.0,
+        "hard_acc": 0.831
+      },
+      "ood_depth_scaling": {
+        "1": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.1185,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.0,
+          "adaptive_ratio": 1.0
+        },
+        "2": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.1535,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.9999971618652344,
+          "adaptive_ratio": 1.9999971618652344
+        },
+        "4": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.494,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 3.999957702636719,
+          "adaptive_ratio": 3.999957702636719
+        },
+        "8": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.992,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 5.3115994873046875,
+          "adaptive_ratio": 5.3115994873046875
+        }
+      },
+      "ood_depth_scaling_unroll": {
+        "1": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.1185,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.0,
+          "adaptive_ratio": 1.0
+        },
+        "2": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.1535,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.9999971618652344,
+          "adaptive_ratio": 1.9999971618652344
+        },
+        "4": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.494,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 3.999957702636719,
+          "adaptive_ratio": 3.999957702636719
+        },
+        "8": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.996,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 5.3115994873046875,
+          "adaptive_ratio": 5.3115994873046875
+        }
+      }
+    },
+    {
+      "seed": 2026,
+      "flat_params": 575616,
+      "latent_params": 231937,
+      "aliased_bytes": 0,
+      "id_flat": {
+        "easy_acc": 1.0,
+        "hard_acc": 0.9925
+      },
+      "id_latent": {
+        "easy_acc": 1.0,
+        "hard_acc": 1.0,
+        "mean_ticks_easy": 1.0,
+        "mean_ticks_hard": 2.8161553955078125,
+        "adaptive_ratio": 2.8161553955078125
+      },
+      "id_latent_early_exit": {
+        "easy_acc": 1.0,
+        "hard_acc": 1.0,
+        "mean_ticks_easy": 1.0,
+        "mean_ticks_hard": 2.816,
+        "adaptive_ratio": 2.816
+      },
+      "ood_flat": {
+        "easy_acc": 1.0,
+        "hard_acc": 0.8005
+      },
+      "ood_depth_scaling": {
+        "1": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.124,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.0,
+          "adaptive_ratio": 1.0
+        },
+        "2": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.1475,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.9999926147460938,
+          "adaptive_ratio": 1.9999926147460938
+        },
+        "4": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.53,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 3.999966064453125,
+          "adaptive_ratio": 3.999966064453125
+        },
+        "8": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.992,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 5.276254760742187,
+          "adaptive_ratio": 5.276254760742187
+        }
+      },
+      "ood_depth_scaling_unroll": {
+        "1": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.124,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.0,
+          "adaptive_ratio": 1.0
+        },
+        "2": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.1475,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 1.9999926147460938,
+          "adaptive_ratio": 1.9999926147460938
+        },
+        "4": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.53,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 3.999966064453125,
+          "adaptive_ratio": 3.999966064453125
+        },
+        "8": {
+          "easy_acc": 1.0,
+          "hard_acc": 0.995,
+          "mean_ticks_easy": 1.0,
+          "mean_ticks_hard": 5.276254760742187,
+          "adaptive_ratio": 5.276254760742187
+        }
+      }
+    }
+  ]
+}

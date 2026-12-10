@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 168
+TOTAL_STEPS = 170
 
 
 def check_no_stubs() -> bool:
@@ -1574,6 +1574,36 @@ def main() -> int:
                 "m95_living_copilot_e2e",
                 "--",
                 "--test-threads=1",
+            ],
+        ),
+        (
+            f"[163/{TOTAL_STEPS}] M97 Continuous Latent Thought 8-Arch (sm_75..sm_120a) 0-Spill CUBINs & Live GPU Fwd+Bwd Parity",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m97_latent_thought",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[164/{TOTAL_STEPS}] M97 Continuous Latent Thought Receipt & 3-Seed OOD Depth-Scaling Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib; "
+                "ast.parse(pathlib.Path('python/strata_torch/latent_thought.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('bench/m97_latent_thought_crucible.py').read_text(encoding='utf-8')); "
+                "d = json.loads(pathlib.Path('bench/results/m97_latent_thought.json').read_text(encoding='utf-8')); "
+                "assert d['aliased_bytes'] == 0 and d['split_overlap_count'] == 0; "
+                "assert d['gradcheck']['tick_gradcheck'] and d['gradcheck']['mix_gradcheck']; "
+                "assert d['latent_params'] <= d['flat_params'] and d['seeds_won_id'] == 3; "
+                "assert d['mean_adaptive_ratio_expected'] >= 1.80 and d['monotonic_ood_scaling']; "
+                "print('M97 OK:', d['mean_id_latent_hard_acc'], d['mean_adaptive_ratio_expected'], d['mean_ood_depth_scaling']['8'])",
             ],
         ),
     ]

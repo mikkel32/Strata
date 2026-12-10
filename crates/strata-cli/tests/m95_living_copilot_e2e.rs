@@ -321,6 +321,8 @@ fn m95_live_desktop_copilot_e2e_on_real_genesis3_350m() {
             plasticity: Some(true),
             episodic_cache: Some(false),
             mutate_session: false,
+            max_thought_ticks: 1,
+            thought_threshold: 0.85,
         })
         .expect("m1 complete_fim");
     assert!(

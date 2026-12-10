@@ -532,6 +532,14 @@ fn handle_openai_completions(stream: &mut TcpStream, engine: &StrataServeEngine,
         .get("mutate_session")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
+    let max_thought_ticks = json
+        .get("max_thought_ticks")
+        .and_then(JsonValue::as_u64)
+        .map_or(1, |v| (v as u32).clamp(1, 16));
+    let thought_threshold = json
+        .get("thought_threshold")
+        .and_then(JsonValue::as_f64)
+        .map_or(0.85_f32, |v| (v as f32).clamp(0.05, 0.999));
 
     let comp_req = CompletionRequest {
         prompt,
@@ -546,6 +554,8 @@ fn handle_openai_completions(stream: &mut TcpStream, engine: &StrataServeEngine,
         plasticity,
         episodic_cache,
         mutate_session,
+        max_thought_ticks,
+        thought_threshold,
     };
 
     match engine.complete_fim(&comp_req) {
@@ -583,6 +593,14 @@ fn handle_openai_completions(stream: &mut TcpStream, engine: &StrataServeEngine,
             tele.insert("fim_mode".to_owned(), JsonValue::Bool(resp.fim_mode));
             tele.insert("session_id".to_owned(), JsonValue::Str(resp.session_id));
             tele.insert("plasticity".to_owned(), JsonValue::Bool(resp.plasticity));
+            tele.insert(
+                "mean_thought_ticks".to_owned(),
+                JsonValue::Float(f64::from(resp.mean_thought_ticks)),
+            );
+            tele.insert(
+                "max_thought_ticks_used".to_owned(),
+                JsonValue::Int(i64::from(resp.max_thought_ticks_used)),
+            );
             tele.insert(
                 "token_ids".to_owned(),
                 JsonValue::Array(

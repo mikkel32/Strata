@@ -1424,3 +1424,232 @@ pub unsafe extern "C" fn strata_py_audit_ttt_plastic_6arch(
         Ok(())
     })
 }
+
+// =============================================================================
+// Milestone 97 — Continuous Latent Thought & Adaptive Recurrent Depth FFI
+// =============================================================================
+
+/// M97 Fused Continuous Latent-Thought Tick Forward (`h_new`, `p_halt`, `delta_k`, `aux_norms`).
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_latent_thought_tick_fwd(
+    h_prev: u64,
+    h_0: u64,
+    h_delta: u64,
+    scale: u64,
+    shift: u64,
+    w_halt: u64,
+    active_mask: u64,
+    h_new: u64,
+    p_halt: u64,
+    delta_k: u64,
+    aux_norms: u64,
+    n_tok: u32,
+    hdim: u32,
+    b_halt: f32,
+    alpha_anchor: f32,
+    gamma_conv: f32,
+    eps: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b_hp = unsafe { s.borrow_device_ptr(h_prev, 1) };
+        let b_h0 = unsafe { s.borrow_device_ptr(h_0, 1) };
+        let b_hd = unsafe { s.borrow_device_ptr(h_delta, 1) };
+        let b_sc = unsafe { s.borrow_device_ptr(scale, 1) };
+        let b_sh = unsafe { s.borrow_device_ptr(shift, 1) };
+        let b_wh = unsafe { s.borrow_device_ptr(w_halt, 1) };
+        let b_hn = unsafe { s.borrow_device_ptr(h_new, 1) };
+        let b_ph = unsafe { s.borrow_device_ptr(p_halt, 1) };
+        let b_dk = unsafe { s.borrow_device_ptr(delta_k, 1) };
+        let b_an = unsafe { s.borrow_device_ptr(aux_norms, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.latent_thought_tick_fwd_async(
+            &b_hp,
+            &b_h0,
+            &b_hd,
+            &b_sc,
+            &b_sh,
+            &b_wh,
+            active_mask,
+            &b_hn,
+            &b_ph,
+            &b_dk,
+            &b_an,
+            n_tok,
+            hdim,
+            b_halt,
+            alpha_anchor,
+            gamma_conv,
+            eps,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M97 Exact Analytical Backward for Continuous Latent-Thought Tick.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_latent_thought_tick_bwd(
+    h_prev: u64,
+    h_delta: u64,
+    h_new: u64,
+    scale: u64,
+    w_halt: u64,
+    p_halt: u64,
+    aux_norms: u64,
+    dh_new: u64,
+    dp_halt: u64,
+    ddelta_k: u64,
+    dh_prev: u64,
+    dh_0: u64,
+    dh_delta: u64,
+    dscale: u64,
+    dshift: u64,
+    dw_halt: u64,
+    db_halt: u64,
+    n_tok: u32,
+    hdim: u32,
+    alpha_anchor: f32,
+    gamma_conv: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b_hp = unsafe { s.borrow_device_ptr(h_prev, 1) };
+        let b_hd = unsafe { s.borrow_device_ptr(h_delta, 1) };
+        let b_hn = unsafe { s.borrow_device_ptr(h_new, 1) };
+        let b_sc = unsafe { s.borrow_device_ptr(scale, 1) };
+        let b_wh = unsafe { s.borrow_device_ptr(w_halt, 1) };
+        let b_ph = unsafe { s.borrow_device_ptr(p_halt, 1) };
+        let b_an = unsafe { s.borrow_device_ptr(aux_norms, 1) };
+        let b_dhn = unsafe { s.borrow_device_ptr(dh_new, 1) };
+        let b_dph = unsafe { s.borrow_device_ptr(dp_halt, 1) };
+        let b_ddk = unsafe { s.borrow_device_ptr(ddelta_k, 1) };
+        let b_dhp = unsafe { s.borrow_device_ptr(dh_prev, 1) };
+        let b_dh0 = unsafe { s.borrow_device_ptr(dh_0, 1) };
+        let b_dhd = unsafe { s.borrow_device_ptr(dh_delta, 1) };
+        let b_dsc = unsafe { s.borrow_device_ptr(dscale, 1) };
+        let b_dsh = unsafe { s.borrow_device_ptr(dshift, 1) };
+        let b_dwh = unsafe { s.borrow_device_ptr(dw_halt, 1) };
+        let b_dbh = unsafe { s.borrow_device_ptr(db_halt, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.latent_thought_tick_bwd_async(
+            &b_hp,
+            &b_hd,
+            &b_hn,
+            &b_sc,
+            &b_wh,
+            &b_ph,
+            &b_an,
+            &b_dhn,
+            &b_dph,
+            &b_ddk,
+            &b_dhp,
+            &b_dh0,
+            &b_dhd,
+            &b_dsc,
+            &b_dsh,
+            &b_dwh,
+            &b_dbh,
+            n_tok,
+            hdim,
+            alpha_anchor,
+            gamma_conv,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M97 Exact Stick-Breaking Expected-Depth Mixture + KL Ponder Prior Forward.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_latent_thought_mix_fwd(
+    h_stack: u64,
+    p_halt: u64,
+    q_prior: u64,
+    h_out: u64,
+    w_out: u64,
+    e_ticks: u64,
+    kl_out: u64,
+    k_max: u32,
+    n_tok: u32,
+    hdim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b_hs = unsafe { s.borrow_device_ptr(h_stack, 1) };
+        let b_ph = unsafe { s.borrow_device_ptr(p_halt, 1) };
+        let b_qp = unsafe { s.borrow_device_ptr(q_prior, 1) };
+        let b_ho = unsafe { s.borrow_device_ptr(h_out, 1) };
+        let b_wo = unsafe { s.borrow_device_ptr(w_out, 1) };
+        let b_et = unsafe { s.borrow_device_ptr(e_ticks, 1) };
+        let b_kl = unsafe { s.borrow_device_ptr(kl_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.latent_thought_mix_fwd_async(
+            &b_hs, &b_ph, &b_qp, &b_ho, &b_wo, &b_et, &b_kl, k_max, n_tok, hdim,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M97 Exact Reverse-Scan Analytical Backward for Stick-Breaking Mixture + KL Prior.
+///
+/// # Safety
+/// All non-zero device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_latent_thought_mix_bwd(
+    h_stack: u64,
+    p_halt: u64,
+    w_out: u64,
+    q_prior: u64,
+    dh_out: u64,
+    dw_ext: u64,
+    de_ticks: u64,
+    dkl: u64,
+    dh_stack: u64,
+    dp_halt: u64,
+    k_max: u32,
+    n_tok: u32,
+    hdim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let b_hs = unsafe { s.borrow_device_ptr(h_stack, 1) };
+        let b_ph = unsafe { s.borrow_device_ptr(p_halt, 1) };
+        let b_wo = unsafe { s.borrow_device_ptr(w_out, 1) };
+        let b_qp = unsafe { s.borrow_device_ptr(q_prior, 1) };
+        let b_dho = unsafe { s.borrow_device_ptr(dh_out, 1) };
+        let b_det = unsafe { s.borrow_device_ptr(de_ticks, 1) };
+        let b_dkl = unsafe { s.borrow_device_ptr(dkl, 1) };
+        let b_dhs = unsafe { s.borrow_device_ptr(dh_stack, 1) };
+        let b_dph = unsafe { s.borrow_device_ptr(dp_halt, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.latent_thought_mix_bwd_async(
+            &b_hs, &b_ph, &b_wo, &b_qp, &b_dho, dw_ext, &b_det, &b_dkl, &b_dhs, &b_dph, k_max,
+            n_tok, hdim,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

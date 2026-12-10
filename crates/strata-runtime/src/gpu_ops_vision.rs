@@ -5191,4 +5191,267 @@ impl<'a> GpuKernelLib<'a> {
             &mut params,
         )
     }
+
+    // -------------------------------------------------------------------------
+    // Milestone 97 — Continuous Latent Thought & Adaptive Recurrent Depth
+    // -------------------------------------------------------------------------
+
+    /// M97 Fused Continuous Latent-Thought Tick Forward (`h_new`, `p_halt`, `delta_k`, `aux_norms`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn latent_thought_tick_fwd_async(
+        &self,
+        h_prev: &DeviceBuffer,
+        h_0: &DeviceBuffer,
+        h_delta: &DeviceBuffer,
+        scale: &DeviceBuffer,
+        shift: &DeviceBuffer,
+        w_halt: &DeviceBuffer,
+        active_mask_ptr: u64,
+        h_new: &DeviceBuffer,
+        p_halt: &DeviceBuffer,
+        delta_k: &DeviceBuffer,
+        aux_norms: &DeviceBuffer,
+        n_tok: u32,
+        hdim: u32,
+        b_halt: f32,
+        alpha_anchor: f32,
+        gamma_conv: f32,
+        eps: f32,
+    ) -> Result<(), RuntimeError> {
+        if n_tok == 0 || hdim == 0 {
+            return Ok(());
+        }
+        let mut p0 = h_prev.as_device_ptr();
+        let mut p1 = h_0.as_device_ptr();
+        let mut p2 = h_delta.as_device_ptr();
+        let mut p3 = scale.as_device_ptr();
+        let mut p4 = shift.as_device_ptr();
+        let mut p5 = w_halt.as_device_ptr();
+        let mut p6 = active_mask_ptr;
+        let mut p7 = h_new.as_device_ptr();
+        let mut p8 = p_halt.as_device_ptr();
+        let mut p9 = delta_k.as_device_ptr();
+        let mut p10 = aux_norms.as_device_ptr();
+        let (mut pn, mut pd) = (n_tok, hdim);
+        let (mut pb, mut pa, mut pg, mut pe) = (b_halt, alpha_anchor, gamma_conv, eps);
+        let mut params: [*mut c_void; 17] = [
+            (&raw mut p0).cast(),
+            (&raw mut p1).cast(),
+            (&raw mut p2).cast(),
+            (&raw mut p3).cast(),
+            (&raw mut p4).cast(),
+            (&raw mut p5).cast(),
+            (&raw mut p6).cast(),
+            (&raw mut p7).cast(),
+            (&raw mut p8).cast(),
+            (&raw mut p9).cast(),
+            (&raw mut p10).cast(),
+            (&raw mut pn).cast(),
+            (&raw mut pd).cast(),
+            (&raw mut pb).cast(),
+            (&raw mut pa).cast(),
+            (&raw mut pg).cast(),
+            (&raw mut pe).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_latent_thought_tick_fwd",
+            (n_tok, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M97 Exact Analytical Backward for Continuous Latent-Thought Tick.
+    #[allow(clippy::too_many_arguments)]
+    pub fn latent_thought_tick_bwd_async(
+        &self,
+        h_prev: &DeviceBuffer,
+        h_delta: &DeviceBuffer,
+        h_new: &DeviceBuffer,
+        scale: &DeviceBuffer,
+        w_halt: &DeviceBuffer,
+        p_halt: &DeviceBuffer,
+        aux_norms: &DeviceBuffer,
+        dh_new: &DeviceBuffer,
+        dp_halt: &DeviceBuffer,
+        ddelta_k: &DeviceBuffer,
+        dh_prev: &DeviceBuffer,
+        dh_0: &DeviceBuffer,
+        dh_delta: &DeviceBuffer,
+        dscale: &DeviceBuffer,
+        dshift: &DeviceBuffer,
+        dw_halt: &DeviceBuffer,
+        db_halt: &DeviceBuffer,
+        n_tok: u32,
+        hdim: u32,
+        alpha_anchor: f32,
+        gamma_conv: f32,
+    ) -> Result<(), RuntimeError> {
+        self.fill_f32(dscale, 0.0, hdim)?;
+        self.fill_f32(dshift, 0.0, hdim)?;
+        self.fill_f32(dw_halt, 0.0, hdim)?;
+        self.fill_f32(db_halt, 0.0, 1)?;
+        if n_tok == 0 || hdim == 0 {
+            return Ok(());
+        }
+        let mut p0 = h_prev.as_device_ptr();
+        let mut p1 = h_delta.as_device_ptr();
+        let mut p2 = h_new.as_device_ptr();
+        let mut p3 = scale.as_device_ptr();
+        let mut p4 = w_halt.as_device_ptr();
+        let mut p5 = p_halt.as_device_ptr();
+        let mut p6 = aux_norms.as_device_ptr();
+        let mut p7 = dh_new.as_device_ptr();
+        let mut p8 = dp_halt.as_device_ptr();
+        let mut p9 = ddelta_k.as_device_ptr();
+        let mut p10 = dh_prev.as_device_ptr();
+        let mut p11 = dh_0.as_device_ptr();
+        let mut p12 = dh_delta.as_device_ptr();
+        let mut p13 = dscale.as_device_ptr();
+        let mut p14 = dshift.as_device_ptr();
+        let mut p15 = dw_halt.as_device_ptr();
+        let mut p16 = db_halt.as_device_ptr();
+        let (mut pn, mut pd) = (n_tok, hdim);
+        let (mut pa, mut pg) = (alpha_anchor, gamma_conv);
+        let mut params: [*mut c_void; 21] = [
+            (&raw mut p0).cast(),
+            (&raw mut p1).cast(),
+            (&raw mut p2).cast(),
+            (&raw mut p3).cast(),
+            (&raw mut p4).cast(),
+            (&raw mut p5).cast(),
+            (&raw mut p6).cast(),
+            (&raw mut p7).cast(),
+            (&raw mut p8).cast(),
+            (&raw mut p9).cast(),
+            (&raw mut p10).cast(),
+            (&raw mut p11).cast(),
+            (&raw mut p12).cast(),
+            (&raw mut p13).cast(),
+            (&raw mut p14).cast(),
+            (&raw mut p15).cast(),
+            (&raw mut p16).cast(),
+            (&raw mut pn).cast(),
+            (&raw mut pd).cast(),
+            (&raw mut pa).cast(),
+            (&raw mut pg).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_latent_thought_tick_bwd",
+            (n_tok, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M97 Exact Stick-Breaking Expected-Depth Mixture + KL Ponder Prior Forward (`K <= 16`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn latent_thought_mix_fwd_async(
+        &self,
+        h_stack: &DeviceBuffer,
+        p_halt: &DeviceBuffer,
+        q_prior: &DeviceBuffer,
+        h_out: &DeviceBuffer,
+        w_out: &DeviceBuffer,
+        e_ticks: &DeviceBuffer,
+        kl_out: &DeviceBuffer,
+        k_max: u32,
+        n_tok: u32,
+        hdim: u32,
+    ) -> Result<(), RuntimeError> {
+        if k_max == 0 || k_max > 16 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "latent_thought_mix_fwd requires 1 <= k_max <= 16, got {k_max}"
+            )));
+        }
+        if n_tok == 0 || hdim == 0 {
+            return Ok(());
+        }
+        let mut p0 = h_stack.as_device_ptr();
+        let mut p1 = p_halt.as_device_ptr();
+        let mut p2 = q_prior.as_device_ptr();
+        let mut p3 = h_out.as_device_ptr();
+        let mut p4 = w_out.as_device_ptr();
+        let mut p5 = e_ticks.as_device_ptr();
+        let mut p6 = kl_out.as_device_ptr();
+        let (mut pk, mut pn, mut pd) = (k_max, n_tok, hdim);
+        let mut params: [*mut c_void; 10] = [
+            (&raw mut p0).cast(),
+            (&raw mut p1).cast(),
+            (&raw mut p2).cast(),
+            (&raw mut p3).cast(),
+            (&raw mut p4).cast(),
+            (&raw mut p5).cast(),
+            (&raw mut p6).cast(),
+            (&raw mut pk).cast(),
+            (&raw mut pn).cast(),
+            (&raw mut pd).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_latent_thought_mix_fwd",
+            (n_tok, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
+
+    /// M97 Exact Reverse-Scan Analytical Backward for Stick-Breaking Mixture + KL Prior.
+    #[allow(clippy::too_many_arguments)]
+    pub fn latent_thought_mix_bwd_async(
+        &self,
+        h_stack: &DeviceBuffer,
+        p_halt: &DeviceBuffer,
+        w_out: &DeviceBuffer,
+        q_prior: &DeviceBuffer,
+        dh_out: &DeviceBuffer,
+        dw_ext_ptr: u64,
+        de_ticks: &DeviceBuffer,
+        dkl: &DeviceBuffer,
+        dh_stack: &DeviceBuffer,
+        dp_halt: &DeviceBuffer,
+        k_max: u32,
+        n_tok: u32,
+        hdim: u32,
+    ) -> Result<(), RuntimeError> {
+        if k_max == 0 || k_max > 16 {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "latent_thought_mix_bwd requires 1 <= k_max <= 16, got {k_max}"
+            )));
+        }
+        if n_tok == 0 || hdim == 0 {
+            return Ok(());
+        }
+        let mut p0 = h_stack.as_device_ptr();
+        let mut p1 = p_halt.as_device_ptr();
+        let mut p2 = w_out.as_device_ptr();
+        let mut p3 = q_prior.as_device_ptr();
+        let mut p4 = dh_out.as_device_ptr();
+        let mut p5 = dw_ext_ptr;
+        let mut p6 = de_ticks.as_device_ptr();
+        let mut p7 = dkl.as_device_ptr();
+        let mut p8 = dh_stack.as_device_ptr();
+        let mut p9 = dp_halt.as_device_ptr();
+        let (mut pk, mut pn, mut pd) = (k_max, n_tok, hdim);
+        let mut params: [*mut c_void; 13] = [
+            (&raw mut p0).cast(),
+            (&raw mut p1).cast(),
+            (&raw mut p2).cast(),
+            (&raw mut p3).cast(),
+            (&raw mut p4).cast(),
+            (&raw mut p5).cast(),
+            (&raw mut p6).cast(),
+            (&raw mut p7).cast(),
+            (&raw mut p8).cast(),
+            (&raw mut p9).cast(),
+            (&raw mut pk).cast(),
+            (&raw mut pn).cast(),
+            (&raw mut pd).cast(),
+        ];
+        self.launch_vision(
+            "strata_rt_latent_thought_mix_bwd",
+            (n_tok, 1, 1),
+            (128, 1, 1),
+            &mut params,
+        )
+    }
 }

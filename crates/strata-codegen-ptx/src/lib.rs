@@ -39,6 +39,7 @@ mod emit_invented_opt;
 mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;
 mod emit_koleo;
+mod emit_latent_thought;
 mod emit_llm_decode;
 mod emit_llm_decode_g32;
 mod emit_llm_decode_v2;
@@ -120,6 +121,7 @@ pub use emit_invented_opt::{
 };
 pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
 pub use emit_koleo::emit_koleo_only_ptx;
+pub use emit_latent_thought::emit_latent_thought_only_ptx;
 pub use emit_llm_decode::emit_llm_decode_only_ptx;
 pub use emit_lut_vq::emit_lut_vq_only_ptx;
 pub use emit_megakernel::{
@@ -208,6 +210,8 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_sm120::emit_nvfp4_ste_kernels(target, &mut out);
     out.push('\n');
     emit_flash_attn_bias::emit_flash_attn_bias_kernels(target, &mut out);
+    out.push('\n');
+    emit_latent_thought::emit_latent_thought_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

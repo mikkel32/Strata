@@ -301,6 +301,13 @@ if TORCH_OPS_REGISTERED:
         chunked_topk_kl,
         chunked_vocab_ce,
     )
+    from . import latent_thought
+    from .latent_thought import (
+        StrataLatentThoughtCore,
+        compute_ponder_ce_loss,
+        latent_thought_mix,
+        latent_thought_tick,
+    )
     from .profiler import (
         ProfileRegionRecord,
         RooflineProfiler,
@@ -551,4 +558,9 @@ if TORCH_OPS_REGISTERED:
         "chunked_margin_loss",
         "chunked_topk_kl",
         "chunked_vocab_ce",
+        "latent_thought",
+        "StrataLatentThoughtCore",
+        "compute_ponder_ce_loss",
+        "latent_thought_mix",
+        "latent_thought_tick",
     ]

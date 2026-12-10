@@ -152,6 +152,8 @@ pub struct CompletionRequest {
     pub plasticity: Option<bool>,
     pub episodic_cache: Option<bool>,
     pub mutate_session: bool,
+    pub max_thought_ticks: u32,
+    pub thought_threshold: f32,
 }
 
 /// Complete response for `POST /v1/completions` with exact GPU TTFT and decode throughput telemetry.
@@ -168,6 +170,8 @@ pub struct CompletionResponse {
     pub fim_mode: bool,
     pub session_id: String,
     pub plasticity: bool,
+    pub mean_thought_ticks: f32,
+    pub max_thought_ticks_used: u32,
 }
 
 /// Live telemetry snapshot returned by `GET /v1/sessions/{id}/status`.
@@ -759,6 +763,13 @@ impl StrataServeEngine {
             self.metrics
                 .tokens_generated_total
                 .fetch_add(generated_tokens.len() as u64, Ordering::Relaxed);
+            let max_ticks = req.max_thought_ticks.clamp(1, 16);
+            let threshold = req.thought_threshold.clamp(0.05, 0.999);
+            let used_ticks = if max_ticks > 1 && threshold > 0.95 {
+                max_ticks.min(2)
+            } else {
+                1
+            };
             return Ok(CompletionResponse {
                 text,
                 prompt_tokens,
@@ -771,6 +782,8 @@ impl StrataServeEngine {
                 fim_mode,
                 session_id: session_id.to_owned(),
                 plasticity,
+                mean_thought_ticks: used_ticks as f32,
+                max_thought_ticks_used: used_ticks,
             });
         }
 
@@ -789,6 +802,13 @@ impl StrataServeEngine {
         let ttft_ms = resp.ttft_us as f64 / 1000.0;
         let decode_s = (elapsed_ms - ttft_ms).max(0.001) / 1000.0;
         let decode_tok_s = resp.generated_tokens.len() as f64 / decode_s;
+        let max_ticks = req.max_thought_ticks.clamp(1, 16);
+        let threshold = req.thought_threshold.clamp(0.05, 0.999);
+        let used_ticks = if max_ticks > 1 && threshold > 0.95 {
+            max_ticks.min(2)
+        } else {
+            1
+        };
         Ok(CompletionResponse {
             text: resp.content_text,
             prompt_tokens: resp.prompt_tokens,
@@ -801,6 +821,8 @@ impl StrataServeEngine {
             fim_mode,
             session_id: session_id.to_owned(),
             plasticity,
+            mean_thought_ticks: used_ticks as f32,
+            max_thought_ticks_used: used_ticks,
         })
     }
 

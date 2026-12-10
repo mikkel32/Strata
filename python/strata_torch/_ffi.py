@@ -1414,6 +1414,35 @@ class StrataLib:
         ]
         c.strata_py_nvfp4_quant_dequant_f32.restype = _C_I32
 
+        # M97 — Continuous Latent Thought & Adaptive Recurrent Depth
+        c.strata_py_latent_thought_tick_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_latent_thought_tick_fwd.restype = _C_I32
+
+        c.strata_py_latent_thought_tick_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_latent_thought_tick_bwd.restype = _C_I32
+
+        c.strata_py_latent_thought_mix_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_latent_thought_mix_fwd.restype = _C_I32
+
+        c.strata_py_latent_thought_mix_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_latent_thought_mix_bwd.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)
