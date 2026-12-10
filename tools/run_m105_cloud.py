@@ -53,7 +53,9 @@ def get_colab_usage() -> dict[str, Any]:
 
 
 def colab_exec_sh(bash_cmd: str, timeout: int = 0) -> str:
-    """Execute a bash script cleanly on the Colab VM via Jupyter Python subprocess."""
+    """Execute a bash script cleanly on the Colab VM via Jupyter Python subprocess (`-f <tmp.py>`)."""
+    import tempfile
+
     py_code = (
         "import subprocess, sys\n"
         f"cmd = {bash_cmd!r}\n"
@@ -62,16 +64,22 @@ def colab_exec_sh(bash_cmd: str, timeout: int = 0) -> str:
         "    print(line, end='', flush=True)\n"
         "rc = p.wait()\n"
         "if rc != 0:\n"
-        "    sys.exit(rc)\n"
+        "    raise RuntimeError(f'remote bash exited with code {rc}')\n"
     )
-    proc = subprocess.run(
-        ["colab", "exec", "-s", SESSION, "--timeout", str(timeout), py_code],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-    )
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as tf:
+        tf.write(py_code)
+        tmp_path = tf.name
+    try:
+        proc = subprocess.run(
+            ["colab", "exec", "-s", SESSION, "--timeout", str(timeout), "-f", tmp_path],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
     combined = proc.stdout + ("\n" + proc.stderr if proc.stderr else "")
-    if proc.returncode != 0:
+    if proc.returncode != 0 or "RuntimeError: remote bash exited with code" in combined:
         raise RuntimeError(f"Remote bash failed (rc={proc.returncode}):\n{combined[-4000:]}")
     return combined
 
@@ -120,7 +128,7 @@ def main() -> None:
     }
 
     try:
-        # 2. Provision Cloud GPU (`A100 --high-mem` -> `A100` -> `L4` fallback)
+        # 2. Provision Cloud GPU (`A100 --high-mem` 80GB -> `A100` -> `L4` fallback)
         provisioned = False
         for attempt_cmd in (
             ["colab", "new", "--gpu", args.gpu, "--high-mem", "-s", SESSION],
@@ -157,7 +165,7 @@ def main() -> None:
             "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; "
             "fi; "
             "source $HOME/.cargo/env; cd /content/strata; "
-            "cargo build --release -p strata-py -p strata-cli; "
+            "cargo build --release -p strata-cli -p strata-lsp -p strata-serve -p strata-py; "
             "STRATA_RELEASE_VERSION=3.0.0 python3 tools/package_release.py --no-build; "
             "pip -q install --force-reinstall dist/strata_torch-3.0.0-py3-none-manylinux_2_17_x86_64.whl; "
             "python3 -c \"import strata_torch, torch; print('[Cloud Wheel OK]', strata_torch.__file__, torch.cuda.get_device_name(0))\"",

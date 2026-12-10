@@ -72,45 +72,7 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
     dist_info = f"strata_torch-{VERSION}.dist-info"
 
     pkg_dir = ROOT / "python" / "strata_torch"
-    py_sources = [
-        "__init__.py",
-        "_ffi.py",
-        "alchemy.py",
-        "audit.py",
-        "basis_moe.py",
-        "bittune.py",
-        "compiler_backend.py",
-        "continual.py",
-        "delta_bundle.py",
-        "diffusion.py",
-        "draft_fit.py",
-        "export_coreml_living.py",
-        "genesis.py",
-        "genesis2.py",
-        "genesis3.py",
-        "genesis3_350m.py",
-        "invented_mixer.py",
-        "living_weights.py",
-        "memory.py",
-        "moe_nvfp4.py",
-        "nn.py",
-        "ops.py",
-        "ops_vision.py",
-        "optim.py",
-        "profiler.py",
-        "quant.py",
-        "qwen4.py",
-        "reversible.py",
-        "serve.py",
-        "sleep_consolidate.py",
-        "sleep_consolidate_v3.py",
-        "solo_zero.py",
-        "spec.py",
-        "stpk_export.py",
-        "test_strata_torch.py",
-        "vision.py",
-        "wsp.py",
-    ]
+    py_sources = sorted(p.name for p in pkg_dir.glob("*.py"))
 
     metadata = (
         f"Metadata-Version: 2.1\n"
