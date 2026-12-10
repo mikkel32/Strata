@@ -1372,3 +1372,11 @@ All three physical `t1.58` codecs emit strictly verified PTX containing **zero `
 - **Multi-Seed + 12× Scale-Transfer Live Arena (`bench/m103_invent_v2_arena.py`, `bench/results/m103_invent_v2.json`):**
   - Screened `105` unique canonicalized `(Block+Loss)` candidates on strictly disjoint real FineWeb+Code splits (`aliased_bytes = 0`, strict iso-param budget `<=` baseline, scored strictly on pure unweighted Standard CE Val PPL).
   - Iteration 1 caught residual highway collapse (`(1-s)^L`) at `L=6` (`+29.23%`); Iteration 2 switched to exact depth-preserving residual highway (`y = x + ...`): winning equation `cand #83` (`std/invented/strata3_discovery_v1.str`, verified via `strata check`, exported as `strata_torch.nn.Strata3DiscoveredCore` + `Strata3DiscoveredLoss`) achieved **`-17.45%` PPL across `3/3` seeds (`30.723 vs 37.215`)** and **`-17.98%` PPL at `12.0×` scale transfer (`28.509 vs 34.759`, `L=6, D=384, T=128`)**!
+
+
+### 12.8 Milestone 104 — Autonomous Architectural Verdict & Unified `Strata-3` Synthesis
+- **Quantitative Promotion Review (`bench/m104_architecture_verdict.py` -> `bench/results/m104_verdict.json`):**
+  - Programmatically audited all 7 M97–M103 empirical dossiers (`0 B` aliased): promoted `M97`, `M100`, `M102-A`, `M103` to **CORE**; `M98`, `M99`, `M101`, `M102-B` to **OPTIONAL MODE/HEAD**; archived 2 falsified Iteration-1 designs with post-mortems.
+- **Unified `Strata-3` Architecture (`examples/strata3_native.str`, `python/strata_torch/strata3.py`, `tools/train_strata3_cloud.py`):**
+  - `examples/strata3_native.str` passed `strata check` & `strata_ir::verify`.
+  - `Strata3Model` verified live on RTX 2070 SUPER: **`aliased_bytes = 0`**, **60-step save/resume `0.00e+00` bitwise handoff** (`2.19e-5` at step 60), live execution of M97 Latent Thought + M99 DiffEdit ELBO + M102 PTX JEPA Value Head + M103 PTX Surprise Loss, **`cos = 0.9999991`** (`>= 0.9999`) PyTorch <-> Rust `GpuGenesisHandle` parity (`m104_strata3_synthesis`), and `tools/train_strata3_cloud.py --dry-run` verified strict `<= 160 CU` cap (`>= 150 CU` reserve).

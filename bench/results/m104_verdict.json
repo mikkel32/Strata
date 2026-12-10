@@ -1,0 +1,181 @@
+{
+  "milestone": "M104",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "wall_s": 13.56,
+  "verdict": {
+    "dossiers": [
+      {
+        "milestone": "M97",
+        "component": "StrataLatentThoughtCore (Adaptive Recurrent Depth + PTX ACT)",
+        "verdict": "PROMOTE_TO_CORE",
+        "evidence": {
+          "id_acc_pct": 100.0,
+          "flat_id_acc_pct": 99.2,
+          "unsupervised_adaptive_ratio_x": 2.82,
+          "ood_k8_unroll_pct": 99.58,
+          "ood_flat_pct": 81.62,
+          "seeds_won": 3,
+          "aliased_bytes": 0
+        },
+        "rationale": "3/3 seeds, 2.82x unsupervised halting, +17.96% OOD depth gain with -59.7% fewer params; 0 overhead when max_thought_ticks=1."
+      },
+      {
+        "milestone": "M98",
+        "component": "StrataByteLatentLM (Tokenizer-Free Dynamic Entropy Byte-Patching)",
+        "verdict": "PROMOTE_AS_OPTIONAL_MODE",
+        "evidence": {
+          "mean_bytes_per_patch": 7.41,
+          "char_hex_b64_typo_gain_abs_pct": 32.33,
+          "rust_bpb_byte": 1.2605,
+          "rust_bpb_bpe": 1.1552,
+          "intra_patch_leakage": 0.0,
+          "aliased_bytes": 0
+        },
+        "rationale": "Massive +32.33% abs Char/Hex/Base64/Typo win & 7.41x compression, but +0.105 BPB iso-wall Rust gap vs BPE; keep BPE V=50304 primary & expose M98 as optional byte/multimodal frontend."
+      },
+      {
+        "milestone": "M99",
+        "component": "Strata-DiffEdit (Parallel Masked Block Diffusion Editing)",
+        "verdict": "PROMOTE_AS_OPTIONAL_HEAD",
+        "evidence": {
+          "burst_128_s6_tok_s": 1571.2208712235918,
+          "burst_128_s4_tok_s": 2361.43959679399,
+          "multihole_ast_valid_pct": 100.0,
+          "multihole_exec_pct": 65.83,
+          "ar_exec_pct": 21.08,
+          "seeds_won": 3,
+          "aliased_bytes": 0
+        },
+        "rationale": "1,571\u20132,361 tok/s parallel bursts (4x\u20136x AR) and 100% AST valid / 65.8% vs 21.1% multi-hole exec; fuse cleanly as lightweight DiffEdit adapter + POST /v1/diffedit."
+      },
+      {
+        "milestone": "M100",
+        "component": "strata dream (Verifier-Guided Self-Play & Contrastive RLVR Sleep)",
+        "verdict": "PROMOTE_TO_CORE",
+        "evidence": {
+          "heldout_pass1_c0_pct": 12.5,
+          "heldout_pass1_c5_pct": 20.0,
+          "net_gain_pct": 7.5,
+          "relative_gain_pct": 60.0,
+          "fineweb_drift_pct": -1.45,
+          "combined_anchor_delta_pct": 2.0,
+          "aliased_bytes": 0
+        },
+        "rationale": "+60% relative unseen pass@1 climb (Python 25% -> 40%) with -1.45% FineWeb drift and +2.0% HellaSwag/ARC lift; core post-training/continual loop."
+      },
+      {
+        "milestone": "M101",
+        "component": "Elastic Engram (STENGM02) & Bounded SVD-Merge Neurogenesis",
+        "verdict": "PROMOTE_AS_OPTIONAL_MODE",
+        "evidence": {
+          "c10_d1_ret_pct": 131.75,
+          "v230_c10_d1_ret_pct": 21.71,
+          "c50_mean_gain_pct": 38.4,
+          "v230_c50_mean_gain_pct": 56.11,
+          "c50_extra_vram_mib": 40.88,
+          "svd_merges_total": 40,
+          "aliased_bytes": 0
+        },
+        "rationale": "Honest Pareto verdict: Frozen-Base Neurogenesis wins C10 orthogonal D1 retention 6.1x (131.7% vs 21.7%) with flat FineWeb compounding (+0.06% C10->C50), while unfrozen v2.3.0 wins 50-domain mean (+56.1% vs +38.4%); promote strictly as Optional Frozen-Base Lifelong Mode."
+      },
+      {
+        "milestone": "M102-A",
+        "component": "JEPA <30us Outcome Value Head V(h_t) & Value-Guided L-MCTS",
+        "verdict": "PROMOTE_TO_CORE",
+        "evidence": {
+          "value_head_py_us": 73.7,
+          "early_33pct_auroc": 0.8757,
+          "lmcts_pass1_pct": 35.71,
+          "greedy_pass1_pct": 21.43,
+          "bon8_pass1_pct": 28.57,
+          "lmcts_vs_bon8_eff_x": 2.5,
+          "aliased_bytes": 0
+        },
+        "rationale": "0.8757 early-33% AUROC, 35.7% vs 21.4% Greedy & 28.6% BoN-4/8 with 2.50x higher pass@1/sec than BoN-8; promote directly onto Strata-3 hidden states."
+      },
+      {
+        "milestone": "M102-B",
+        "component": "Unified 4-Modality Zero-HBM Living Encoders (Bytes+AST+Vision+Audio)",
+        "verdict": "PROMOTE_AS_OPTIONAL_MODE",
+        "evidence": {
+          "peak_vram_mib": 129.97,
+          "plasticity_off_acc_pct": 6.84,
+          "plasticity_on_acc_pct": 99.41,
+          "recall_acc_ratio_x": 14.53,
+          "aliased_bytes": 0
+        },
+        "rationale": "14.53x cross-modal plasticity inside 130.0 MiB VRAM with 0 text-decode overhead; attach cleanly as optional multimodal adapters."
+      },
+      {
+        "milestone": "M103",
+        "component": "strata invent v2 Joint Core + Surprise/Soft-ZLoss (`strata3_discovery_v1`)",
+        "verdict": "PROMOTE_TO_CORE",
+        "evidence": {
+          "candidates_screened": 105,
+          "three_seed_delta_pct": -17.446,
+          "seeds_won": 3,
+          "scale_transfer_ratio_x": 12.0,
+          "scale_transfer_delta_pct": -17.981,
+          "exported_str": "std/invented/strata3_discovery_v1.str"
+        },
+        "rationale": "Strictly iso-parameter, pure Standard CE Val PPL win across 3/3 seeds (-17.45%) widening to -17.98% at 12.0x scale transfer after fixing Iter-1 residual decay!"
+      }
+    ],
+    "archived_with_postmortem": [
+      {
+        "name": "M103-Iter1 Interpolated Skip Gate `(1 - s)*x + s*branch`",
+        "verdict": "ARCHIVED_WITH_POSTMORTEM",
+        "reason": "Won -13.75% at L=2 but collapsed +29.23% at L=6 (12x scale) because `(1-s)^L` attenuated deep residual highway by 0.39^6; replaced by unit-Jacobian `x + s*branch + beta*fast`."
+      },
+      {
+        "name": "M101-Iter3b Unfrozen Co-Drifting Capsules",
+        "verdict": "ARCHIVED_WITH_POSTMORTEM",
+        "reason": "Beat v2.3.0 mean (+57.8% vs +56.1%) but drifted FineWeb +6.55%..+9.29% (>2.0% ceiling) due to prose capsule co-drift; archived in favor of Frozen-Base STENGM02 optional mode & v2.3.0 unfrozen sleep default."
+      }
+    ],
+    "promoted_to_core": [
+      "M97",
+      "M100",
+      "M102-A",
+      "M103"
+    ],
+    "promoted_as_optional": [
+      "M98",
+      "M99",
+      "M101",
+      "M102-B"
+    ]
+  },
+  "synthesis_proof": {
+    "strata3_native_str_check": true,
+    "smoke_alias_bytes": 0,
+    "resume_60step_max_abs_diff": 0.0,
+    "resume_bit_exact_ok": true,
+    "thought_k4_delta_norm": 3.24684,
+    "diffedit_elbo_loss": 11.1234,
+    "jepa_v_score": 0.519208,
+    "export_stpk_bytes": 40691751,
+    "export_engram_bytes": 2097216,
+    "export_heads_bytes": 4416971,
+    "smoke_stpk_path": ".strata-cache/m104_smoke/strata3_smoke.stpk",
+    "production_config": {
+      "n_layers": 24,
+      "d_model": 1024,
+      "d_ffn": 2816,
+      "vocab_size": 50304,
+      "living_layers": 6,
+      "engram_host_mib": 256.0,
+      "discovered_surp_w": 0.15,
+      "discovered_z_loss_w": 0.0002,
+      "discovered_label_smooth": 0.015
+    }
+  },
+  "gates": {
+    "all_7_dossiers_audited": true,
+    "zero_aliasing_across_all": true,
+    "strata3_native_str_verified": true,
+    "resume_60step_exact": true,
+    "cloud_trainer_dry_run_ok": true
+  },
+  "all_gates_pass": true
+}

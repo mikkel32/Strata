@@ -370,6 +370,8 @@ if TORCH_OPS_REGISTERED:
         invent_v2_core_ptx,
         invent_v2_loss_weight_ptx,
     )
+    from . import strata3
+    from .strata3 import Strata3Config, Strata3Model
     from .profiler import (
         ProfileRegionRecord,
         RooflineProfiler,
@@ -674,4 +676,7 @@ if TORCH_OPS_REGISTERED:
         "Strata3DiscoveredLoss",
         "invent_v2_core_ptx",
         "invent_v2_loss_weight_ptx",
+        "strata3",
+        "Strata3Config",
+        "Strata3Model",
     ]

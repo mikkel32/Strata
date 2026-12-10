@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 182
+TOTAL_STEPS = 184
 
 
 def check_no_stubs() -> bool:
@@ -1789,6 +1789,36 @@ def main() -> int:
                 "assert d['phase3_scale_transfer']['winner_4x']['ppl'] < d['phase3_scale_transfer']['baseline_4x']['ppl']; "
                 "assert pathlib.Path('std/invented/strata3_discovery_v1.str').is_file(); "
                 "print('M103 OK: 3-seed=', d['winner']['delta_vs_base_pct'], '% | 12x scale=', d['phase3_scale_transfer']['delta_pct'], '%')",
+            ],
+        ),
+        (
+            f"[177/{TOTAL_STEPS}] M104 Unified Strata-3 Native .str IR Verify & Live Rust GpuGenesisHandle Parity (cos>=0.9999)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m104_strata3_synthesis",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[178/{TOTAL_STEPS}] M104 Autonomous Architectural Verdict, 60-Step Save/Resume & Cloud Trainer Dry-Run Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib; "
+                "ast.parse(pathlib.Path('python/strata_torch/strata3.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('tools/train_strata3_cloud.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('bench/m104_architecture_verdict.py').read_text(encoding='utf-8')); "
+                "d = json.loads(pathlib.Path('bench/results/m104_verdict.json').read_text(encoding='utf-8')); "
+                "assert d['all_gates_pass'] and d['synthesis_proof']['smoke_alias_bytes'] == 0; "
+                "assert d['synthesis_proof']['resume_bit_exact_ok'] and d['synthesis_proof']['strata3_native_str_check']; "
+                "assert len(d['verdict']['promoted_to_core']) >= 4 and len(d['verdict']['archived_with_postmortem']) >= 2; "
+                "print('M104 OK: CORE=', d['verdict']['promoted_to_core'], 'OPT=', d['verdict']['promoted_as_optional'])",
             ],
         ),
     ]
