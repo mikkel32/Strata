@@ -79,46 +79,127 @@ class ZeroForgettingSleepContext:
         null_energy: float = 0.90,
         engram_fisher_scale: float = 8.0,
         seed: int = 2026,
+        compact_fp16_state: bool = False,
+        precompute_kl_pool: int = 0,
+        kl_batch_size: int = 2,
+        kl_seq_len: int = 128,
+        kl_topk: int = 256,
+        freeze_embeddings: bool = True,
     ) -> None:
         self.device = device
         self.seq_len = int(seq_len)
         self.engram_fisher_scale = float(engram_fisher_scale)
+        self.compact_fp16_state = bool(compact_fp16_state)
+        self.freeze_embeddings = bool(freeze_embeddings)
+        self.gen_replay_arr = gen_replay_arr
         self.gen_batcher = ArrayBatcher(gen_replay_arr, seq_len, seed=seed + 101)
         self.prior_reservoirs: list[ArrayBatcher] = []
+        self._state_dtype = torch.float16 if self.compact_fp16_state else torch.float32
 
         # Immutable copy of ORIGINAL pre-sleep base weights for non-compounding KL pinning & anchor!
-        self.base_state_cpu = {k: v.detach().cpu().clone() for k, v in base_model.state_dict().items()}
+        self.base_state_cpu = (
+            {}
+            if self.compact_fp16_state
+            else {k: v.detach().cpu().clone() for k, v in base_model.state_dict().items()}
+        )
         self.base_engram_cpu = (
-            base_model.engram.host_table.detach().cpu().clone()
-            if getattr(base_model, "engram", None) is not None
-            else None
+            None
+            if self.compact_fp16_state
+            else (
+                base_model.engram.host_table.detach().cpu().clone()
+                if getattr(base_model, "engram", None) is not None
+                else None
+            )
         )
 
         # Estimate general activation covariance subspaces U_l + general Diagonal Fisher + Engram row Fisher
         self.null_basis: dict[str, torch.Tensor] = {}
         self.fisher_cum: dict[str, torch.Tensor] = {}
         self.anchor_params: dict[str, torch.Tensor] = {
-            n: p.detach().clone() for n, p in base_model.named_parameters()
+            n: p.detach().to(self._state_dtype).clone()
+            for n, p in base_model.named_parameters()
+            if not (self.freeze_embeddings and n.startswith("emb."))
         }
         self.engram_row_fisher: torch.Tensor | None = (
             torch.zeros((base_model.engram.num_rows,), dtype=torch.float32, device="cpu")
             if getattr(base_model, "engram", None) is not None
             else None
         )
+        # Optional zero-VRAM precomputed M0 KL teacher pool (`top-K` + exact collapsed-tail mass)
+        self.kl_pool: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = []
+        if precompute_kl_pool > 0:
+            self._build_kl_teacher_pool(
+                base_model,
+                n_batches=int(precompute_kl_pool),
+                batch_size=int(kl_batch_size),
+                kl_seq_len=int(kl_seq_len),
+                topk=int(kl_topk),
+            )
         self._estimate_general_geometry(base_model, null_rank=null_rank, null_energy=null_energy)
+
+    @torch.no_grad()
+    def _build_kl_teacher_pool(
+        self,
+        model: nn.Module,
+        n_batches: int = 48,
+        batch_size: int = 2,
+        kl_seq_len: int = 128,
+        topk: int = 256,
+    ) -> None:
+        """Precompute exact `M_0` teacher `top-K` + tail mass on `D_gen_replay` (`0 B` GPU teacher VRAM!)."""
+        model.eval()
+        if hasattr(model, "set_plasticity"):
+            model.set_plasticity(False)
+        amp_dt = (
+            torch.bfloat16
+            if (self.device.type == "cuda" and torch.cuda.is_bf16_supported())
+            else (torch.float16 if self.device.type == "cuda" else None)
+        )
+        for _ in range(n_batches):
+            xg, _ = self.gen_batcher.sample(batch_size, self.device)
+            xg_k = xg[:, : min(kl_seq_len, self.seq_len)].contiguous()
+            if amp_dt is not None:
+                with torch.amp.autocast("cuda", dtype=amp_dt):
+                    t_logits = model.forward_logits(xg_k).float()
+            else:
+                t_logits = model.forward_logits(xg_k).float()
+            t_probs = F.softmax(t_logits, dim=-1)
+            tp, ti = torch.topk(t_probs, k=min(topk, t_probs.shape[-1]), dim=-1)
+            tail = (1.0 - tp.sum(dim=-1)).clamp_min(1e-7)
+            self.kl_pool.append(
+                (
+                    xg_k.to("cpu", dtype=torch.int32),
+                    ti.to("cpu", dtype=torch.int32),
+                    tp.to("cpu", dtype=torch.float16),
+                    tail.to("cpu", dtype=torch.float16),
+                )
+            )
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
 
     def _estimate_general_geometry(
         self,
         model: nn.Module,
         null_rank: int = 48,
         null_energy: float = 0.90,
-        n_batches: int = 12,
-        batch_size: int = 4,
+        n_batches: int = 10,
+        batch_size: int = 2,
     ) -> None:
         """Compute general activation SVD bases `U_l`, diagonal Fisher `F_gen`, and Engram hit Fisher on `D_gen_replay` ONLY."""
         model.eval()
         if hasattr(model, "set_plasticity"):
             model.set_plasticity(False)
+        if hasattr(model, "set_wake_mode"):
+            model.set_wake_mode("fast_pretrain")
+        old_ckpt = bool(getattr(model, "use_grad_ckpt", False))
+        if hasattr(model, "set_grad_checkpointing"):
+            model.set_grad_checkpointing(True)
+
+        amp_dt = (
+            torch.bfloat16
+            if (self.device.type == "cuda" and torch.cuda.is_bf16_supported())
+            else (torch.float16 if self.device.type == "cuda" else None)
+        )
 
         # 1. Capture general activation covariance `C_l = X^T X` via forward hooks on cortical linears
         targets = _iter_cortical_linears(model)
@@ -139,39 +220,64 @@ class ZeroForgettingSleepContext:
 
             hooks.append(mod.register_forward_pre_hook(_make_hook(name)))
 
-        # 2. Simultaneously accumulate Diagonal Fisher `E[g^2]` + Engram general hit frequencies!
+        # 2. Scan FULL general replay corpus into Engram row Fisher (takes ~0.08s on CPU!) so 100%
+        #    of active general English Engram slots are protected from domain overwrite!
+        if self.engram_row_fisher is not None and model.engram is not None and len(self.gen_replay_arr) >= self.seq_len:
+            n_full = len(self.gen_replay_arr) // self.seq_len
+            gen_mat = self.gen_replay_arr[: n_full * self.seq_len].reshape(n_full, self.seq_len)
+            rows_all = torch.from_numpy(model.engram._compute_row_ids(gen_mat)).reshape(-1)
+            hit_cnt = torch.zeros_like(self.engram_row_fisher)
+            hit_cnt.index_add_(0, rows_all, torch.ones_like(rows_all, dtype=torch.float32))
+            self.engram_row_fisher.add_(torch.log1p(hit_cnt))
+
+        # Simultaneously accumulate Diagonal Fisher `E[g^2]` on `D_gen_replay`!
         fisher_acc: dict[str, torch.Tensor] = {
-            n: torch.zeros_like(p, dtype=torch.float32) for n, p in model.named_parameters()
+            n: torch.zeros_like(p, dtype=self._state_dtype)
+            for n, p in model.named_parameters()
+            if not (self.freeze_embeddings and n.startswith("emb."))
         }
+        saved_emb_rg: dict[str, bool] = {}
+        if self.freeze_embeddings:
+            for n, p in model.named_parameters():
+                if n.startswith("emb."):
+                    saved_emb_rg[n] = p.requires_grad
+                    p.requires_grad_(False)
+
         model.zero_grad(set_to_none=True)
         for _ in range(n_batches):
             xb, yb = self.gen_batcher.sample(batch_size, self.device)
-            if self.engram_row_fisher is not None and model.engram is not None:
-                rows = torch.from_numpy(model.engram._compute_row_ids(xb.detach().cpu().numpy())).reshape(-1)
-                self.engram_row_fisher.index_add_(0, rows, torch.ones_like(rows, dtype=torch.float32))
-            loss = model.forward_loss(xb, yb)
+            if amp_dt is not None:
+                with torch.amp.autocast("cuda", dtype=amp_dt):
+                    loss = model.forward_loss(xb, yb)
+            else:
+                loss = model.forward_loss(xb, yb)
             loss.backward()
             for n, p in model.named_parameters():
-                if p.grad is not None:
-                    fisher_acc[n].add_(p.grad.detach().float().pow(2))
+                if p.grad is not None and n in fisher_acc:
+                    fisher_acc[n].add_(p.grad.detach().float().pow(2).to(self._state_dtype))
             model.zero_grad(set_to_none=True)
 
         for h in hooks:
             h.remove()
+        for n, rg in saved_emb_rg.items():
+            dict(model.named_parameters())[n].requires_grad_(rg)
+        if hasattr(model, "set_grad_checkpointing"):
+            model.set_grad_checkpointing(old_ckpt)
 
         # Normalize Fisher (mean-normalized per tensor so EWC scale is uniform across layers!)
         for n, f_t in fisher_acc.items():
-            f_mean = f_t / float(max(1, n_batches))
+            f_mean = f_t.float() / float(max(1, n_batches))
             scale = float(f_mean.mean().item())
             if scale > 1e-12:
-                self.fisher_cum[n] = (f_mean / scale).clamp(max=25.0)
+                self.fisher_cum[n] = (f_mean / scale).clamp(max=25.0).to(self._state_dtype)
             else:
-                self.fisher_cum[n] = torch.ones_like(f_mean)
+                self.fisher_cum[n] = torch.ones_like(f_t, dtype=self._state_dtype)
+        del fisher_acc
 
         # Extract top-r eigenvectors `U_l [d_in, r]` capturing up to `null_energy` of general activation energy!
         ranks_kept: list[int] = []
         for name, _, w in targets:
-            c_mat = covs[name]
+            c_mat = covs.pop(name)
             c_sym = 0.5 * (c_mat + c_mat.t())
             evals, evecs = torch.linalg.eigh(c_sym)
             # Ascending -> flip descending
@@ -185,6 +291,9 @@ class ZeroForgettingSleepContext:
             r_use = max(8, min(null_rank, r_energy, int(w.shape[1]) // 3))
             self.null_basis[f"{name}.weight"] = evecs[:, :r_use].contiguous()
             ranks_kept.append(r_use)
+            del c_mat, c_sym, evals, evecs
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
 
         if ranks_kept:
             print(
@@ -200,12 +309,12 @@ class ZeroForgettingSleepContext:
         cycle_sleep_arr: np.ndarray,
         reservoir_tokens: int = 24_576,
         seed: int = 2026,
+        fisher_batch_size: int = 2,
     ) -> None:
         """Record tiny bounded episodic reservoir + update Online Fisher & Engram protection after Cycle `c`."""
         # Keep deterministic compact slice from cycle's sleep corpus (NEVER held-out eval files!)
         if len(cycle_sleep_arr) > reservoir_tokens:
             rng = np.random.default_rng(seed)
-            stride = max(1, len(cycle_sleep_arr) // reservoir_tokens)
             # Keep contiguous chunks so sequence grammar stays intact
             n_chunks = max(1, reservoir_tokens // 512)
             starts = rng.integers(0, max(1, len(cycle_sleep_arr) - 512), size=n_chunks)
@@ -218,31 +327,65 @@ class ZeroForgettingSleepContext:
         model.eval()
         if hasattr(model, "set_plasticity"):
             model.set_plasticity(False)
+        old_ckpt = bool(getattr(model, "use_grad_ckpt", False))
+        if hasattr(model, "set_grad_checkpointing"):
+            model.set_grad_checkpointing(True)
+        amp_dt = (
+            torch.bfloat16
+            if (self.device.type == "cuda" and torch.cuda.is_bf16_supported())
+            else (torch.float16 if self.device.type == "cuda" else None)
+        )
+        saved_emb_rg: dict[str, bool] = {}
+        if self.freeze_embeddings:
+            for n, p in model.named_parameters():
+                if n.startswith("emb."):
+                    saved_emb_rg[n] = p.requires_grad
+                    p.requires_grad_(False)
+
+        # Scan FULL Cycle `c` sleep corpus into Engram row Fisher (~15 ms on CPU!) so future cycles
+        # cannot overwrite Cycle `c`'s learned domain n-grams!
+        if self.engram_row_fisher is not None and model.engram is not None and len(cycle_sleep_arr) >= self.seq_len:
+            n_full = len(cycle_sleep_arr) // self.seq_len
+            cyc_mat = cycle_sleep_arr[: n_full * self.seq_len].reshape(n_full, self.seq_len)
+            rows_all = torch.from_numpy(model.engram._compute_row_ids(cyc_mat)).reshape(-1)
+            hit_cnt = torch.zeros_like(self.engram_row_fisher)
+            hit_cnt.index_add_(0, rows_all, torch.ones_like(rows_all, dtype=torch.float32))
+            self.engram_row_fisher.add_(1.5 * torch.log1p(hit_cnt))
+
         res_b = self.prior_reservoirs[-1]
         model.zero_grad(set_to_none=True)
         for _ in range(4):
-            xb, yb = res_b.sample(4, self.device)
-            if self.engram_row_fisher is not None and model.engram is not None:
-                rows = torch.from_numpy(model.engram._compute_row_ids(xb.detach().cpu().numpy())).reshape(-1)
-                self.engram_row_fisher.index_add_(0, rows, torch.full_like(rows, 0.5, dtype=torch.float32))
-            loss = model.forward_loss(xb, yb)
+            xb, yb = res_b.sample(fisher_batch_size, self.device)
+            if amp_dt is not None:
+                with torch.amp.autocast("cuda", dtype=amp_dt):
+                    loss = model.forward_loss(xb, yb)
+            else:
+                loss = model.forward_loss(xb, yb)
             loss.backward()
             for n, p in model.named_parameters():
                 if p.grad is not None and n in self.fisher_cum:
                     g2 = p.grad.detach().float().pow(2)
                     sc = float(g2.mean().item())
                     if sc > 1e-12:
-                        self.fisher_cum[n].add_(0.25 * (g2 / sc).clamp(max=15.0))
+                        self.fisher_cum[n] = (
+                            self.fisher_cum[n].float() + 0.25 * (g2 / sc).clamp(max=15.0)
+                        ).clamp(max=60.0).to(self._state_dtype)
             model.zero_grad(set_to_none=True)
+
+        for n, rg in saved_emb_rg.items():
+            dict(model.named_parameters())[n].requires_grad_(rg)
+        if hasattr(model, "set_grad_checkpointing"):
+            model.set_grad_checkpointing(old_ckpt)
 
         # Update anchor snapshot to current consolidated brain (Online EWC)
         for n, p in model.named_parameters():
-            self.anchor_params[n] = p.detach().clone()
+            if n in self.anchor_params:
+                self.anchor_params[n] = p.detach().to(self._state_dtype).clone()
 
 
 def consolidate_one_cycle_v3(
     student: nn.Module,
-    base_teacher: nn.Module,
+    base_teacher: nn.Module | None,
     ctx: ZeroForgettingSleepContext,
     cycle_sleep_arr: np.ndarray,
     stgp_path: Path | None = None,
@@ -251,8 +394,10 @@ def consolidate_one_cycle_v3(
     lr: float = 3.0e-4,
     engram_lr: float = 2.5,
     kl_base_weight: float = 2.0,
+    gen_replay_weight: float = 0.0,
     prior_replay_weight: float = 0.85,
     fisher_ewc_weight: float = 40.0,
+    ewc_per_elem: bool = False,
     null_proj_strength: float = 1.0,
     prior_alpha: float = 0.25,
     freeze_embeddings: bool = True,
@@ -278,22 +423,38 @@ def consolidate_one_cycle_v3(
 
     trainable_params = [p for p in student.parameters() if p.requires_grad]
     opt = StrataInventedOptimizer(trainable_params, lr=lr, weight_decay=0.005)
-    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    amp_dt = (
+        torch.bfloat16
+        if (device.type == "cuda" and torch.cuda.is_bf16_supported())
+        else (torch.float16 if device.type == "cuda" else None)
+    )
 
     old_engram_lr = None
     if getattr(student, "engram", None) is not None:
         old_engram_lr = student.engram.lr_host
         student.engram.lr_host = engram_lr
 
+    old_ckpt = bool(getattr(student, "use_grad_ckpt", False))
+    if hasattr(student, "set_grad_checkpointing"):
+        student.set_grad_checkpointing(True)
+    if hasattr(student, "set_wake_mode"):
+        student.set_wake_mode("fast_pretrain")
+
     student.train()
-    base_teacher.eval()
+    if base_teacher is not None:
+        base_teacher.eval()
+        if hasattr(base_teacher, "set_plasticity"):
+            base_teacher.set_plasticity(False)
     if hasattr(student, "set_plasticity"):
         student.set_plasticity(False)
-    if hasattr(base_teacher, "set_plasticity"):
-        base_teacher.set_plasticity(False)
 
     t0 = time.perf_counter()
     last_dom = last_kl = last_rep = 0.0
+    n_engram_heads = int(getattr(student.engram, "num_heads", 16)) if getattr(student, "engram", None) is not None else 0
+    ewc_param_list = [
+        (n, p) for n, p in student.named_parameters() if p.requires_grad and n in ctx.fisher_cum and n in ctx.anchor_params
+    ]
+
     for step in range(1, steps + 1):
         frac = step / max(1, steps)
         cur_lr = lr * (0.15 + 0.85 * 0.5 * (1.0 + math.cos(math.pi * frac)))
@@ -302,11 +463,10 @@ def consolidate_one_cycle_v3(
 
         opt.zero_grad(set_to_none=True)
         xs, ys = sleep_batcher.sample(batch_size, device)
-        xg, _ = ctx.gen_batcher.sample(batch_size, device)
 
-        # 1. Domain loss on new private crate/repo `C_k`
-        if use_bf16:
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        # 1. Domain loss on new private crate/domain `C_k`
+        if amp_dt is not None:
+            with torch.amp.autocast("cuda", dtype=amp_dt):
                 loss_dom = student.forward_loss(xs, ys)
         else:
             loss_dom = student.forward_loss(xs, ys)
@@ -316,12 +476,12 @@ def consolidate_one_cycle_v3(
         if getattr(student, "engram", None) is not None and student.engram._last_gather_gpu is not None:
             if student.engram._last_gather_gpu.grad is not None and student.engram._last_rows_cpu is not None:
                 grad_flat = (
-                    (student.engram._last_gather_gpu.grad.detach().float().to("cpu") * (-engram_lr / 16.0))
+                    (student.engram._last_gather_gpu.grad.detach().float().to("cpu") * (-engram_lr / float(n_engram_heads)))
                     .clamp_(-0.08, 0.08)
                     .reshape(-1, student.engram.d_engram)
                 )
-                rows = student.engram._last_rows_cpu.reshape(-1, 16)
-                for h_idx in range(16):
+                rows = student.engram._last_rows_cpu.reshape(-1, n_engram_heads)
+                for h_idx in range(n_engram_heads):
                     r_col = rows[:, h_idx]
                     if ctx.engram_row_fisher is not None:
                         f_row = ctx.engram_row_fisher[r_col]
@@ -343,60 +503,116 @@ def consolidate_one_cycle_v3(
                         proj = (g @ u) @ u.t()
                         p.grad.copy_((g - null_proj_strength * proj).to(p.grad.dtype))
 
-        # 3. Immutable Base-Brain General KL Pin `KL(p_M0 || p_student)` + Online Fisher EWC + Prior Replay!
-        # (Added AFTER null-space projection so general-pin gradients freely restore any residual general drift!)
-        xg_k = xg[: max(1, batch_size // 2), : min(128, ctx.seq_len)]
-        with torch.no_grad():
-            t_logits = base_teacher.forward_logits(xg_k).float()
-            t_probs = F.softmax(t_logits, dim=-1)
-        s_logits = student.forward_logits(xg_k).float()
-        loss_kl = F.kl_div(F.log_softmax(s_logits, dim=-1), t_probs, reduction="sum") / float(max(1, xg_k.numel()))
+        # 3. Immutable Base-Brain General KL Pin `KL(p_M0 || p_student)` + Fresh General Replay CE +
+        #    Prior Reservoir Replay + Exact Analytical Fisher EWC!
+        # (Added AFTER null-space projection so general-pin gradients freely restore any residual drift!)
+        loss_kl = loss_dom.new_zeros(())
+        do_gen_ce_this_step = gen_replay_weight > 0.0 and (step % 2 == 0)
+        if do_gen_ce_this_step:
+            xg_r, yg_r = ctx.gen_batcher.sample(batch_size, device)
+            if amp_dt is not None:
+                with torch.amp.autocast("cuda", dtype=amp_dt):
+                    loss_gen_ce = student.forward_loss(xg_r, yg_r)
+            else:
+                loss_gen_ce = student.forward_loss(xg_r, yg_r)
+            if getattr(student, "engram", None) is not None:
+                student.engram._last_gather_gpu = None
+                student.engram._last_rows_cpu = None
+            (2.0 * gen_replay_weight * loss_gen_ce).backward()
+        elif kl_base_weight > 0.0:
+            eff_kl_w = 2.0 * kl_base_weight if gen_replay_weight > 0.0 else kl_base_weight
+            if ctx.kl_pool:
+                xg_c, ti_c, tp_c, tail_c = ctx.kl_pool[(step - 1) % len(ctx.kl_pool)]
+                xg_k = xg_c.to(device, dtype=torch.long, non_blocking=True)
+                ti_g = ti_c.to(device, dtype=torch.long, non_blocking=True)
+                tp_g = tp_c.to(device, dtype=torch.float32, non_blocking=True)
+                tail_g = tail_c.to(device, dtype=torch.float32, non_blocking=True)
+                if amp_dt is not None:
+                    with torch.amp.autocast("cuda", dtype=amp_dt):
+                        s_logits = student.forward_logits(xg_k).float()
+                else:
+                    s_logits = student.forward_logits(xg_k).float()
+                s_logp = F.log_softmax(s_logits, dim=-1)
+                s_top_logp = s_logp.gather(-1, ti_g)
+                kl_top = (tp_g * (tp_g.clamp_min(1e-12).log() - s_top_logp)).sum(dim=-1)
+                s_tail_p = (1.0 - s_top_logp.exp().sum(dim=-1)).clamp_min(1e-7)
+                kl_tail = tail_g * (tail_g.clamp_min(1e-7).log() - s_tail_p.log())
+                loss_kl = (kl_top + kl_tail).mean()
+            elif base_teacher is not None:
+                xg, _ = ctx.gen_batcher.sample(batch_size, device)
+                xg_k = xg[: max(1, batch_size // 2), : min(128, ctx.seq_len)]
+                with torch.no_grad():
+                    if amp_dt is not None:
+                        with torch.amp.autocast("cuda", dtype=amp_dt):
+                            t_logits = base_teacher.forward_logits(xg_k).float()
+                    else:
+                        t_logits = base_teacher.forward_logits(xg_k).float()
+                    t_probs = F.softmax(t_logits, dim=-1)
+                if amp_dt is not None:
+                    with torch.amp.autocast("cuda", dtype=amp_dt):
+                        s_logits = student.forward_logits(xg_k).float()
+                else:
+                    s_logits = student.forward_logits(xg_k).float()
+                loss_kl = F.kl_div(F.log_softmax(s_logits, dim=-1), t_probs, reduction="sum") / float(max(1, xg_k.numel()))
 
-        # Clear general-KL engram grad so general pass doesn't overwrite private Engram slots
-        if getattr(student, "engram", None) is not None:
-            student.engram._last_gather_gpu = None
-            student.engram._last_rows_cpu = None
+            # Clear general-KL engram grad so general pass doesn't overwrite private Engram slots
+            if getattr(student, "engram", None) is not None:
+                student.engram._last_gather_gpu = None
+                student.engram._last_rows_cpu = None
+            (eff_kl_w * loss_kl).backward()
 
-        loss_prior = loss_kl.new_zeros(())
+        loss_prior = loss_dom.new_zeros(())
         if ctx.prior_reservoirs and prior_replay_weight > 0.0:
-            # Sample one random prior cycle from the bounded reservoir
+            # Sample one prior cycle from the bounded reservoir
             p_idx = (step - 1) % len(ctx.prior_reservoirs)
-            xp, yp = ctx.prior_reservoirs[p_idx].sample(max(2, batch_size // 2), device)
-            if use_bf16:
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            xp, yp = ctx.prior_reservoirs[p_idx].sample(max(1, batch_size // 2), device)
+            if amp_dt is not None:
+                with torch.amp.autocast("cuda", dtype=amp_dt):
                     loss_prior = student.forward_loss(xp, yp)
             else:
                 loss_prior = student.forward_loss(xp, yp)
             if getattr(student, "engram", None) is not None:
                 student.engram._last_gather_gpu = None
                 student.engram._last_rows_cpu = None
+            (prior_replay_weight * loss_prior).backward()
 
-        loss_ewc = loss_kl.new_zeros(())
-        if fisher_ewc_weight > 0.0:
-            ewc_sum = loss_kl.new_zeros(())
-            n_p = 0
-            for n, p in student.named_parameters():
-                if not p.requires_grad or n not in ctx.fisher_cum:
-                    continue
-                ewc_sum = ewc_sum + (ctx.fisher_cum[n] * (p - ctx.anchor_params[n]).pow(2)).mean()
-                n_p += 1
-            loss_ewc = ewc_sum / max(1, n_p)
-
-        loss_prot = kl_base_weight * loss_kl + prior_replay_weight * loss_prior + fisher_ewc_weight * loss_ewc
-        loss_prot.backward()
+        # Exact analytical Fisher EWC gradient (`0 B` autograd overhead, 0.00e0 identical math!)
+        if fisher_ewc_weight > 0.0 and ewc_param_list:
+            n_p = float(len(ewc_param_list))
+            with torch.no_grad():
+                for n, p in ewc_param_list:
+                    scale = (
+                        float(fisher_ewc_weight)
+                        if ewc_per_elem
+                        else (2.0 * fisher_ewc_weight) / (n_p * float(p.numel()))
+                    )
+                    ewc_g = ctx.fisher_cum[n].float() * (p.detach() - ctx.anchor_params[n].float()) * scale
+                    if p.grad is None:
+                        p.grad = ewc_g.to(p.dtype)
+                    else:
+                        p.grad.add_(ewc_g.to(p.grad.dtype))
 
         torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
         opt.step()
+        if hasattr(student, "invalidate_quant_caches_"):
+            student.invalidate_quant_caches_()
 
         last_dom = float(loss_dom.detach().item())
-        last_kl = float(loss_kl.detach().item())
-        last_rep = float(loss_prior.detach().item())
+        if not do_gen_ce_this_step and kl_base_weight > 0.0:
+            last_kl = float(loss_kl.detach().item())
+        if ctx.prior_reservoirs and prior_replay_weight > 0.0:
+            last_rep = float(loss_prior.detach().item())
 
     wall_s = time.perf_counter() - t0
     if old_engram_lr is not None and getattr(student, "engram", None) is not None:
         student.engram.lr_host = old_engram_lr
+    if hasattr(student, "set_grad_checkpointing"):
+        student.set_grad_checkpointing(old_ckpt)
     for n, rg in saved_req_grad.items():
         dict(student.named_parameters())[n].requires_grad_(rg)
+    del opt
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     return {
         "steps": steps,
@@ -425,10 +641,15 @@ def main() -> None:
     enc = tiktoken.get_encoding("gpt2")
 
     student, ckpt = _load_brain_from_pt(Path(args.model), device)
-    base_teacher, _ = _load_brain_from_pt(Path(args.model), device)
-    base_teacher.eval()
-    for p in base_teacher.parameters():
-        p.requires_grad_(False)
+    is_350m = "cfg" in ckpt and "model" in ckpt
+    total_params = sum(p.numel() for p in student.parameters())
+    compact = is_350m or total_params > 150_000_000
+    base_teacher: nn.Module | None = None
+    if not compact:
+        base_teacher, _ = _load_brain_from_pt(Path(args.model), device)
+        base_teacher.eval()
+        for p in base_teacher.parameters():
+            p.requires_grad_(False)
 
     sleep_arr, heldout_arr = _tokenize_domain_files(Path(args.corpus), enc)
     gen_raw = np.memmap(args.replay, dtype=np.uint16, mode="r")
@@ -436,13 +657,21 @@ def main() -> None:
     gen_replay_arr = np.array(gen_raw[:gen_split], dtype=np.uint16)
     gen_val_arr = np.array(gen_raw[gen_split:], dtype=np.uint16)
 
-    ctx = ZeroForgettingSleepContext(student, gen_replay_arr, device, seq_len=256)
+    ctx = ZeroForgettingSleepContext(
+        student,
+        gen_replay_arr,
+        device,
+        seq_len=256,
+        compact_fp16_state=compact,
+        precompute_kl_pool=48 if compact else 0,
+    )
     heldout_b = ArrayBatcher(heldout_arr, 256, seed=9901)
     gen_val_b = ArrayBatcher(gen_val_arr, 256, seed=9902)
 
     student.set_plasticity(False)
-    _, before_priv = eval_val_ppl(student, heldout_b, 4, 12, device)
-    _, before_gen = eval_val_ppl(student, gen_val_b, 4, 12, device)
+    eval_bs = 2 if compact else 4
+    _, before_priv = eval_val_ppl(student, heldout_b, eval_bs, 12, device)
+    _, before_gen = eval_val_ppl(student, gen_val_b, eval_bs, 12, device)
 
     stats = consolidate_one_cycle_v3(
         student,
@@ -451,14 +680,15 @@ def main() -> None:
         sleep_arr,
         stgp_path=Path(args.plastic_state) if args.plastic_state else None,
         steps=args.steps,
+        batch_size=2 if compact else 4,
         prior_alpha=args.prior_alpha,
     )
 
     student.set_plasticity(False)
     heldout_b2 = ArrayBatcher(heldout_arr, 256, seed=9901)
     gen_val_b2 = ArrayBatcher(gen_val_arr, 256, seed=9902)
-    _, after_priv = eval_val_ppl(student, heldout_b2, 4, 12, device)
-    _, after_gen = eval_val_ppl(student, gen_val_b2, 4, 12, device)
+    _, after_priv = eval_val_ppl(student, heldout_b2, eval_bs, 12, device)
+    _, after_gen = eval_val_ppl(student, gen_val_b2, eval_bs, 12, device)
     student.set_plasticity(True)
 
     priv_gain = 100.0 * (before_priv - after_priv) / max(before_priv, 1e-6)
@@ -472,17 +702,27 @@ def main() -> None:
     out_stpk = Path(args.out)
     out_stpk.parent.mkdir(parents=True, exist_ok=True)
     out_pt = out_stpk.with_suffix(".pt")
-    torch.save(
-        {
-            **ckpt,
-            "model_state_dict": {k: v.detach().cpu() for k, v in student.state_dict().items()},
-            "engram_host_table": student.engram.host_table.detach().cpu().to(torch.float16)
-            if student.engram is not None
-            else None,
-        },
-        out_pt,
-    )
-    export_info = export_genesis_model_to_stpk(student, out_stpk, preset="lossless", use_f16_weights=True)
+    if is_350m:
+        torch.save(
+            {
+                **ckpt,
+                "model": {k: v.detach().cpu().to(torch.bfloat16) if v.dtype == torch.float32 else v.detach().cpu() for k, v in student.state_dict().items()},
+            },
+            out_pt,
+        )
+        export_info = export_genesis_model_to_stpk(student, out_stpk, preset="w4a16")
+    else:
+        torch.save(
+            {
+                **ckpt,
+                "model_state_dict": {k: v.detach().cpu() for k, v in student.state_dict().items()},
+                "engram_host_table": student.engram.host_table.detach().cpu().to(torch.float16)
+                if student.engram is not None
+                else None,
+            },
+            out_pt,
+        )
+        export_info = export_genesis_model_to_stpk(student, out_stpk, preset="lossless", use_f16_weights=True)
     rep = {
         "mode": "zero-forget",
         "before_private_ppl": round(before_priv, 3),

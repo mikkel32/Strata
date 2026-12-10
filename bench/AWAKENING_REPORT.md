@@ -99,3 +99,38 @@ Streamed **262,144 continuous unseen tokens** (`crates/` Rust files + 6 syntheti
 8. **[Post-262K QA (`KestrelTelemetryCodec`, buried @ 5K)]** Prompt: `In module kestrel_telemetry.rs, KestrelTelemetryCodec sets KESTREL_RING_SLOTS to` -> OFF: `' the\n                      '` | Full ON: `'\n                       '`
 9. **[Post-262K QA (`ValkyrieShardRouter`, buried @ 50K)]** Prompt: `In valkyrie_router.rs, ValkyrieShardRouter binds VALKYRIE_EPOCH_PORT to` -> OFF: `''` | Full ON: `'\n                       '`
 10. **[Post-262K QA (`HyperionQuotaGovernor`, buried @ 100K)]** Prompt: `In hyperion_quota.rs, the slab admission function hyperion_admit_slab enforces HYPERION_BURST_CAP_MIB =` -> OFF: `' \\\n                      '` | Full ON: `' \\\n                      '`
+
+---
+
+## Milestone 94 — Orthogonal 10-Domain Zero-Forgetting Sleep Stress Test (`GENESIS-3-350M`)
+
+Closes Caveat #2 from `v2.2` by testing `strata consolidate --mode zero-forget` on our **real cloud-trained `GENESIS-3-350M` (`checkpoints/genesis3_350m_base.pt` + 256.0 MiB 0-VRAM Host Engram, `0 B` aliased)** across **10 genuinely orthogonal, mutually conflicting real-world public domains** (strictly split 70% sleep-train vs 30% unseen held-out eval, SHA-256 locked in `.strata-cache/m94_domains/manifest_v1.json`; [`bench/m94_orthogonal_10domain_sleep.py`](file:///c:/Users/mikke/Desktop/strata/bench/m94_orthogonal_10domain_sleep.py) -> [`bench/results/m94_orthogonal_10domain_sleep.json`](file:///c:/Users/mikke/Desktop/strata/bench/results/m94_orthogonal_10domain_sleep.json)):
+
+`D1` Rust (`crates/strata-{syntax,types,ir}`) -> `D2` Python (`flytech/python-codes-25k`) -> `D3` SQL (`b-mc2/sql-create-context`) -> `D4` C++ (`Evol-Instruct-Code-80k-v1`) -> `D5` Bash/Shell (`aelhalili/bash-commands-dataset`) -> `D6` SEC Legal Contracts (`coastalcph/lex_glue/ledgar`) -> `D7` PubMed Biology (`qiaojin/PubMedQA`) -> `D8` Finance (`gbharti/finance-alpaca`) -> `D9` Math & LaTeX Proofs (`EleutherAI/hendrycks_math`) -> `D10` World History (`wikimedia/wikipedia`).
+
+### Scientific Diagnosis & Iteration Refinement
+- **Iteration 1 catch:** Scanning only 5,120 FineWeb tokens into `engram_row_fisher` protected only `18,326` of `2,097,152` Engram rows (`0.87%`) on the heavily trained cloud Engram (`98.5%` nonzero), while dividing analytical EWC by `n_p * numel` (`~5e8`) suppressed EWC gradients to `1e-9` under `StrataInventedOptimizer`, causing `+16.12%` FineWeb drift by Cycle 4. Also caught missing `_increment_version` inside `StrataInventedOptimizer.step()` (`python/strata_torch/optim.py`).
+- **Iteration 2 mathematical fix (`sleep_consolidate_v3.py`):** Full-corpus 262,144-token FineWeb + per-cycle Engram `log1p` Fisher scanning (`610,717` protected general rows in `0.08 s` CPU), scale-invariant per-element analytical Fisher EWC (`0 B` autograd overhead, applied identically to `ewc_only` for an honest non-strawman baseline), `null_rank = 160` (`mean rank = 140.3`, `>= 92%` activation energy across `156` cortical layers), compact FP16 state + zero-VRAM `96`-batch precomputed `M_0` KL teacher pool alternating with fresh 262K FineWeb replay CE (`6,254.3 MiB` peak VRAM on 8 GiB RTX 2070 SUPER).
+
+### 10-Domain Scoreboard (Evaluated With Plasticity OFF, Fresh Empty Session, Zero `.stgp`)
+
+| Contender (10 Consecutive Orthogonal Domains) | Disjoint FineWeb PPL (Cumulative Drift) | Peak FineWeb Drift | Behavioral Anchor (50 HellaSwag + 50 ARC-Easy) | `D1` Rust Retention After C10 | 10-Domain Held-Out GeoMean (Gain) |
+|---|---:|---:|---:|---:|---:|
+| Base Brain Before Sleep (`genesis3_350m_base`) | `52.14` (`0.00%`) | — | `36.0%` (`38%` HS / `34%` ARC) | — | `36.95` (baseline) |
+| **1. Naive SFT** | `68.52` (`+31.40%`) | `+55.00%` (C6) | `34.0%` (`-2.00%`) | **`-10.8%`** (`13.63 -> 10.18 -> 14.00`) | `22.65` (`+38.7%`) |
+| **2. Online Fisher EWC Only** (tuned per-elem) | `53.50` (`+2.60%`) | `+4.82%` (C5) | `33.0%` (`-3.00%`) | `87.9%` (`13.63 -> 10.89 -> 11.22`) | `20.14` (`+45.5%`) |
+| **3. `GENESIS-3` (`--mode zero-forget`)** | **`52.52` (`+0.72%`)** | **`+0.72%` (flat!)** | **`36.0%` (`+0.00%`!)** (`40%` HS / `32%` ARC) | **`120.4%`** (`13.63 -> 11.54 -> 11.11`) | **`19.12` (`+48.3%` — #1!)** |
+
+- **Non-Compounding Drift Curve (`C1 -> C10`):** `+0.31% -> +0.43% -> +0.53% -> +0.45% -> +0.58% -> +0.58% -> +0.58% -> +0.59% -> +0.66% -> +0.72%` (`0.14%` total drift across the final 6 orthogonal domains!).
+- **Per-Domain Held-Out PPL (`Base -> After C10`, Plasticity OFF):** `D1_rust 13.63 -> 11.11`, `D2_python 13.81 -> 6.01`, `D3_sql 34.31 -> 4.95` (**6.9× lower**), `D4_cpp 18.76 -> 13.92`, `D5_shell 47.96 -> 5.68` (**8.4× lower**), `D6_legal 90.97 -> 54.44`, `D7_biology 65.00 -> 57.11`, `D8_finance 73.15 -> 67.53`, `D9_math_latex 26.37 -> 17.11`, `D10_history 71.47 -> 69.57`.
+- **Live `strata-serve.exe` Consolidated Export (`checkpoints/genesis3_350m_sleep10.stpk`, `201.70 MiB` + `256.0 MiB` Engram, `356.5 MiB` GPU VRAM) — Unedited Verbatim Before vs After Cycle 10 (Plasticity OFF):**
+  - **`D3` SQL (`SELECT MAX(`):**
+    - Before Sleep: `emp_id INT, employee_id INT, employee_id INT, employee_id INT, employee_id INT...` (degenerate DDL repetition loop)
+    - **After Cycle 10 (7 conflicting domains later, Plasticity OFF):** `emp_id) FROM employee_details GROUP BY salary_id;`
+  - **`D3` SQL (`SELECT `):**
+    - Before Sleep: `'                                                '` (greedy space loop)
+    - **After Cycle 10 (Plasticity OFF):** ` salary FROM employee_details WHERE voucher_id = "M" THEN voucher_id IN (SELECT salary FROM employee_details WHERE voucher_id = "M") ORDER BY voucher_id;`
+  - **`D1` Rust (`pub fn verify_tensor_ir(module: &IrModule) -> Result<`):**
+    - Before Sleep: `>\n                                      `
+    - **After Cycle 10 (9 conflicting domains later, Plasticity OFF):** `str>\npub method:\n...`
+- **All M94 Hard Gates PASSED:** `fineweb_drift_le_2_5pct (+0.72% <= 2.5%)`, `behavioral_anchor_reg_le_1_5pct (+0.00% >= -1.5%)`, `d1_retention_ge_85pct (120.4% >= 85%)`, `mean_10domain_gain_ge_35pct (+48.3% >= 35%)`, `aliased_bytes == 0 B`.

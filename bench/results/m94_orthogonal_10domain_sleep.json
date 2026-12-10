@@ -1,0 +1,525 @@
+{
+  "milestone": "M94",
+  "model": "genesis3_350m_base.pt",
+  "aliased_bytes": 0,
+  "steps_per_cycle": 38,
+  "hyperparams": {
+    "lr": 0.00021,
+    "engram_lr": 9.0,
+    "kl_base_weight": 2.2,
+    "prior_replay_weight": 1.5,
+    "fisher_ewc_weight": 0.06
+  },
+  "domain_manifest": {
+    "version": 1,
+    "domains": {
+      "D1_rust": {
+        "label": "Rust Systems (Strata Compiler)",
+        "docs_total": 36,
+        "train_tokens": 48000,
+        "eval_tokens": 16000,
+        "train_sha256": "bad39743474155cd",
+        "eval_sha256": "bbe14ec52fe367b7"
+      },
+      "D2_python": {
+        "label": "Python Code (flytech/python-codes-25k)",
+        "docs_total": 160,
+        "train_tokens": 11618,
+        "eval_tokens": 3833,
+        "train_sha256": "7b822edea03680fa",
+        "eval_sha256": "26eacff93df996d6"
+      },
+      "D3_sql": {
+        "label": "SQL Schemas & Queries (sql-create-context)",
+        "docs_total": 450,
+        "train_tokens": 24711,
+        "eval_tokens": 11267,
+        "train_sha256": "eb5f0f6ddd2fd961",
+        "eval_sha256": "8214c03999bdf38a"
+      },
+      "D4_cpp": {
+        "label": "C++ Systems (Evol-Instruct-Code C++)",
+        "docs_total": 73,
+        "train_tokens": 48000,
+        "eval_tokens": 16000,
+        "train_sha256": "b6c7f859b16bc2a2",
+        "eval_sha256": "a2f19cb0b8f4cbc2"
+      },
+      "D5_shell": {
+        "label": "Shell / Bash DevOps (bash-commands)",
+        "docs_total": 450,
+        "train_tokens": 9722,
+        "eval_tokens": 4102,
+        "train_sha256": "8f46b4eeb1f5e6c2",
+        "eval_sha256": "3e364d9475d9430b"
+      },
+      "D6_legal": {
+        "label": "SEC Legal Contracts (lex_glue/ledgar)",
+        "docs_total": 240,
+        "train_tokens": 26437,
+        "eval_tokens": 11137,
+        "train_sha256": "e447ab0a5779eb5b",
+        "eval_sha256": "262bb59a98b15389"
+      },
+      "D7_biology": {
+        "label": "Biomedical Abstracts (PubMedQA)",
+        "docs_total": 120,
+        "train_tokens": 35275,
+        "eval_tokens": 14414,
+        "train_sha256": "f496fbd5430fed96",
+        "eval_sha256": "ccf6cad3d217337f"
+      },
+      "D8_finance": {
+        "label": "Finance & Accounting (finance-alpaca)",
+        "docs_total": 220,
+        "train_tokens": 41944,
+        "eval_tokens": 14998,
+        "train_sha256": "79ae2e4cbe9c2339",
+        "eval_sha256": "d2303116244d8981"
+      },
+      "D9_math_latex": {
+        "label": "Math & LaTeX Proofs (hendrycks_math)",
+        "docs_total": 180,
+        "train_tokens": 29134,
+        "eval_tokens": 12377,
+        "train_sha256": "49a9d243ea6e3779",
+        "eval_sha256": "3ae9e8aa43c1a33f"
+      },
+      "D10_history": {
+        "label": "World History & Encyclopedia (Wikipedia)",
+        "docs_total": 36,
+        "train_tokens": 25968,
+        "eval_tokens": 11606,
+        "train_sha256": "3f33746659ae591e",
+        "eval_sha256": "b271338835ef8971"
+      }
+    }
+  },
+  "baseline_before_sleep": {
+    "fineweb_ppl": 52.142,
+    "mean_10domain_ppl": 36.946,
+    "per_domain_ppl": {
+      "D1_rust": 13.631,
+      "D2_python": 13.811,
+      "D3_sql": 34.312,
+      "D4_cpp": 18.764,
+      "D5_shell": 47.958,
+      "D6_legal": 90.965,
+      "D7_biology": 64.998,
+      "D8_finance": 73.151,
+      "D9_math_latex": 26.374,
+      "D10_history": 71.465
+    },
+    "behavioral_anchor": {
+      "hellaswag_n": 50,
+      "hellaswag_acc_norm_pct": 38.0,
+      "arc_easy_n": 50,
+      "arc_easy_acc_pct": 34.0,
+      "combined_anchor_pct": 36.0
+    }
+  },
+  "contenders": {
+    "naive_sft": {
+      "mode": "naive_sft",
+      "wall_s": 227.72,
+      "final_gen_ppl": 68.517,
+      "cumulative_gen_drift_pct": 31.4,
+      "behavioral_anchor_after": {
+        "hellaswag_n": 50,
+        "hellaswag_acc_norm_pct": 34.0,
+        "arc_easy_n": 50,
+        "arc_easy_acc_pct": 34.0,
+        "combined_anchor_pct": 34.0
+      },
+      "behavioral_anchor_delta_pct": -2.0,
+      "d1_base_ppl": 13.631,
+      "d1_after_c1_ppl": 10.18,
+      "d1_after_c10_ppl": 14.002,
+      "d1_retention_pct": -10.75,
+      "mean_10domain_base_ppl": 36.946,
+      "mean_10domain_final_ppl": 22.651,
+      "mean_10domain_gain_pct": 38.69,
+      "per_domain_final_ppl": {
+        "D1_rust": 14.002,
+        "D2_python": 10.781,
+        "D3_sql": 7.115,
+        "D4_cpp": 16.95,
+        "D5_shell": 5.077,
+        "D6_legal": 57.169,
+        "D7_biology": 73.253,
+        "D8_finance": 80.111,
+        "D9_math_latex": 14.736,
+        "D10_history": 77.793
+      },
+      "history": [
+        {
+          "cycle": 1,
+          "domain": "D1_rust",
+          "gen_ppl": 56.322,
+          "gen_drift_pct": 8.02,
+          "d1_ppl": 10.18,
+          "cur_domain_ppl": 10.18
+        },
+        {
+          "cycle": 2,
+          "domain": "D2_python",
+          "gen_ppl": 60.041,
+          "gen_drift_pct": 15.15,
+          "d1_ppl": 12.698,
+          "cur_domain_ppl": 6.164
+        },
+        {
+          "cycle": 3,
+          "domain": "D3_sql",
+          "gen_ppl": 67.291,
+          "gen_drift_pct": 29.05,
+          "d1_ppl": 14.875,
+          "cur_domain_ppl": 4.088
+        },
+        {
+          "cycle": 4,
+          "domain": "D4_cpp",
+          "gen_ppl": 65.389,
+          "gen_drift_pct": 25.41,
+          "d1_ppl": 12.739,
+          "cur_domain_ppl": 11.73
+        },
+        {
+          "cycle": 5,
+          "domain": "D5_shell",
+          "gen_ppl": 79.294,
+          "gen_drift_pct": 52.07,
+          "d1_ppl": 15.757,
+          "cur_domain_ppl": 3.505
+        },
+        {
+          "cycle": 6,
+          "domain": "D6_legal",
+          "gen_ppl": 80.818,
+          "gen_drift_pct": 55.0,
+          "d1_ppl": 15.466,
+          "cur_domain_ppl": 42.738
+        },
+        {
+          "cycle": 7,
+          "domain": "D7_biology",
+          "gen_ppl": 70.101,
+          "gen_drift_pct": 34.44,
+          "d1_ppl": 14.569,
+          "cur_domain_ppl": 58.929
+        },
+        {
+          "cycle": 8,
+          "domain": "D8_finance",
+          "gen_ppl": 66.272,
+          "gen_drift_pct": 27.1,
+          "d1_ppl": 14.509,
+          "cur_domain_ppl": 68.455
+        },
+        {
+          "cycle": 9,
+          "domain": "D9_math_latex",
+          "gen_ppl": 71.019,
+          "gen_drift_pct": 36.2,
+          "d1_ppl": 13.703,
+          "cur_domain_ppl": 13.26
+        },
+        {
+          "cycle": 10,
+          "domain": "D10_history",
+          "gen_ppl": 68.517,
+          "gen_drift_pct": 31.4,
+          "d1_ppl": 14.002,
+          "cur_domain_ppl": 77.793
+        }
+      ]
+    },
+    "ewc_only": {
+      "mode": "ewc_only",
+      "wall_s": 265.17,
+      "final_gen_ppl": 53.499,
+      "cumulative_gen_drift_pct": 2.6,
+      "behavioral_anchor_after": {
+        "hellaswag_n": 50,
+        "hellaswag_acc_norm_pct": 34.0,
+        "arc_easy_n": 50,
+        "arc_easy_acc_pct": 32.0,
+        "combined_anchor_pct": 33.0
+      },
+      "behavioral_anchor_delta_pct": -3.0,
+      "d1_base_ppl": 13.631,
+      "d1_after_c1_ppl": 10.889,
+      "d1_after_c10_ppl": 11.222,
+      "d1_retention_pct": 87.86,
+      "mean_10domain_base_ppl": 36.946,
+      "mean_10domain_final_ppl": 20.144,
+      "mean_10domain_gain_pct": 45.48,
+      "per_domain_final_ppl": {
+        "D1_rust": 11.222,
+        "D2_python": 7.238,
+        "D3_sql": 6.108,
+        "D4_cpp": 15.658,
+        "D5_shell": 6.448,
+        "D6_legal": 55.45,
+        "D7_biology": 57.317,
+        "D8_finance": 65.345,
+        "D9_math_latex": 15.683,
+        "D10_history": 67.424
+      },
+      "history": [
+        {
+          "cycle": 1,
+          "domain": "D1_rust",
+          "gen_ppl": 52.642,
+          "gen_drift_pct": 0.96,
+          "d1_ppl": 10.889,
+          "cur_domain_ppl": 10.889
+        },
+        {
+          "cycle": 2,
+          "domain": "D2_python",
+          "gen_ppl": 53.174,
+          "gen_drift_pct": 1.98,
+          "d1_ppl": 11.161,
+          "cur_domain_ppl": 5.96
+        },
+        {
+          "cycle": 3,
+          "domain": "D3_sql",
+          "gen_ppl": 53.887,
+          "gen_drift_pct": 3.35,
+          "d1_ppl": 11.411,
+          "cur_domain_ppl": 5.631
+        },
+        {
+          "cycle": 4,
+          "domain": "D4_cpp",
+          "gen_ppl": 53.767,
+          "gen_drift_pct": 3.12,
+          "d1_ppl": 11.261,
+          "cur_domain_ppl": 15.191
+        },
+        {
+          "cycle": 5,
+          "domain": "D5_shell",
+          "gen_ppl": 54.653,
+          "gen_drift_pct": 4.82,
+          "d1_ppl": 11.602,
+          "cur_domain_ppl": 6.1
+        },
+        {
+          "cycle": 6,
+          "domain": "D6_legal",
+          "gen_ppl": 54.544,
+          "gen_drift_pct": 4.61,
+          "d1_ppl": 11.6,
+          "cur_domain_ppl": 53.946
+        },
+        {
+          "cycle": 7,
+          "domain": "D7_biology",
+          "gen_ppl": 53.889,
+          "gen_drift_pct": 3.35,
+          "d1_ppl": 11.446,
+          "cur_domain_ppl": 56.427
+        },
+        {
+          "cycle": 8,
+          "domain": "D8_finance",
+          "gen_ppl": 53.653,
+          "gen_drift_pct": 2.9,
+          "d1_ppl": 11.383,
+          "cur_domain_ppl": 65.219
+        },
+        {
+          "cycle": 9,
+          "domain": "D9_math_latex",
+          "gen_ppl": 53.656,
+          "gen_drift_pct": 2.9,
+          "d1_ppl": 11.279,
+          "cur_domain_ppl": 15.521
+        },
+        {
+          "cycle": 10,
+          "domain": "D10_history",
+          "gen_ppl": 53.499,
+          "gen_drift_pct": 2.6,
+          "d1_ppl": 11.222,
+          "cur_domain_ppl": 67.424
+        }
+      ]
+    },
+    "genesis3_zero_forget": {
+      "mode": "genesis3_zero_forget",
+      "wall_s": 804.49,
+      "peak_vram_mib": 6254.3,
+      "final_gen_ppl": 52.519,
+      "cumulative_gen_drift_pct": 0.72,
+      "behavioral_anchor_after": {
+        "hellaswag_n": 50,
+        "hellaswag_acc_norm_pct": 40.0,
+        "arc_easy_n": 50,
+        "arc_easy_acc_pct": 32.0,
+        "combined_anchor_pct": 36.0
+      },
+      "behavioral_anchor_delta_pct": 0.0,
+      "d1_base_ppl": 13.631,
+      "d1_after_c1_ppl": 11.535,
+      "d1_after_c10_ppl": 11.107,
+      "d1_retention_pct": 120.42,
+      "mean_10domain_base_ppl": 36.946,
+      "mean_10domain_final_ppl": 19.117,
+      "mean_10domain_gain_pct": 48.26,
+      "per_domain_final_ppl": {
+        "D1_rust": 11.107,
+        "D2_python": 6.007,
+        "D3_sql": 4.947,
+        "D4_cpp": 13.922,
+        "D5_shell": 5.677,
+        "D6_legal": 54.437,
+        "D7_biology": 57.11,
+        "D8_finance": 67.533,
+        "D9_math_latex": 17.106,
+        "D10_history": 69.568
+      },
+      "history": [
+        {
+          "cycle": 1,
+          "domain": "D1_rust",
+          "gen_ppl": 52.305,
+          "gen_drift_pct": 0.31,
+          "d1_ppl": 11.535,
+          "cur_domain_ppl": 11.535,
+          "kl_base": 0.0135,
+          "wall_s": 44.46
+        },
+        {
+          "cycle": 2,
+          "domain": "D2_python",
+          "gen_ppl": 52.365,
+          "gen_drift_pct": 0.43,
+          "d1_ppl": 11.24,
+          "cur_domain_ppl": 6.263,
+          "kl_base": 0.0142,
+          "wall_s": 42.0
+        },
+        {
+          "cycle": 3,
+          "domain": "D3_sql",
+          "gen_ppl": 52.416,
+          "gen_drift_pct": 0.53,
+          "d1_ppl": 11.209,
+          "cur_domain_ppl": 7.149,
+          "kl_base": 0.0119,
+          "wall_s": 75.36
+        },
+        {
+          "cycle": 4,
+          "domain": "D4_cpp",
+          "gen_ppl": 52.375,
+          "gen_drift_pct": 0.45,
+          "d1_ppl": 11.186,
+          "cur_domain_ppl": 16.232,
+          "kl_base": 0.0103,
+          "wall_s": 112.64
+        },
+        {
+          "cycle": 5,
+          "domain": "D5_shell",
+          "gen_ppl": 52.443,
+          "gen_drift_pct": 0.58,
+          "d1_ppl": 11.189,
+          "cur_domain_ppl": 6.724,
+          "kl_base": 0.0117,
+          "wall_s": 89.89
+        },
+        {
+          "cycle": 6,
+          "domain": "D6_legal",
+          "gen_ppl": 52.443,
+          "gen_drift_pct": 0.58,
+          "d1_ppl": 11.271,
+          "cur_domain_ppl": 60.364,
+          "kl_base": 0.0109,
+          "wall_s": 66.0
+        },
+        {
+          "cycle": 7,
+          "domain": "D7_biology",
+          "gen_ppl": 52.443,
+          "gen_drift_pct": 0.58,
+          "d1_ppl": 11.079,
+          "cur_domain_ppl": 60.053,
+          "kl_base": 0.012,
+          "wall_s": 60.89
+        },
+        {
+          "cycle": 8,
+          "domain": "D8_finance",
+          "gen_ppl": 52.451,
+          "gen_drift_pct": 0.59,
+          "d1_ppl": 11.121,
+          "cur_domain_ppl": 69.872,
+          "kl_base": 0.0129,
+          "wall_s": 79.15
+        },
+        {
+          "cycle": 9,
+          "domain": "D9_math_latex",
+          "gen_ppl": 52.488,
+          "gen_drift_pct": 0.66,
+          "d1_ppl": 11.107,
+          "cur_domain_ppl": 17.494,
+          "kl_base": 0.0139,
+          "wall_s": 49.74
+        },
+        {
+          "cycle": 10,
+          "domain": "D10_history",
+          "gen_ppl": 52.519,
+          "gen_drift_pct": 0.72,
+          "d1_ppl": 11.107,
+          "cur_domain_ppl": 69.568,
+          "kl_base": 0.0163,
+          "wall_s": 53.69
+        }
+      ],
+      "export": {
+        "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_350m_sleep10.stpk",
+        "stpk_mib": 201.7,
+        "engram_mib": 256.0
+      }
+    }
+  },
+  "verbatim_before_after": {
+    "D1_rust": {
+      "prompt": "// FILE: crates/strata-ir/src/verify.rs\npub fn verify_tensor_ir(module: &IrModule) -> Result<(), ",
+      "before_sleep": "                                                        ",
+      "after_cycle_10": "                                                        "
+    },
+    "D3_sql": {
+      "prompt": "-- Schema:\nCREATE TABLE employees (emp_id INT, department VARCHAR, salary INT);\n-- Question: What is the highest salary in the engineering department?\nSELECT ",
+      "before_sleep": "                                                ",
+      "after_cycle_10": " salary FROM employee_details WHERE voucher_id = \"M\" THEN voucher_id IN (SELECT salary FROM employee_details WHERE voucher_id = \"M\") ORDER BY voucher_id;"
+    }
+  },
+  "gates": {
+    "fineweb_drift_le_2_5pct": true,
+    "behavioral_anchor_reg_le_1_5pct": true,
+    "d1_retention_ge_85pct": true,
+    "mean_10domain_gain_ge_35pct": true,
+    "aliased_bytes_zero": true
+  },
+  "live_server_before_after": {
+    "before_sleep": {
+      "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 356.5 MiB VRAM, 256.0 MiB 0-VRAM Engram)",
+      "D1_rust_clean": ">\n                                      ",
+      "D3_sql_clean": "emp_id INT, employee_id INT, employee_id INT, employee_id INT, employee_id INT, employee_id INT, employee_id INT, employee_id INT,"
+    },
+    "after_cycle_10": {
+      "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 356.5 MiB VRAM, 256.0 MiB 0-VRAM Engram)",
+      "D1_rust_clean": "str>\npub method:\n                                 ",
+      "D3_sql_clean": "emp_id) FROM employee_details GROUP BY salary_id;"
+    }
+  }
+}

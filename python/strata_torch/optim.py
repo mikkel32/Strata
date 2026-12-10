@@ -1268,6 +1268,14 @@ class StrataInventedOptimizer(Optimizer):
             ),
             "strata_py_multi_invented_opt_step",
         )
+        # Multi-tensor C FFI mutates `p.data_ptr()` directly without bumping PyTorch's `_version`,
+        # so bump parameter versions on CPU (0 GPU overhead) to invalidate `_version`-keyed caches!
+        inc_ver = getattr(torch._C, "_increment_version", None)
+        if inc_ver is not None:
+            inc_ver(self._mt_params)
+        else:
+            for p in self._mt_params:
+                p.detach().view(-1)[:0].zero_()
         for mod in self._dirty_modules:
             mod.mark_dirty()
         return loss

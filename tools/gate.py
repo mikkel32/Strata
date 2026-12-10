@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 166
+TOTAL_STEPS = 167
 
 
 def check_no_stubs() -> bool:
@@ -1534,6 +1534,22 @@ def main() -> int:
                 "p = pathlib.Path('checkpoints/genesis3_350m_chat.pt'); "
                 "sys.exit(0 if not p.is_file() else subprocess.call([sys.argv[1], 'bench/m92_export_and_verify.py']))",
                 torch_python,
+            ],
+        ),
+        (
+            f"[161/{TOTAL_STEPS}] M94 Orthogonal 10-Domain Zero-Forgetting Sleep Receipt & Gate Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib; "
+                "ast.parse(pathlib.Path('bench/m94_orthogonal_10domain_sleep.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('python/strata_torch/sleep_consolidate_v3.py').read_text(encoding='utf-8')); "
+                "d = json.loads(pathlib.Path('bench/results/m94_orthogonal_10domain_sleep.json').read_text(encoding='utf-8')); "
+                "assert all(d['gates'].values()), f'M94 gate failed: {d[\"gates\"]}'; "
+                "assert d['aliased_bytes'] == 0; "
+                "g3 = d['contenders']['genesis3_zero_forget']; "
+                "assert g3['cumulative_gen_drift_pct'] <= 2.5 and g3['d1_retention_pct'] >= 85.0 and g3['mean_10domain_gain_pct'] >= 35.0; "
+                "print('M94 OK:', g3['cumulative_gen_drift_pct'], g3['d1_retention_pct'], g3['mean_10domain_gain_pct'])",
             ],
         ),
     ]

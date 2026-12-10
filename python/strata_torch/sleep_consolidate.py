@@ -46,7 +46,28 @@ from strata_torch.stpk_export import (  # noqa: E402
 
 
 def _load_brain_from_pt(pt_path: Path, device: torch.device) -> tuple[Any, dict[str, Any]]:
-    ckpt = torch.load(pt_path, map_location=device, weights_only=False)
+    ckpt = torch.load(pt_path, map_location="cpu", weights_only=False)
+    # Support `GENESIS-3-350M` checkpoints (`cfg` + `model` + optional `.engram` sidecar)
+    if "cfg" in ckpt and "model" in ckpt:
+        from strata_torch.genesis3_350m import Genesis3Config350M, Genesis3Model350M
+
+        cfg_350m = Genesis3Config350M(**ckpt["cfg"])
+        model = Genesis3Model350M(cfg_350m)
+        sd = {k: v.float() if v.dtype == torch.bfloat16 else v for k, v in ckpt["model"].items()}
+        model.load_state_dict(sd, strict=True)
+        engram_path = pt_path.with_suffix(".engram")
+        if model.engram is not None:
+            if ckpt.get("engram_host_table") is not None:
+                model.engram.host_table.copy_(ckpt["engram_host_table"].float().cpu())
+            elif engram_path.is_file():
+                with engram_path.open("rb") as f:
+                    f.read(64)
+                    raw = np.frombuffer(f.read(), dtype=np.float16).reshape(
+                        model.engram.num_rows, model.engram.d_engram
+                    )
+                    model.engram.host_table.copy_(torch.from_numpy(raw.astype(np.float32)))
+        return model.to(device), ckpt
+
     cfg = ckpt["config"]
     arch = str(ckpt.get("arch", cfg.get("arch", "genesis1")))
     engram_rows = int(ckpt.get("engram_rows", 0))
