@@ -11,12 +11,14 @@
 //!   `/metrics`, and `/health`.
 
 pub mod architectures;
+pub mod ast_graph;
 pub mod cross_spec;
 pub mod diffedit;
 pub mod disagg;
 pub mod engine;
 pub mod grammar;
 pub mod http;
+pub mod latent_mcts;
 pub mod lora;
 pub mod multimodal;
 pub mod prefix_cache;

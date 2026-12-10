@@ -1,0 +1,96 @@
+{
+  "milestone": "M102",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "wall_s": 95.11,
+  "gradchecks": {
+    "jepa_vicreg_gradcheck": true,
+    "mm_audio_gradcheck": true,
+    "mm_vision_u8_gradcheck": true,
+    "mm_ast_pool_gradcheck": true
+  },
+  "jepa_lmcts": {
+    "alias_350m": {
+      "num_params": 312,
+      "unique_bytes": 1322193024,
+      "aliased_bytes": 0
+    },
+    "split_info": {
+      "train_tasks": 36,
+      "eval_tasks": 28,
+      "sha256_overlap": 0
+    },
+    "train_trajectories": 288,
+    "eval_trajectories": 224,
+    "value_head_median_us": 73.7,
+    "value_head_parity_err": 1e-08,
+    "early_33pct_auroc": 0.8757,
+    "final_auroc": 0.6262,
+    "greedy_b1": {
+      "pass_at_1_pct": 21.43,
+      "passed": 6,
+      "tok_steps": 252,
+      "iso_budget_pass_per_sec": 2.42
+    },
+    "best_of_4_iso": {
+      "pass_at_1_pct": 28.57,
+      "passed": 8,
+      "tok_steps": 1008,
+      "pass_per_sec": 3.23
+    },
+    "best_of_8": {
+      "pass_at_1_pct": 28.57,
+      "passed": 8,
+      "tok_steps": 2016,
+      "pass_per_sec": 1.61
+    },
+    "lmcts_value_pruned": {
+      "pass_at_1_pct": 35.71,
+      "passed": 10,
+      "tok_steps": 1008,
+      "pass_per_sec": 4.03
+    }
+  },
+  "multimodal_4mod": {
+    "alias_mm": {
+      "tensors": 86,
+      "unique_bytes": 16236224,
+      "aliased_bytes": 0
+    },
+    "modalities": [
+      "bytes_m98",
+      "vision_uint8_m102",
+      "audio_1d_m102",
+      "rust_ast_csr_m102"
+    ],
+    "train_rust_files": 17,
+    "eval_rust_files_disjoint": 9,
+    "peak_vram_mib": 129.97,
+    "train_s": 19.59,
+    "ablation": {
+      "plasticity_off": {
+        "recall_acc_pct": 6.84,
+        "mean_nll": 5.4122,
+        "ppl": 224.129
+      },
+      "plasticity_on": {
+        "recall_acc_pct": 99.41,
+        "mean_nll": 0.0299,
+        "ppl": 1.03
+      }
+    },
+    "recall_acc_ratio_x": 14.53,
+    "ppl_improvement_x": 217.6
+  },
+  "gates": {
+    "all_gradchecks_pass": true,
+    "anti_aliasing_zero": true,
+    "sha256_disjoint_zero": true,
+    "value_head_lt_80us": true,
+    "early_auroc_ge_0_75": true,
+    "lmcts_beats_greedy_and_bon_pass1": true,
+    "lmcts_beats_iso_compute_pass_per_sec": true,
+    "multimodal_vram_lt_700mib": true,
+    "multimodal_plasticity_ge_2x": true
+  },
+  "all_gates_pass": true
+}

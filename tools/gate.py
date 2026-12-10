@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 178
+TOTAL_STEPS = 180
 
 
 def check_no_stubs() -> bool:
@@ -1727,6 +1727,37 @@ def main() -> int:
                 "assert c50['extra_vram_mib'] <= 64.0 and c50['svd_merges_total'] >= 1 and c50['elastic_engram_banks'] == 50; "
                 "assert c10['d1_retention_pct'] >= 100.0 and c50['d1_retention_pct'] >= 85.0; "
                 "print('M101 OK (Pareto Audited): C10 D1 ret=', c10['d1_retention_pct'], 'C50 VRAM=+', c50['extra_vram_mib'], 'MiB, merges=', c50['svd_merges_total'])",
+            ],
+        ),
+        (
+            f"[173/{TOTAL_STEPS}] M102 JEPA VICReg + <80us Value Head, Rust AST CSR, L-MCTS & 4-Modality 8-Arch 0-Spill CUBINs",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m102_jepa_multimodal",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[174/{TOTAL_STEPS}] M102 JEPA Early-33% AUROC, L-MCTS Iso-Compute Win & 4-Modality Living Spine Receipt Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib; "
+                "ast.parse(pathlib.Path('python/strata_torch/jepa_world.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('python/strata_torch/multimodal_v3.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('bench/m102_jepa_multimodal_crucible.py').read_text(encoding='utf-8')); "
+                "d = json.loads(pathlib.Path('bench/results/m102_jepa_multimodal.json').read_text(encoding='utf-8')); "
+                "assert d['all_gates_pass'] and all(d['gradchecks'].values()); "
+                "assert d['jepa_lmcts']['early_33pct_auroc'] >= 0.75 and d['jepa_lmcts']['value_head_median_us'] < 80.0; "
+                "assert d['jepa_lmcts']['lmcts_value_pruned']['pass_per_sec'] > d['jepa_lmcts']['best_of_8']['pass_per_sec']; "
+                "assert d['multimodal_4mod']['peak_vram_mib'] < 700.0 and d['multimodal_4mod']['recall_acc_ratio_x'] >= 2.0; "
+                "print('M102 OK: AUROC=', d['jepa_lmcts']['early_33pct_auroc'], 'L-MCTS=', d['jepa_lmcts']['lmcts_value_pruned']['pass_at_1_pct'], '% | 4Mod gain=', d['multimodal_4mod']['recall_acc_ratio_x'], 'x')",
             ],
         ),
     ]

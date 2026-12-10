@@ -349,6 +349,20 @@ if TORCH_OPS_REGISTERED:
         neuro_capsule_fuse,
         neuro_route_fwd,
     )
+    from . import jepa_world, multimodal_v3
+    from .jepa_world import (
+        StrataJepaWorldModel,
+        compute_auroc,
+        jepa_value_head_ptx,
+        jepa_vicreg_loss,
+    )
+    from .multimodal_v3 import (
+        StrataMultimodalSpineV3,
+        mm_ast_pool,
+        mm_audio_patch,
+        mm_vision_patch_u8,
+        parse_rust_ast_graph_py,
+    )
     from .profiler import (
         ProfileRegionRecord,
         RooflineProfiler,
@@ -637,4 +651,15 @@ if TORCH_OPS_REGISTERED:
         "ElasticEngramV2",
         "neuro_capsule_fuse",
         "neuro_route_fwd",
+        "jepa_world",
+        "multimodal_v3",
+        "StrataJepaWorldModel",
+        "compute_auroc",
+        "jepa_value_head_ptx",
+        "jepa_vicreg_loss",
+        "StrataMultimodalSpineV3",
+        "mm_ast_pool",
+        "mm_audio_patch",
+        "mm_vision_patch_u8",
+        "parse_rust_ast_graph_py",
     ]

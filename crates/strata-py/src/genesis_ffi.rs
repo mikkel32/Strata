@@ -2078,3 +2078,276 @@ pub unsafe extern "C" fn strata_py_neuro_capsule_fuse_bwd(
         res.map_err(|e| e.to_string())
     })
 }
+
+/// M102 JEPA + VICReg Invariance & Variance Floor Forward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_jepa_vicreg_fwd(
+    pred: u64,
+    target: u64,
+    mean_out: u64,
+    std_out: u64,
+    loss_out: u64,
+    n_rows: u32,
+    d_dim: u32,
+    var_gamma: f32,
+    inv_w: f32,
+    var_w: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bp = unsafe { s.borrow_device_ptr(pred, 1) };
+        let bt = unsafe { s.borrow_device_ptr(target, 1) };
+        let bm = unsafe { s.borrow_device_ptr(mean_out, 1) };
+        let bs = unsafe { s.borrow_device_ptr(std_out, 1) };
+        let bl = unsafe { s.borrow_device_ptr(loss_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.jepa_vicreg_fwd_async(
+            &bp, &bt, &bm, &bs, &bl, n_rows, d_dim, var_gamma, inv_w, var_w,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M102 JEPA + VICReg Exact Analytical Backward (`d_pred`).
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_jepa_vicreg_bwd(
+    pred: u64,
+    target: u64,
+    mean_in: u64,
+    std_in: u64,
+    d_pred: u64,
+    n_rows: u32,
+    d_dim: u32,
+    var_gamma: f32,
+    inv_w: f32,
+    var_w: f32,
+    grad_scale: f32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bp = unsafe { s.borrow_device_ptr(pred, 1) };
+        let bt = unsafe { s.borrow_device_ptr(target, 1) };
+        let bm = unsafe { s.borrow_device_ptr(mean_in, 1) };
+        let bs = unsafe { s.borrow_device_ptr(std_in, 1) };
+        let bdp = unsafe { s.borrow_device_ptr(d_pred, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st.kernels.jepa_vicreg_bwd_async(
+            &bp, &bt, &bm, &bs, &bdp, n_rows, d_dim, var_gamma, inv_w, var_w, grad_scale,
+        );
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M102 Single-CTA `< 25 us` Outcome Value Head `V(h_t)` Forward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_jepa_value_head_fwd(
+    h: u64,
+    w1: u64,
+    b1: u64,
+    w2: u64,
+    b2: u64,
+    v_out: u64,
+    batch: u32,
+    d_in: u32,
+    h_dim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bh = unsafe { s.borrow_device_ptr(h, 1) };
+        let bw1 = unsafe { s.borrow_device_ptr(w1, 1) };
+        let bb1 = unsafe { s.borrow_device_ptr(b1, 1) };
+        let bw2 = unsafe { s.borrow_device_ptr(w2, 1) };
+        let bb2 = unsafe { s.borrow_device_ptr(b2, 1) };
+        let bv = unsafe { s.borrow_device_ptr(v_out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .jepa_value_head_fwd_async(&bh, &bw1, &bb1, &bw2, &bb2, &bv, batch, d_in, h_dim);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M102 Direct `uint8` 2D Vision Patchifier Forward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_mm_vision_patch_u8_fwd(
+    img_u8: u64,
+    weight: u64,
+    bias: u64,
+    out: u64,
+    batch: u32,
+    height: u32,
+    width: u32,
+    patch: u32,
+    d_out: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bi = unsafe { s.borrow_device_ptr(img_u8, 1) };
+        let bw = unsafe { s.borrow_device_ptr(weight, 1) };
+        let bb = unsafe { s.borrow_device_ptr(bias, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .mm_vision_patch_u8_fwd_async(&bi, &bw, &bb, &bo, batch, height, width, patch, d_out);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M102 1D Strided Audio/Mel Patchifier Forward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_mm_audio_patch_fwd(
+    audio: u64,
+    weight: u64,
+    bias: u64,
+    out: u64,
+    batch: u32,
+    n_ch: u32,
+    t_len: u32,
+    stride: u32,
+    d_out: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let ba = unsafe { s.borrow_device_ptr(audio, 1) };
+        let bw = unsafe { s.borrow_device_ptr(weight, 1) };
+        let bb = unsafe { s.borrow_device_ptr(bias, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .mm_audio_patch_fwd_async(&ba, &bw, &bb, &bo, batch, n_ch, t_len, stride, d_out);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M102 1D Strided Audio/Mel Patchifier Backward `d_audio`.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_mm_audio_patch_bwd_dx(
+    dy: u64,
+    weight: u64,
+    d_audio: u64,
+    batch: u32,
+    n_ch: u32,
+    t_len: u32,
+    stride: u32,
+    d_out: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bw = unsafe { s.borrow_device_ptr(weight, 1) };
+        let bda = unsafe { s.borrow_device_ptr(d_audio, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .mm_audio_patch_bwd_dx_async(&bdy, &bw, &bda, batch, n_ch, t_len, stride, d_out);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M102 CSR Rust AST / Call-Graph Residual Neighborhood Pool Forward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_mm_ast_pool_fwd(
+    feat: u64,
+    row_off: u64,
+    col_idx: u64,
+    out: u64,
+    n_nodes: u32,
+    d_dim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bf = unsafe { s.borrow_device_ptr(feat, 1) };
+        let br = unsafe { s.borrow_device_ptr(row_off, 1) };
+        let bc = unsafe { s.borrow_device_ptr(col_idx, 1) };
+        let bo = unsafe { s.borrow_device_ptr(out, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .mm_ast_pool_fwd_async(&bf, &br, &bc, &bo, n_nodes, d_dim);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}
+
+/// M102 CSR Rust AST / Call-Graph Exact Transpose-CSR Backward.
+///
+/// # Safety
+/// Device pointers must be valid GPU allocations on `stream`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn strata_py_mm_ast_pool_bwd(
+    dy: u64,
+    fwd_row_off: u64,
+    t_row_off: u64,
+    t_col_idx: u64,
+    d_feat: u64,
+    n_nodes: u32,
+    d_dim: u32,
+    stream: u64,
+) -> i32 {
+    with_state(|st| {
+        let s = st.session();
+        let bdy = unsafe { s.borrow_device_ptr(dy, 1) };
+        let bfr = unsafe { s.borrow_device_ptr(fwd_row_off, 1) };
+        let btr = unsafe { s.borrow_device_ptr(t_row_off, 1) };
+        let btc = unsafe { s.borrow_device_ptr(t_col_idx, 1) };
+        let bdf = unsafe { s.borrow_device_ptr(d_feat, 1) };
+        let prev = st.kernels.active_stream();
+        st.kernels.set_active_stream(raw_stream(stream));
+        let res = st
+            .kernels
+            .mm_ast_pool_bwd_async(&bdy, &bfr, &btr, &btc, &bdf, n_nodes, d_dim);
+        st.kernels.set_active_stream(prev);
+        res.map_err(|e| e.to_string())
+    })
+}

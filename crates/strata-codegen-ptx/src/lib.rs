@@ -40,6 +40,7 @@ mod emit_invented_mixer;
 mod emit_invented_opt;
 mod emit_jagged_bitcos_mma;
 mod emit_jagged_t158_mma;
+mod emit_jepa_value;
 mod emit_koleo;
 mod emit_latent_thought;
 mod emit_llm_decode;
@@ -50,6 +51,7 @@ mod emit_megakernel;
 mod emit_mma;
 mod emit_mma_splitk;
 mod emit_multi_lora;
+mod emit_multimodal_patch;
 mod emit_neuro_capsule;
 mod emit_optim_compressed;
 mod emit_p2p_allreduce;
@@ -125,6 +127,7 @@ pub use emit_invented_opt::{
     InventedOptPtxSpec, emit_invented_opt_only_ptx, emit_specialized_invented_opt_ptx,
 };
 pub use emit_jagged_bitcos_mma::emit_jagged_bitcos_only_ptx;
+pub use emit_jepa_value::emit_jepa_value_only_ptx;
 pub use emit_koleo::emit_koleo_only_ptx;
 pub use emit_latent_thought::emit_latent_thought_only_ptx;
 pub use emit_llm_decode::emit_llm_decode_only_ptx;
@@ -135,6 +138,7 @@ pub use emit_megakernel::{
 };
 pub use emit_mma_splitk::emit_mma_splitk_only_ptx;
 pub use emit_multi_lora::emit_multi_lora_only_ptx;
+pub use emit_multimodal_patch::emit_multimodal_patch_only_ptx;
 pub use emit_neuro_capsule::emit_neuro_capsule_only_ptx;
 pub use emit_optim_compressed::emit_optim_compressed_only_ptx;
 pub use emit_p2p_allreduce::emit_p2p_allreduce_only_ptx;
@@ -224,6 +228,10 @@ pub fn emit_vision_runtime_ptx(target: PtxTarget) -> Result<String, PtxError> {
     emit_diffedit::emit_diffedit_kernels(target, &mut out);
     out.push('\n');
     emit_neuro_capsule::emit_neuro_capsule_kernels(target, &mut out);
+    out.push('\n');
+    emit_jepa_value::emit_jepa_value_kernels(target, &mut out);
+    out.push('\n');
+    emit_multimodal_patch::emit_multimodal_patch_kernels(target, &mut out);
     verify_ptx(&out, target).map_err(PtxError::VerificationFailed)?;
     Ok(out)
 }

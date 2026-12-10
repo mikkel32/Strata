@@ -1506,6 +1506,53 @@ class StrataLib:
         ]
         c.strata_py_neuro_capsule_fuse_bwd.restype = _C_I32
 
+        # M102 — JEPA VICReg, <25us Outcome Value Head & Unified 4-Modality Patchifiers
+        c.strata_py_jepa_vicreg_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_jepa_vicreg_fwd.restype = _C_I32
+
+        c.strata_py_jepa_vicreg_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_F32, _C_F32, _C_F32, _C_F32, _C_U64,
+        ]
+        c.strata_py_jepa_vicreg_bwd.restype = _C_I32
+
+        c.strata_py_jepa_value_head_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_jepa_value_head_fwd.restype = _C_I32
+
+        c.strata_py_mm_vision_patch_u8_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_mm_vision_patch_u8_fwd.restype = _C_I32
+
+        c.strata_py_mm_audio_patch_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_mm_audio_patch_fwd.restype = _C_I32
+
+        c.strata_py_mm_audio_patch_bwd_dx.argtypes = [
+            _C_U64, _C_U64, _C_U64,
+            _C_U32, _C_U32, _C_U32, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_mm_audio_patch_bwd_dx.restype = _C_I32
+
+        c.strata_py_mm_ast_pool_fwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_mm_ast_pool_fwd.restype = _C_I32
+
+        c.strata_py_mm_ast_pool_bwd.argtypes = [
+            _C_U64, _C_U64, _C_U64, _C_U64, _C_U64, _C_U32, _C_U32, _C_U64,
+        ]
+        c.strata_py_mm_ast_pool_bwd.restype = _C_I32
+
     def check(self, code: int, op: str) -> None:
         if code != 0:
             buf = ctypes.create_string_buffer(2048)
