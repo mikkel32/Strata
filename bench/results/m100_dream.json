@@ -469,9 +469,9 @@
     }
   ],
   "export": {
-    "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_350m_dream5.stpk",
+    "stpk_path": "checkpoints/genesis3_350m_dream5.stpk",
     "stpk_bytes": 211494183,
-    "engram_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\genesis3_350m_dream5.engram",
+    "engram_path": "checkpoints/genesis3_350m_dream5.engram",
     "engram_bytes": 268435520,
     "model_type": "genesis3",
     "vocab_size": 50304,

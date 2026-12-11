@@ -153,6 +153,7 @@ jobs:
           --test genesis2_engram_and_consolidate
           --test genesis3_continual_learning
           --test m97_blackwell_and_vision_fixes
+          --test m104_strata3_synthesis
 
       - name: Run CPU-compatible M62-M79 SPIR-V, PipeLink, Language 2.0, SoloZeRO & strata-invent tests
         shell: bash
@@ -190,7 +191,14 @@ jobs:
           "$STRATA" check std/invented/optimizer_v1.str
           "$STRATA" check std/invented/mixer_v1.str
           "$STRATA" check std/invented/genesis_plasticity_v1.str
+          "$STRATA" check std/invented/strata3_discovery_v1.str
           "$STRATA" check examples/genesis1_native.str
+          "$STRATA" check examples/strata3_native.str
+          "$STRATA" compile examples/strata3_native.str --target m6-metal4 > /dev/null
+          "$STRATA" compile examples/strata3_native.str --target spirv-coopmat -o ./target/strata3_ci.spv
+          "$STRATA" compile std/invented/strata3_discovery_v1.str --target m6-metal4 > /dev/null
+          "$STRATA" compile std/invented/strata3_discovery_v1.str --target spirv-coopmat -o ./target/strata3_disc_ci.spv
+          "$STRATA" dream --help > /dev/null
           "$STRATA" ir examples/matmul.str > /dev/null
           "$STRATA" run examples/matmul.str --device cpu > /dev/null
           "$STRATA" grad examples/autodiff_mlp.str --fn mlp_loss --vram-cap 300 > /dev/null

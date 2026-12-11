@@ -145,9 +145,9 @@
   "finish_wall_s": 311.42,
   "local_stpk_export": {
     "strata3_base": {
-      "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_base.stpk",
+      "stpk_path": "checkpoints/strata3_base.stpk",
       "stpk_bytes": 664488871,
-      "engram_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_base.engram",
+      "engram_path": "checkpoints/strata3_base.engram",
       "engram_bytes": 268435520,
       "model_type": "genesis3",
       "vocab_size": 50304,
@@ -157,13 +157,13 @@
       "d_ffn": 2816,
       "engram_rows": 2097152,
       "engram_dim": 64,
-      "strata3_heads_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_base_heads.pt",
+      "strata3_heads_path": "checkpoints/strata3_base_heads.pt",
       "strata3_heads_bytes": 67702826
     },
     "strata3_chat": {
-      "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_chat.stpk",
+      "stpk_path": "checkpoints/strata3_chat.stpk",
       "stpk_bytes": 664488871,
-      "engram_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_chat.engram",
+      "engram_path": "checkpoints/strata3_chat.engram",
       "engram_bytes": 268435520,
       "model_type": "genesis3",
       "vocab_size": 50304,
@@ -173,7 +173,7 @@
       "d_ffn": 2816,
       "engram_rows": 2097152,
       "engram_dim": 64,
-      "strata3_heads_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_chat_heads.pt",
+      "strata3_heads_path": "checkpoints/strata3_chat_heads.pt",
       "strata3_heads_bytes": 67702826
     }
   }
