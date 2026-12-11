@@ -264,3 +264,27 @@ Every single milestone (M97–M107) undergoes the mandatory **10-Point Hostile F
 8. **Zero-Spill Multi-Architecture CUBIN Check:** PASS — Live `m103_invent_v2` 8-arch 0-spill CUBIN suite passed directly on real cloud `NVIDIA A100-SXM4-80GB` (`sm_80`) AND local `RTX 2070 SUPER` (`sm_75`).
 9. **Compiler & Code Hygiene:** PASS — Zero stubs, zero `unwrap()`/`expect()`/`panic!()`, `cargo fmt --check` & `cargo clippy --workspace --all-targets -- -D warnings` clean.
 10. **Verdict:** **PASS (WITH HONEST 1.58-BIT CHINCHILLA SCALING DISCLOSURE) — PROCEEDING TO MILESTONE 106.**
+
+
+---
+
+## Milestone 106 — 4-Backend Universal `Strata-3` Export & Complete Local Living Desktop Suite
+
+**Date:** 2026-12-11 | **GPU:** NVIDIA GeForce RTX 2070 SUPER (`sm_75`, 32.27 TF/s TC, 377 GB/s HBM, 8 GiB VRAM) | **Artifacts:** `bench/results/m106_strata3_4backend_export.json`, `bench/results/m106_strata3_desktop_e2e.json`
+
+### 10-Point Hostile Forensic Audit
+1. **Physical Roofline & Sanity Check:**
+   - Steady-state FIM GPU decode over HTTP (`strata3_chat.stpk`, `663.83 MiB` weights): **`390.49 tok/s`** (`~259 GB/s` effective HBM bandwidth = `68.7%` of probed `377 GB/s` ceiling, warm FIM TTFT **`11.82 ms`**).
+   - DiffEdit throughput reported transparently at BOTH layers: PTX GPU confidence-remask burst (`B=1, L=64, 6 steps` = `629,630 tok/s`, `~16.9 us/step`) AND end-to-end HTTP `/v1/diffedit` multi-hole anchor fill (`262.54 tok/s`).
+2. **Zero Weight-Aliasing Audit:** `aliased_bytes = 0` confirmed across both M106 suites.
+3. **Strict Train / Val / Eval Separation:** Uses cloud-trained `checkpoints/strata3_chat.stpk` (SHA-256 disjointness audited in M105); zero training on eval splits.
+4. **Ablation & Endpoint Reality Check:** Verified live `max_thought_ticks=1` vs `4`, `search_budget=4` chat telemetry, `POST /v1/diffedit` 2-hole parallel fill, non-blocking `POST /v1/sessions/m106_desk/dream` (`dream_runs: 0 -> 1`), `POST /v1/sessions/m106_desk/consolidate` (`consolidation_runs: 0 -> 1`), `GET /v1/sessions/m106_desk/neurogenesis` (`STENGM02`, `active_capsules >= 1`, `plastic_layers = 6`), and live `toggle_plasticity` `false -> true`.
+5. **Thermal & Timing Discipline:** Warmup requests excluded (first 4 FIM calls discarded, steady-state median over remaining 20); 5 warmups + 20 timed iterations for PTX DiffEdit burst.
+6. **Multi-Target Coverage:** Verified ALL 4 Strata compiler backends: CUDA PTX (`8` arches), Metal 4 MSL (`3` Apple Silicon targets `AppleM4/M5/M6Metal4`), Vulkan SPIR-V 1.6 (`2` targets `Vulkan13`/`Vulkan13CoopMat`), and CPU Golden Oracle.
+7. **Exact Numerical & Bitwise Integrity:**
+   - CPU `.str` interpreter (`std/invented/strata3_discovery_v1.str`) vs Live RTX 2070 SUPER CUDA PTX: **`y_max_err = 1.192e-7 <= 1e-5`**, **`loss_max_err = 0.000e0`**.
+   - `STGP0002` + `STENGM02` save -> reset -> reload -> save: **`0.00e+00`** bitwise identical SHA-256.
+   - **Zero VRAM Leak:** `663.83 MiB` before -> `663.83 MiB` after 50 sequential HTTP requests (`vram_leak_bytes = 0`, `active_slots = 0`).
+8. **Zero-Spill 8-Architecture CUBIN Check:** **64/64 real NVIDIA `cuLink*` ELF64 CUBINs** (`8` Strata-3 PTX modules × `8` SM targets `sm_75, sm_80, sm_89, sm_90, sm_90a, sm_100a, sm_120, sm_120a`), **`0 B` stack, `0 B` lmem, `0/0` spills, `peak_regs = 121`**.
+9. **Compiler & Code Hygiene:** `#![forbid(unsafe_code)]` preserved in `strata-serve` and all compiler/codegen crates; zero stubs; zero `unwrap()`/`expect()`/`panic!()` in library production code; VS Code `3.0.0` `package.json` + `node --check editors/vscode-strata/out/extension.js` PASS; `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean.
+10. **Verdict:** **PASS (ITERATION 1) — PROCEEDING TO MILESTONE 107 (HOSTILE RED-TEAM AUDIT & `v3.0.0` PRODUCTION GRADUATION).**

@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 186
+TOTAL_STEPS = 188
 
 
 def check_no_stubs() -> bool:
@@ -1854,6 +1854,34 @@ def main() -> int:
                 "assert len(ev['verbatim_transcripts_12']) == 12; "
                 "print('M105 OK: FW=', ev['locked_val_ppl']['fineweb_off'], 'CodeBase=', ev['locked_val_ppl_base']['code_off'], "
                 "'Py=', ev['summary_vs_v230']['python_pass1_pct'], '% Rs=', ev['summary_vs_v230']['rust_pass1_pct'], '% CU_left=', sc['cu_end'])",
+            ],
+        ),
+        (
+            f"[181/{TOTAL_STEPS}] M106 Universal 4-Backend Strata-3 Export (64/64 8-Arch 0-Spill CUBINs, Metal4 9/9, SPIR-V1.6 4/4, CPU<->CUDA <=1e-5)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m106_strata3_4backend_export",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[182/{TOTAL_STEPS}] M106 Live Local Strata-3 Desktop Suite (50 HTTP Reqs, 0B Leak, /dream, /neurogenesis, /diffedit, STGP0002 & VSCode 3.0.0)",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m106_strata3_desktop_e2e",
+                "--",
+                "--test-threads=1",
             ],
         ),
     ]

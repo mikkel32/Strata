@@ -1,8 +1,8 @@
 {
   "name": "strata-lang",
   "displayName": "Strata Language Support & Living Copilot",
-  "description": "Strata (.str) LSP language support plus opt-in local GENESIS-3 Living Copilot (FIM inline ghost-text, live synaptic status bar, workspace ingestion, and overnight zero-forget sleep consolidation).",
-  "version": "2.3.0",
+  "description": "Strata (.str) LSP language support plus opt-in local Strata 3.0 Living Copilot (FIM inline ghost-text with adaptive Latent Thought K, Parallel DiffEdit selection edits, live synaptic status bar, workspace ingestion, overnight RLVR Dream Cycle, and zero-forget sleep consolidation).",
+  "version": "3.0.0",
   "publisher": "strata-lang",
   "license": "MIT",
   "repository": {
@@ -72,6 +72,18 @@
       {
         "command": "strata.togglePlasticity",
         "title": "Strata Copilot: Toggle Living Plasticity"
+      },
+      {
+        "command": "strata.diffEditSelection",
+        "title": "Strata 3.0: Parallel DiffEdit Selection"
+      },
+      {
+        "command": "strata.runDreamCycle",
+        "title": "Strata 3.0: Run Overnight Dream Cycle"
+      },
+      {
+        "command": "strata.toggleThoughtDepth",
+        "title": "Strata 3.0: Toggle Latent Thought Depth"
       }
     ],
     "configuration": {
@@ -116,6 +128,13 @@
           "type": "number",
           "default": 48,
           "description": "Maximum completion tokens requested per inline FIM ghost-text suggestion."
+        },
+        "strata.copilot.maxThoughtTicks": {
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Adaptive Continuous Latent Thought recurrent tick cap K (1 = fast greedy, 4 = balanced deep thought, 8 = maximum reasoning depth)."
         }
       }
     }

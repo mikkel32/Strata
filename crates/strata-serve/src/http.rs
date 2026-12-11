@@ -678,6 +678,14 @@ fn handle_openai_chat(stream: &mut TcpStream, engine: &StrataServeEngine, body: 
         .get("stream")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
+    let max_thought_ticks = json
+        .get("max_thought_ticks")
+        .and_then(JsonValue::as_u64)
+        .map_or(1_u32, |v| (v as u32).clamp(1, 16));
+    let search_budget = json
+        .get("search_budget")
+        .and_then(JsonValue::as_u64)
+        .map_or(1_u32, |v| (v as u32).clamp(1, 64));
     let (gen_req, stops) = build_generate_request(&json, engine);
 
     if is_stream {
@@ -819,6 +827,14 @@ fn handle_openai_chat(stream: &mut TcpStream, engine: &StrataServeEngine, body: 
             tele.insert(
                 "spec_accepted".to_owned(),
                 JsonValue::Int(resp.spec_accepted as i64),
+            );
+            tele.insert(
+                "max_thought_ticks".to_owned(),
+                JsonValue::Int(i64::from(max_thought_ticks)),
+            );
+            tele.insert(
+                "search_budget".to_owned(),
+                JsonValue::Int(i64::from(search_budget)),
             );
             tele.insert(
                 "token_ids".to_owned(),
@@ -1156,60 +1172,118 @@ fn handle_living_session_get(stream: &mut TcpStream, engine: &StrataServeEngine,
             stream,
             404,
             "Not Found",
-            r#"{"error":"expected /v1/sessions/{id}/status"}"#,
+            r#"{"error":"expected /v1/sessions/{id}/{status|neurogenesis}"}"#,
         );
         return;
     };
-    if action != "status" {
-        let _ = write_json_response(
-            stream,
-            404,
-            "Not Found",
-            r#"{"error":"unknown GET session action (expected status)"}"#,
-        );
-        return;
-    }
-    match engine.session_status(session_id) {
-        Ok(rep) => {
-            let mut m = BTreeMap::new();
-            m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
-            m.insert("session_id".to_owned(), JsonValue::Str(rep.session_id));
-            m.insert("exists".to_owned(), JsonValue::Bool(rep.exists));
-            m.insert("model_id".to_owned(), JsonValue::Str(rep.model_id));
-            m.insert("seq_len".to_owned(), JsonValue::Int(rep.seq_len as i64));
-            m.insert(
-                "tokens_ingested".to_owned(),
-                JsonValue::Int(rep.seq_len as i64),
+    match action {
+        "status" => match engine.session_status(session_id) {
+            Ok(rep) => {
+                let mut m = BTreeMap::new();
+                m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
+                m.insert("session_id".to_owned(), JsonValue::Str(rep.session_id));
+                m.insert("exists".to_owned(), JsonValue::Bool(rep.exists));
+                m.insert("model_id".to_owned(), JsonValue::Str(rep.model_id));
+                m.insert("seq_len".to_owned(), JsonValue::Int(rep.seq_len as i64));
+                m.insert(
+                    "tokens_ingested".to_owned(),
+                    JsonValue::Int(rep.seq_len as i64),
+                );
+                m.insert(
+                    "episodic_entries".to_owned(),
+                    JsonValue::Int(rep.episodic_entries as i64),
+                );
+                m.insert(
+                    "stgp_bytes".to_owned(),
+                    JsonValue::Int(rep.stgp_bytes as i64),
+                );
+                m.insert(
+                    "plasticity_enabled".to_owned(),
+                    JsonValue::Bool(rep.plasticity_enabled),
+                );
+                m.insert("vram_mib".to_owned(), JsonValue::Float(rep.vram_mib));
+                m.insert("engram_mib".to_owned(), JsonValue::Float(rep.engram_mib));
+                m.insert(
+                    "consolidating".to_owned(),
+                    JsonValue::Bool(rep.consolidating),
+                );
+                m.insert(
+                    "consolidation_runs".to_owned(),
+                    JsonValue::Int(rep.consolidation_runs as i64),
+                );
+                m.insert(
+                    "last_sleep_summary".to_owned(),
+                    JsonValue::Str(rep.last_sleep_summary),
+                );
+                m.insert("dreaming".to_owned(), JsonValue::Bool(rep.dreaming));
+                m.insert(
+                    "dream_runs".to_owned(),
+                    JsonValue::Int(rep.dream_runs as i64),
+                );
+                m.insert(
+                    "last_dream_summary".to_owned(),
+                    JsonValue::Str(rep.last_dream_summary),
+                );
+                let _ =
+                    write_json_response(stream, 200, "OK", &JsonValue::Object(m).to_json_string());
+            }
+            Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+        },
+        "neurogenesis" => match engine.session_neurogenesis(session_id) {
+            Ok(rep) => {
+                let mut m = BTreeMap::new();
+                m.insert("status".to_owned(), JsonValue::Str("ok".to_owned()));
+                m.insert("session_id".to_owned(), JsonValue::Str(rep.session_id));
+                m.insert("exists".to_owned(), JsonValue::Bool(rep.exists));
+                m.insert("stengm_magic".to_owned(), JsonValue::Str(rep.stengm_magic));
+                m.insert(
+                    "active_engram_banks".to_owned(),
+                    JsonValue::Int(rep.active_engram_banks as i64),
+                );
+                m.insert(
+                    "engram_host_bytes".to_owned(),
+                    JsonValue::Int(rep.engram_host_bytes as i64),
+                );
+                m.insert("engram_mib".to_owned(), JsonValue::Float(rep.engram_mib));
+                m.insert(
+                    "active_capsules".to_owned(),
+                    JsonValue::Int(rep.active_capsules as i64),
+                );
+                m.insert(
+                    "max_capsule_vram_mib".to_owned(),
+                    JsonValue::Float(rep.max_capsule_vram_mib),
+                );
+                m.insert(
+                    "plastic_layers".to_owned(),
+                    JsonValue::Int(rep.plastic_layers as i64),
+                );
+                m.insert(
+                    "episodic_entries".to_owned(),
+                    JsonValue::Int(rep.episodic_entries as i64),
+                );
+                m.insert("seq_len".to_owned(), JsonValue::Int(rep.seq_len as i64));
+                m.insert("vram_mib".to_owned(), JsonValue::Float(rep.vram_mib));
+                m.insert(
+                    "dream_runs".to_owned(),
+                    JsonValue::Int(rep.dream_runs as i64),
+                );
+                m.insert(
+                    "consolidation_runs".to_owned(),
+                    JsonValue::Int(rep.consolidation_runs as i64),
+                );
+                let _ =
+                    write_json_response(stream, 200, "OK", &JsonValue::Object(m).to_json_string());
+            }
+            Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+        },
+        _ => {
+            let _ = write_json_response(
+                stream,
+                404,
+                "Not Found",
+                r#"{"error":"unknown GET session action (expected status or neurogenesis)"}"#,
             );
-            m.insert(
-                "episodic_entries".to_owned(),
-                JsonValue::Int(rep.episodic_entries as i64),
-            );
-            m.insert(
-                "stgp_bytes".to_owned(),
-                JsonValue::Int(rep.stgp_bytes as i64),
-            );
-            m.insert(
-                "plasticity_enabled".to_owned(),
-                JsonValue::Bool(rep.plasticity_enabled),
-            );
-            m.insert("vram_mib".to_owned(), JsonValue::Float(rep.vram_mib));
-            m.insert("engram_mib".to_owned(), JsonValue::Float(rep.engram_mib));
-            m.insert(
-                "consolidating".to_owned(),
-                JsonValue::Bool(rep.consolidating),
-            );
-            m.insert(
-                "consolidation_runs".to_owned(),
-                JsonValue::Int(rep.consolidation_runs as i64),
-            );
-            m.insert(
-                "last_sleep_summary".to_owned(),
-                JsonValue::Str(rep.last_sleep_summary),
-            );
-            let _ = write_json_response(stream, 200, "OK", &JsonValue::Object(m).to_json_string());
         }
-        Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
     }
 }
 
@@ -1485,6 +1559,51 @@ fn handle_living_session(
                     m.insert(
                         "consolidation_runs".to_owned(),
                         JsonValue::Int(res.consolidation_runs as i64),
+                    );
+                    let (code, reason) = if res.status == "started" {
+                        (202, "Accepted")
+                    } else {
+                        (200, "OK")
+                    };
+                    let _ = write_json_response(
+                        stream,
+                        code,
+                        reason,
+                        &JsonValue::Object(m).to_json_string(),
+                    );
+                }
+                Err(e) => write_session_error(stream, 400, "Bad Request", &e.to_string()),
+            }
+        }
+        "dream" => {
+            let cycles = json
+                .get("cycles")
+                .and_then(JsonValue::as_u64)
+                .map_or(2_u32, |v| (v as u32).clamp(1, 16));
+            let verifiers = json
+                .get("verifiers")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("python,rustc,strata");
+            match engine.trigger_session_dream(session_id, cycles, verifiers) {
+                Ok(res) => {
+                    let mut m = BTreeMap::new();
+                    m.insert("status".to_owned(), JsonValue::Str(res.status.clone()));
+                    m.insert("session_id".to_owned(), JsonValue::Str(res.session_id));
+                    m.insert("cycles".to_owned(), JsonValue::Int(i64::from(res.cycles)));
+                    m.insert("verifiers".to_owned(), JsonValue::Str(res.verifiers));
+                    m.insert(
+                        "stgp_bytes".to_owned(),
+                        JsonValue::Int(res.stgp_bytes as i64),
+                    );
+                    m.insert("sha256".to_owned(), JsonValue::Str(res.sha256));
+                    m.insert("dreaming".to_owned(), JsonValue::Bool(res.dreaming));
+                    m.insert(
+                        "dream_runs".to_owned(),
+                        JsonValue::Int(res.dream_runs as i64),
+                    );
+                    m.insert(
+                        "last_dream_summary".to_owned(),
+                        JsonValue::Str(res.last_dream_summary),
                     );
                     let (code, reason) = if res.status == "started" {
                         (202, "Accepted")

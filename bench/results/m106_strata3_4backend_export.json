@@ -1,0 +1,19 @@
+{
+  "milestone": "M106",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "aliased_bytes": 0,
+  "cuda_cubins_verified": 64,
+  "cuda_arches": 8,
+  "cuda_kernels_audited": 8,
+  "cuda_max_stack_bytes": 0,
+  "cuda_total_spills": 0,
+  "cuda_peak_registers": 121,
+  "metal4_shaders_verified": 9,
+  "metal4_targets": 3,
+  "spirv16_modules_verified": 4,
+  "spirv16_targets": 2,
+  "cpu_vs_cuda_discovery_y_max_err": 1.192e-7,
+  "cpu_vs_cuda_discovery_loss_max_err": 0.000e0,
+  "cpu_strata3_native_loss_max_err": 0.000e0,
+  "status": "PASS"
+}

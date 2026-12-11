@@ -1,0 +1,22 @@
+{
+  "milestone": "M106",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "using_real_checkpoint": true,
+  "aliased_bytes": 0,
+  "requests_completed": 50,
+  "vram_mib_before": 663.83,
+  "vram_mib_after": 663.83,
+  "vram_leak_bytes": 0,
+  "engram_mib": 256.00,
+  "median_fim_decode_tok_s": 390.49,
+  "median_warm_ttft_ms": 11.82,
+  "median_diffedit_http_tok_s": 262.54,
+  "median_diffedit_ptx_burst_tok_s": 629629.8,
+  "dream_runs": 1,
+  "consolidation_runs": 1,
+  "stengm_magic": "STENGM02",
+  "stgp_sha256_exact": true,
+  "vscode_extension_version": "3.0.0",
+  "vscode_node_check_ok": true,
+  "status": "PASS"
+}

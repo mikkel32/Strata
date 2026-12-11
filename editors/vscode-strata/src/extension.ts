@@ -80,7 +80,7 @@ function httpJsonRequest(
 
 /**
  * Self-contained, zero-external-npm-dependency JSON-RPC 2.0 stdio LSP client for `strata-lsp`.
- * Works immediately when installed from `strata-lang-2.3.0.vsix` without requiring `node_modules`.
+ * Works immediately when installed from `strata-lang-3.0.0.vsix` without requiring `node_modules`.
  */
 class StrataStdioLspClient {
   private proc: cp.ChildProcessWithoutNullStreams | undefined;
@@ -358,13 +358,16 @@ function copilotConfig(): {
   serverUrl: string;
   sessionId: string;
   maxTokens: number;
+  maxThoughtTicks: number;
 } {
   const cfg = vscode.workspace.getConfiguration("strata");
+  const rawK = cfg.get<number>("copilot.maxThoughtTicks", 1);
   return {
     enabled: cfg.get<boolean>("copilot.enabled", false),
     serverUrl: cfg.get<string>("copilot.serverUrl", "http://127.0.0.1:8080"),
     sessionId: cfg.get<string>("copilot.sessionId", "workspace"),
     maxTokens: cfg.get<number>("copilot.maxTokens", 48),
+    maxThoughtTicks: Math.max(1, Math.min(8, Math.round(rawK))),
   };
 }
 
@@ -422,12 +425,21 @@ async function refreshBrainStatusBar(item: vscode.StatusBarItem): Promise<void> 
     const vramMib = typeof d.vram_mib === "number" ? d.vram_mib : 0;
     const plastic = d.plasticity_enabled !== false;
     const sleeping = d.consolidating === true;
+    const dreaming = d.dreaming === true;
+    const dreamRuns = typeof d.dream_runs === "number" ? d.dream_runs : 0;
     const ep = typeof d.episodic_entries === "number" ? d.episodic_entries : 0;
-    const stateTag = sleeping ? "SLEEPING" : plastic ? "Plastic ON" : "Plastic OFF";
-    item.text = `$(sparkle) Strata: ${stateTag} | ${formatCompactTokens(seqLen)} tok | ${vramMib.toFixed(0)} MiB`;
+    const stateTag = dreaming
+      ? "DREAMING"
+      : sleeping
+        ? "SLEEPING"
+        : plastic
+          ? "Plastic ON"
+          : "Plastic OFF";
+    item.text = `$(sparkle) Strata: ${stateTag} | K=${cfg.maxThoughtTicks} | ${formatCompactTokens(seqLen)} tok | ${vramMib.toFixed(0)} MiB`;
     item.tooltip =
-      `Session: ${cfg.sessionId}\nModel: ${String(d.model_id ?? "genesis3")}\n` +
-      `Ingested tokens: ${seqLen}\nEpisodic n-grams: ${ep}\n` +
+      `Session: ${cfg.sessionId}\nModel: ${String(d.model_id ?? "strata3")}\n` +
+      `Ingested tokens: ${seqLen}\nEpisodic n-grams: ${ep}\nDream runs: ${dreamRuns}\n` +
+      `Latent Thought K: ${cfg.maxThoughtTicks}\n` +
       `VRAM: ${vramMib.toFixed(1)} MiB | FIM Inline: ${cfg.enabled ? "ON" : "OFF (opt-in)"}\n` +
       `Click to toggle Living Plasticity`;
   } catch {
@@ -486,6 +498,7 @@ export function activate(context: vscode.ExtensionContext): void {
             temperature: 0.0,
             repetition_penalty: 1.12,
             session_id: cfg.sessionId,
+            max_thought_ticks: cfg.maxThoughtTicks,
             stop: ["\n\n", "<|im_end|>", "<|file_sep|>"],
           },
           4000
@@ -578,6 +591,85 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
 
+  const cmdDiffEditSelection = vscode.commands.registerCommand("strata.diffEditSelection", async () => {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      void vscode.window.showWarningMessage("Strata DiffEdit: Open an editor first.");
+      return;
+    }
+    const cfg = copilotConfig();
+    const doc = editor.document;
+    const sel = editor.selection;
+    const selectedText = doc.getText(sel);
+    const hasMask = selectedText.includes("<|diff_mask|>");
+    const prefixStart = Math.max(0, sel.start.line - 20);
+    const suffixEnd = Math.min(doc.lineCount - 1, sel.end.line + 20);
+    const template = hasMask
+      ? selectedText
+      : `${doc.getText(new vscode.Range(new vscode.Position(prefixStart, 0), sel.start))}<|diff_mask|>${doc.getText(new vscode.Range(sel.end, doc.lineAt(suffixEnd).range.end))}`;
+    try {
+      const res = await httpJsonRequest(
+        cfg.serverUrl,
+        "POST",
+        "/v1/diffedit",
+        {
+          template,
+          steps: 6,
+          max_hole_tokens: Math.max(16, cfg.maxTokens),
+          session_id: cfg.sessionId,
+        },
+        10000
+      );
+      if (res.status !== 200) {
+        void vscode.window.showErrorMessage(`Strata DiffEdit failed (HTTP ${res.status})`);
+        return;
+      }
+      const fills = Array.isArray(res.data.hole_fills) ? res.data.hole_fills : [];
+      const replacement = hasMask
+        ? String(res.data.assembled_code ?? selectedText)
+        : String(fills[0] ?? "");
+      if (replacement.length > 0) {
+        await editor.edit((eb) => {
+          eb.replace(sel, replacement);
+        });
+      }
+      const tokS = typeof res.data.effective_tok_s === "number" ? res.data.effective_tok_s : 0;
+      void vscode.window.showInformationMessage(
+        `Strata 3.0 DiffEdit applied (${String(res.data.total_tokens_filled ?? 0)} tok @ ${tokS.toFixed(0)} tok/s)`
+      );
+    } catch (err) {
+      void vscode.window.showErrorMessage(`Strata DiffEdit failed: ${String(err)}`);
+    }
+  });
+
+  const cmdRunDreamCycle = vscode.commands.registerCommand("strata.runDreamCycle", async () => {
+    const cfg = copilotConfig();
+    try {
+      const res = await httpJsonRequest(
+        cfg.serverUrl,
+        "POST",
+        `/v1/sessions/${encodeURIComponent(cfg.sessionId)}/dream`,
+        { cycles: 2, verifiers: "python,rustc,strata" },
+        5000
+      );
+      void refreshBrainStatusBar(statusBar);
+      void vscode.window.showInformationMessage(
+        `Strata 3.0 Dream Cycle (${cfg.sessionId}): ${String(res.data.status ?? "started")} (runs=${String(res.data.dream_runs ?? 0)})`
+      );
+    } catch (err) {
+      void vscode.window.showErrorMessage(`Strata 3.0 Dream Cycle failed: ${String(err)}`);
+    }
+  });
+
+  const cmdToggleThoughtDepth = vscode.commands.registerCommand("strata.toggleThoughtDepth", async () => {
+    const wsCfg = vscode.workspace.getConfiguration("strata");
+    const cur = wsCfg.get<number>("copilot.maxThoughtTicks", 1);
+    const next = cur < 4 ? 4 : cur < 8 ? 8 : 1;
+    await wsCfg.update("copilot.maxThoughtTicks", next, vscode.ConfigurationTarget.Global);
+    void refreshBrainStatusBar(statusBar);
+    void vscode.window.showInformationMessage(`Strata 3.0 Latent Thought Depth: K=${next}`);
+  });
+
   context.subscriptions.push(
     diagnostics,
     output,
@@ -610,6 +702,9 @@ export function activate(context: vscode.ExtensionContext): void {
     cmdIngestWorkspace,
     cmdTriggerSleep,
     cmdTogglePlasticity,
+    cmdDiffEditSelection,
+    cmdRunDreamCycle,
+    cmdToggleThoughtDepth,
     {
       dispose: () => {
         if (statusTimer) {
