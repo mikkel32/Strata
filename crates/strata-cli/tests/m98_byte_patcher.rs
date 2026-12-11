@@ -179,11 +179,11 @@ fn m98_byte_patcher_8arch_cubin_zero_spills_and_live_gpu_parity() {
             let s = csr.patch_offsets[p] as usize;
             let e = csr.patch_offsets[p + 1] as usize;
             assert!(e > s && e - s <= 12);
-            for i in s..e {
+            for &src_patch in &csr.causal_src_patch[s..e] {
                 if p == p0 {
-                    assert_eq!(csr.causal_src_patch[i], -1);
+                    assert_eq!(src_patch, -1);
                 } else {
-                    assert_eq!(csr.causal_src_patch[i], (p - 1) as i32);
+                    assert_eq!(src_patch, (p - 1) as i32);
                 }
             }
         }
