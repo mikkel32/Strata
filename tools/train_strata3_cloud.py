@@ -332,25 +332,30 @@ def eval_strata3_val(
     return mean_nll, math.exp(min(mean_nll, 20.0))
 
 
-def save_strata3_ckpt(ckpt_path: Path, model: Strata3Model, opt: torch.optim.Optimizer, state: dict[str, Any]) -> None:
+def save_strata3_ckpt(
+    ckpt_path: Path,
+    model: Strata3Model,
+    opt: torch.optim.Optimizer | None,
+    state: dict[str, Any],
+    include_optimizer: bool = True,
+) -> None:
     model.flush_engram_async_()
     ckpt_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = ckpt_path.with_suffix(".pt.tmp")
-    torch.save(
-        {
-            "cfg": model.cfg.to_dict(),
-            "model": model.state_dict(),
-            "optimizer": opt.state_dict(),
-            "engram_host_table": model.engram.host_table.detach().cpu() if model.engram is not None else None,
-            "engram_gen_hits": model.engram.host_gen_hits.detach().cpu() if model.engram is not None else None,
-            "train_state": state,
-            "rng_torch": torch.get_rng_state(),
-            "rng_cuda": torch.cuda.get_rng_state() if torch.cuda.is_available() else None,
-            "rng_numpy": np.random.get_state(),
-            "rng_python": random.getstate(),
-        },
-        tmp,
-    )
+    payload: dict[str, Any] = {
+        "cfg": model.cfg.to_dict(),
+        "model": model.state_dict(),
+        "engram_host_table": model.engram.host_table.detach().cpu() if model.engram is not None else None,
+        "engram_gen_hits": model.engram.host_gen_hits.detach().cpu() if model.engram is not None else None,
+        "train_state": state,
+        "rng_torch": torch.get_rng_state(),
+        "rng_cuda": torch.cuda.get_rng_state() if torch.cuda.is_available() else None,
+        "rng_numpy": np.random.get_state(),
+        "rng_python": random.getstate(),
+    }
+    if include_optimizer and opt is not None:
+        payload["optimizer"] = opt.state_dict()
+    torch.save(payload, tmp)
     tmp.replace(ckpt_path)
 
 
@@ -358,7 +363,8 @@ def load_strata3_ckpt(ckpt_path: Path, model: Strata3Model, opt: torch.optim.Opt
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     model.load_state_dict(payload["model"], strict=True)
     model.invalidate_quant_caches_()
-    opt.load_state_dict(payload["optimizer"])
+    if payload.get("optimizer") is not None:
+        opt.load_state_dict(payload["optimizer"])
     if model.engram is not None and payload.get("engram_host_table") is not None:
         model.engram.host_table.copy_(payload["engram_host_table"].float())
     if model.engram is not None and payload.get("engram_gen_hits") is not None:
@@ -396,6 +402,8 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=6.0e-4)
     ap.add_argument("--warm-start-genesis3", type=str, default="", help="Optional v2.3.0 genesis3_350m checkpoint to warm-start spine")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--grad-ckpt-mode", type=str, default="auto", choices=["auto", "on", "off"])
+    ap.add_argument("--skip-stpk-export", action="store_true", help="Skip strata CLI .stpk packing on cloud VM (export .stpk locally from downloaded .pt)")
     ap.add_argument("--local-smoke", action="store_true")
     args = ap.parse_args()
 
@@ -433,19 +441,42 @@ def main() -> None:
 
     cfg = Strata3Config.local_smoke() if args.local_smoke else Strata3Config.production()
     model = Strata3Model(cfg).to(device)
-    model.set_grad_checkpointing(True)
+    total_vram_gb = (
+        torch.cuda.get_device_properties(device).total_memory / (1024**3)
+        if device.type == "cuda"
+        else 0.0
+    )
+    if args.grad_ckpt_mode == "on":
+        auto_p1_grad_ckpt = True
+    elif args.grad_ckpt_mode == "off":
+        auto_p1_grad_ckpt = False
+    else:
+        auto_p1_grad_ckpt = total_vram_gb < 70.0 or args.batch_size >= 12
+    model.set_grad_checkpointing(auto_p1_grad_ckpt)
     alias = model.audit_zero_aliasing()
     assert alias["aliased_bytes"] == 0, f"Aliasing detected: {alias}"
 
     if args.warm_start_genesis3 and Path(args.warm_start_genesis3).is_file():
-        ws = torch.load(args.warm_start_genesis3, map_location="cpu", weights_only=False)
+        ws_path = Path(args.warm_start_genesis3)
+        ws = torch.load(ws_path, map_location="cpu", weights_only=False)
         sd = ws.get("model", ws)
         missing, unexp = model.spine.load_state_dict(sd, strict=False)
         model.invalidate_quant_caches_()
+        engram_loaded = False
         if model.engram is not None and ws.get("engram_host_table") is not None:
             model.engram.host_table.copy_(ws["engram_host_table"].float())
+            engram_loaded = True
+        elif model.engram is not None and ws_path.with_suffix(".engram").is_file():
+            raw_eng = ws_path.with_suffix(".engram").read_bytes()
+            if len(raw_eng) >= 64 and raw_eng[:8] == b"STENGM01":
+                arr_eng = np.frombuffer(raw_eng[64:], dtype=np.float16).reshape(
+                    model.engram.num_rows, model.engram.d_engram
+                )
+                model.engram.host_table.copy_(torch.from_numpy(arr_eng.copy()).float())
+                engram_loaded = True
         print(
-            f"[Strata-3] Warm-started 24L spine from {args.warm_start_genesis3} (missing={len(missing)}, unexp={len(unexp)})",
+            f"[Strata-3] Warm-started 24L spine from {ws_path.name} "
+            f"(missing={len(missing)}, unexp={len(unexp)}, engram_loaded={engram_loaded})",
             flush=True,
         )
 
@@ -457,22 +488,26 @@ def main() -> None:
         use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
         cal_steps = 0
         cal_toks = 0
-        # 5 warmup steps
-        for _ in range(5):
-            xb = torch.randint(0, 50_000, (args.batch_size, args.seq_len_p1 + 1), device=device)
+        # 3 warmup steps + 25s timed calibration
+        for _ in range(3):
+            xb_np = np.random.randint(0, 50_000, size=(args.batch_size, args.seq_len_p1 + 1), dtype=np.int64)
+            model.prefetch_engram_cpu_(xb_np[:, :-1])
+            xb = torch.from_numpy(xb_np).to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16 if use_bf16 else torch.float16):
-                loss = model.forward_loss(xb[:, :-1], xb[:, 1:], use_discovered_loss=True)
+                loss = model.forward_loss(xb[:, :-1], xb[:, 1:], use_discovered_loss=True, masked=False)
             loss.backward()
             opt.step()
             model.step_host_engram_()
         torch.cuda.synchronize()
         t_cal = time.perf_counter()
-        while (time.perf_counter() - t_cal) < 90.0 and cal_steps < 120:
-            xb = torch.randint(0, 50_000, (args.batch_size, args.seq_len_p1 + 1), device=device)
+        while (time.perf_counter() - t_cal) < 25.0 and cal_steps < 60:
+            xb_np = np.random.randint(0, 50_000, size=(args.batch_size, args.seq_len_p1 + 1), dtype=np.int64)
+            model.prefetch_engram_cpu_(xb_np[:, :-1])
+            xb = torch.from_numpy(xb_np).to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16 if use_bf16 else torch.float16):
-                loss = model.forward_loss(xb[:, :-1], xb[:, 1:], use_discovered_loss=True)
+                loss = model.forward_loss(xb[:, :-1], xb[:, 1:], use_discovered_loss=True, masked=False)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
@@ -521,6 +556,8 @@ def main() -> None:
 
     micro_p1 = max(1, args.batch_size)
     micro_p2 = max(1, args.batch_size // 2)
+    if total_vram_gb > 0.0 and total_vram_gb < 35.0:
+        micro_p2 = min(micro_p2, 2)
     s1_streamer = ResumableShardStreamer(
         manifest["train_p1_shards"], micro_p1, args.seq_len_p1, cursor=StreamCursor.from_dict(state["p1_cursor"])
     )
@@ -535,14 +572,20 @@ def main() -> None:
         else None
     )
 
-    p1_toks = int(args.target_tokens * 0.72)
-    p2_toks = int(args.target_tokens * 0.92)
+    p1_toks = int(args.target_tokens * 0.76)
+    p2_toks = int(args.target_tokens * 0.94)
     p3_toks = int(args.target_tokens)
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
     t_run_start = time.perf_counter()
     t_last_ckpt = t_run_start
     max_wall_s = args.max_wall_hours * 3600.0
     ckpt_every_s = args.ckpt_interval_min * 60.0
+    val_fw = Path(manifest["val_fineweb"])
+    val_cd = Path(manifest["val_code"])
+    next_inline_eval_tok = 200_000_000
+    while next_inline_eval_tok <= int(state["tokens_seen"]):
+        next_inline_eval_tok += 200_000_000
+    start_tokens = int(state["tokens_seen"])
 
     model.train()
     while state["tokens_seen"] < p3_toks and (time.perf_counter() - t_run_start) < max_wall_s:
@@ -554,6 +597,7 @@ def main() -> None:
             phase = 1
             seq_len = args.seq_len_p1
             model.set_wake_mode("fast_pretrain")
+            model.set_grad_checkpointing(auto_p1_grad_ckpt)
             prog = tok_seen / max(1, p1_toks)
             lr_now = args.lr * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * prog)))
             if state["step"] < 200:
@@ -562,59 +606,78 @@ def main() -> None:
             phase = 2
             seq_len = args.seq_len_p2
             model.set_wake_mode("bilevel_wake")
+            model.set_grad_checkpointing(True)
             prog = (tok_seen - p1_toks) / max(1, p2_toks - p1_toks)
             lr_now = args.lr * 0.25 * (0.2 + 0.8 * 0.5 * (1.0 + math.cos(math.pi * prog)))
         else:
             phase = 3
             seq_len = sft_seq_len
             model.set_wake_mode("bilevel_wake")
+            model.set_grad_checkpointing(True)
             prog = (tok_seen - p2_toks) / max(1, p3_toks - p2_toks)
-            lr_now = args.lr * 0.12 * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * prog)))
+            lr_now = args.lr * 0.08 * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * prog)))
 
         if phase != state["phase"]:
             print(f"[Strata-3] Transitioning Phase {state['phase']} -> Phase {phase} at {tok_seen/1e6:.2f}M tokens", flush=True)
+            if val_fw.is_file() and val_cd.is_file():
+                _, fw_p = eval_strata3_val(model, val_fw, min(1024, args.seq_len_p1), 4, 6, device, plasticity=False)
+                _, cd_p = eval_strata3_val(model, val_cd, min(1024, args.seq_len_p1), 4, 6, device, plasticity=False)
+                print(f"  [Phase {state['phase']} Val] FineWeb_OFF={fw_p:.2f} | Code_OFF={cd_p:.2f}", flush=True)
             if phase == 3:
-                save_strata3_ckpt(out_dir / "strata3_base.pt", model, opt, state)
-                model.export_to_stpk(out_dir / "strata3_base.stpk", use_f16_weights=True)
+                save_strata3_ckpt(out_dir / "strata3_base.pt", model, None, state, include_optimizer=False)
+                if not args.skip_stpk_export:
+                    model.export_to_stpk(out_dir / "strata3_base.stpk", use_f16_weights=True)
             state["phase"] = phase
 
         for pg in opt.param_groups:
             pg["lr"] = lr_now
 
         opt.zero_grad(set_to_none=True)
-        step_loss = 0.0
+        step_loss_t = torch.zeros((), device=device, dtype=torch.float32)
         ga = args.grad_accum * (2 if phase == 2 else 1)
 
-        for _ in range(ga):
-            if phase == 3 and sft_streamer is not None:
+        for micro_i in range(ga):
+            if phase == 3 and sft_streamer is not None and ((state["step"] * ga + micro_i) % 2 == 0):
                 xb_np, yb_np = sft_streamer.next_batch()
+                is_masked_mb = True
             elif phase == 2:
                 xb_np, yb_np = s2_streamer.next_batch()
+                is_masked_mb = False
             else:
                 xb_np, yb_np = s1_streamer.next_batch()
+                is_masked_mb = False
+            # Async CPU Engram prefetch BEFORE GPU forward (eliminates synchronous GPU->CPU stall!)
+            model.prefetch_engram_cpu_(xb_np)
             xb = torch.from_numpy(xb_np).to(device, non_blocking=True)
             yb = torch.from_numpy(yb_np).to(device, non_blocking=True)
 
             with torch.amp.autocast("cuda", dtype=torch.bfloat16 if use_bf16 else torch.float16):
-                loss = model.forward_loss(xb, yb, use_discovered_loss=(phase < 3), include_z_loss=True)
+                loss = model.forward_loss(
+                    xb,
+                    yb,
+                    use_discovered_loss=(not is_masked_mb),
+                    include_z_loss=True,
+                    masked=is_masked_mb,
+                )
                 # Co-train M99 DiffEdit masked code adapter on 15% of Phase-3 steps!
-                if phase == 3 and (state["step"] % 6 == 0):
+                if phase == 3 and (state["step"] % 6 == 0) and micro_i == 0:
                     mb = torch.zeros_like(xb, dtype=torch.bool)
-                    span_st = seq_len // 3
-                    span_ed = min(seq_len - 1, span_st + 32)
+                    span_st = xb.shape[1] // 3
+                    span_ed = min(xb.shape[1] - 1, span_st + 32)
                     mb[:, span_st:span_ed] = True
                     m_in = xb.clone()
                     m_in[mb] = model.mask_token_id
                     loss = loss + 0.15 * model.forward_diffedit_loss(m_in, xb, mb)
                 loss = loss / float(ga)
-            if torch.isfinite(loss):
-                loss.backward()
-                step_loss += float(loss.detach().item())
+            loss.backward()
+            step_loss_t = step_loss_t + loss.detach()
             state["tokens_seen"] += int(xb.numel())
 
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
-        model.step_host_engram_()
+        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        if torch.isfinite(grad_norm):
+            opt.step()
+            model.invalidate_quant_caches_()
+            model.step_host_engram_()
         state["step"] += 1
         state["p1_cursor"] = s1_streamer.get_cursor().to_dict()
         state["p2_cursor"] = s2_streamer.get_cursor().to_dict()
@@ -623,15 +686,25 @@ def main() -> None:
 
         if state["step"] % 25 == 0 or state["step"] == 1:
             el_s = time.perf_counter() - t_run_start
-            tps = state["tokens_seen"] / max(el_s, 1e-3)
+            tps = max(1, state["tokens_seen"] - start_tokens) / max(el_s, 1e-3)
             print(
                 f"  [P{phase} step={state['step']:5d}] tok={state['tokens_seen']/1e6:7.2f}M | "
-                f"loss={step_loss:.4f} | lr={lr_now:.2e} | {tps:,.0f} tok/s | wall={el_s/60:.1f}m",
+                f"loss={float(step_loss_t.item()):.4f} | lr={lr_now:.2e} | {tps:,.0f} tok/s | wall={el_s/60:.1f}m",
                 flush=True,
             )
 
+        if state["tokens_seen"] >= next_inline_eval_tok and val_fw.is_file() and val_cd.is_file():
+            _, fw_p = eval_strata3_val(model, val_fw, min(1024, args.seq_len_p1), 4, 6, device, plasticity=False)
+            _, cd_p = eval_strata3_val(model, val_cd, min(1024, args.seq_len_p1), 4, 6, device, plasticity=False)
+            print(
+                f"  [Inline Val @{state['tokens_seen']/1e6:.0f}M tok] FineWeb_OFF={fw_p:.2f} | Code_OFF={cd_p:.2f}",
+                flush=True,
+            )
+            next_inline_eval_tok += 200_000_000
+
         if (time.perf_counter() - t_last_ckpt) >= ckpt_every_s:
-            save_strata3_ckpt(ckpt_p, model, opt, state)
+            save_strata3_ckpt(ckpt_p, model, opt, state, include_optimizer=True)
+            save_strata3_ckpt(out_dir / "latest_lite.pt", model, None, state, include_optimizer=False)
             t_last_ckpt = time.perf_counter()
             print(f"  [Checkpoint] Saved atomic checkpoint at step={state['step']} ({state['tokens_seen']/1e6:.1f}M tok)", flush=True)
 
@@ -662,10 +735,14 @@ def main() -> None:
         eval_summary["repo_long_ppl_off"] = round(rp_off, 3)
         eval_summary["repo_long_ppl_on"] = round(rp_on, 3)
 
-    if not (out_dir / "strata3_base.stpk").is_file():
-        model.export_to_stpk(out_dir / "strata3_base.stpk", use_f16_weights=True)
-    save_strata3_ckpt(out_dir / "strata3_chat.pt", model, opt, state)
-    exp_chat = model.export_to_stpk(out_dir / "strata3_chat.stpk", use_f16_weights=True)
+    if not (out_dir / "strata3_base.pt").is_file():
+        save_strata3_ckpt(out_dir / "strata3_base.pt", model, None, state, include_optimizer=False)
+    save_strata3_ckpt(out_dir / "strata3_chat.pt", model, None, state, include_optimizer=False)
+    exp_chat: dict[str, Any] = {"deferred_local_stpk": True}
+    if not args.skip_stpk_export:
+        if not (out_dir / "strata3_base.stpk").is_file():
+            model.export_to_stpk(out_dir / "strata3_base.stpk", use_f16_weights=True)
+        exp_chat = model.export_to_stpk(out_dir / "strata3_chat.stpk", use_f16_weights=True)
     summary = {
         "gpu": torch.cuda.get_device_name(0),
         "wall_s": round(time.perf_counter() - t_run_start, 2),

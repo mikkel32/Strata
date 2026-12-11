@@ -1,0 +1,270 @@
+{
+  "milestone": "M105_LOCAL_EVAL",
+  "device": "NVIDIA GeForce RTX 2070 SUPER",
+  "wall_s": 853.46,
+  "v230_baselines": {
+    "fineweb_ppl": 52.68,
+    "code_ppl": 4.52,
+    "hellaswag_pct": 43.0,
+    "arc_easy_pct": 39.0,
+    "python_pass1_pct": 25.0,
+    "decode_tok_s": 393.5,
+    "warm_fim_ttft_ms": 10.5,
+    "vram_mib": 528.75
+  },
+  "alias_audit": {
+    "distinct_layer_tensors": 341,
+    "total_layer_bytes": 1389885576,
+    "aliased_bytes": 0
+  },
+  "locked_val_ppl_base": {
+    "fineweb_off": 43.185,
+    "code_off": 4.415,
+    "repo_long_off": 4.237
+  },
+  "locked_val_ppl": {
+    "fineweb_off": 43.134,
+    "fineweb_on": 43.148,
+    "code_off": 10.623,
+    "code_on": 10.726,
+    "repo_long_off": 8.064,
+    "repo_long_on": 8.141,
+    "plasticity_repo_gain_pct": -0.95
+  },
+  "hf_zeroshot_base": {
+    "hellaswag": {
+      "acc_pct": 38.0,
+      "acc_norm_pct": 41.0,
+      "random_pct": 25.0
+    },
+    "arc_easy": {
+      "acc_pct": 43.0,
+      "acc_norm_pct": 41.0,
+      "random_pct": 25.0
+    },
+    "lambada": {
+      "exact_acc_pct": 3.0,
+      "word_ppl": 1620.03
+    }
+  },
+  "hf_zeroshot_chat": {
+    "hellaswag": {
+      "acc_pct": 36.0,
+      "acc_norm_pct": 42.0,
+      "random_pct": 25.0
+    },
+    "arc_easy": {
+      "acc_pct": 41.0,
+      "acc_norm_pct": 38.0,
+      "random_pct": 25.0
+    }
+  },
+  "executable_coding": {
+    "fim_tags": {
+      "python_20": {
+        "syntax_valid_pct": 40.0,
+        "exact_match_pct": 0.0,
+        "pass_at_1_pct": 0.0,
+        "passed": 0
+      },
+      "rust_20": {
+        "syntax_valid_pct": 0.0,
+        "exact_match_pct": 0.0,
+        "pass_at_1_pct": 0.0,
+        "passed": 0
+      },
+      "combined_40": {
+        "syntax_valid_pct": 20.0,
+        "exact_match_pct": 0.0,
+        "pass_at_1_pct": 0.0,
+        "passed": 0
+      }
+    },
+    "prefix_completion": {
+      "python_20": {
+        "syntax_valid_pct": 100.0,
+        "exact_match_pct": 35.0,
+        "pass_at_1_pct": 35.0,
+        "passed": 7
+      },
+      "rust_20": {
+        "syntax_valid_pct": 75.0,
+        "exact_match_pct": 25.0,
+        "pass_at_1_pct": 25.0,
+        "passed": 5
+      },
+      "combined_40": {
+        "syntax_valid_pct": 87.5,
+        "exact_match_pct": 30.0,
+        "pass_at_1_pct": 30.0,
+        "passed": 12
+      }
+    }
+  },
+  "desktop_serve": {
+    "base_health": {
+      "active_slots": 0,
+      "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 663.8 MiB VRAM, 256.0 MiB 0-VRAM Engram)",
+      "model": "strata3_base",
+      "status": "ok",
+      "vram_bytes": 696073872
+    },
+    "chat_health": {
+      "active_slots": 0,
+      "backend": "CUDA GPU GENESIS (NVIDIA GeForce RTX 2070 SUPER, 663.8 MiB VRAM, 256.0 MiB 0-VRAM Engram)",
+      "model": "strata3_chat",
+      "status": "ok",
+      "vram_bytes": 696073872
+    },
+    "vram_mib": 663.83,
+    "decode_tok_s": 417.3,
+    "warm_fim_ttft_ms": 51.0
+  },
+  "strata3_heads_live": {
+    "thought_k4_delta_norm": 6.891794,
+    "jepa_v_score": 0.991944,
+    "l_mcts_python_greedy_pct": 40.0,
+    "l_mcts_python_k4_pct": 45.0,
+    "unseen_strata_ir_ppl_off": 53.24,
+    "unseen_strata_ir_ppl_on": 2.619,
+    "unseen_strata_ir_gain_pct": 95.08,
+    "diffedit_http_response": {
+      "assembled_code": "fn sum_pair(a: i64, b: i64) -> i64 {\n    # -*- coding: utf-8 -*-\n\"\"\"\n\n}\n",
+      "effective_tok_s": 181.47749905858547,
+      "elapsed_ms": 88.1652,
+      "hole_fills": [
+        "# -*- coding: utf-8 -*-\n\"\"\"\n"
+      ],
+      "steps_executed": 4,
+      "total_tokens_filled": 16,
+      "unmask_schedule": [
+        1,
+        4,
+        5,
+        6
+      ]
+    }
+  },
+  "verbatim_transcripts_12": [
+    {
+      "id": "general_reasoning_1",
+      "prompt": "Explain why GPU memory bandwidth often bottlenecks large language model decoding more than raw FLOPs:\n",
+      "raw_output": "The problem with GPU memory bandwidth is that it is not the most efficient way to compute large amounts of data. The problem is that it is not the best solution to the problem. The problem is that it is not the best solution to the problem.\nThe problem is that GPU memory bandwidth is not the same as GPU memory bandwidth. The problem is that GPU memory bandwidth is not the same as GPU memory bandwidth.\nThe problem is that GPU memory bandwidth is not the same as",
+      "tokens_generated": 96,
+      "ttft_ms": 68.46209999999999,
+      "decode_tok_s": 298.0054651065401,
+      "plasticity": false
+    },
+    {
+      "id": "general_reasoning_2",
+      "prompt": "<|im_start|>user\nWhat is the difference between SRAM and HBM on an NVIDIA GPU?<|im_end|>\n<|im_start|>assistant\n",
+      "raw_output": "The first thing to note is that the GPU is a very small, non-linear, and non-linear GPU. It is a very small GPU, and it is not a large GPU. It is a very small GPU, and it is not a large GPU. It is a small GPU, and it is not a large GPU. It is not a large GPU, but it is a small GPU.\nThe reason why it is not a large GPU is that it is",
+      "tokens_generated": 96,
+      "ttft_ms": 63.437999999999995,
+      "decode_tok_s": 415.16206834616474,
+      "plasticity": false
+    },
+    {
+      "id": "general_reasoning_3",
+      "prompt": "Step-by-step math: If a GPU transfers 377 GB/s and a model weighs 1.5 GB, what is the theoretical ceiling in tokens per second? Solution:\n",
+      "raw_output": "- The first step is to find the maximum power of a GPU.\n- The second step is to find the maximum power of a GPU.\n- The second step is to find the maximum power of a GPU.\n- The second step is to find the maximum power of a GPU.\n- The second step is to find the maximum power of a GPU.\n- The second step is",
+      "tokens_generated": 80,
+      "ttft_ms": 88.8171,
+      "decode_tok_s": 416.5124516133794,
+      "plasticity": false
+    },
+    {
+      "id": "python_fim_1",
+      "prompt": "<|fim_prefix|>def binary_search(arr, target):\n    lo, hi = 0, len(arr) - 1\n    while lo <= hi:\n        mid = (lo + hi) // 2\n        <|fim_suffix|>\n    return -1\n<|fim_middle|>",
+      "raw_output": "                                                                ",
+      "tokens_generated": 64,
+      "ttft_ms": 138.66649999999998,
+      "decode_tok_s": 419.2986531195487,
+      "plasticity": false
+    },
+    {
+      "id": "python_fim_2",
+      "prompt": "<|fim_prefix|>def flatten(nested):\n    out = []\n    for item in nested:\n        <|fim_suffix|>\n    return out\n<|fim_middle|>",
+      "raw_output": "                                                                ",
+      "tokens_generated": 64,
+      "ttft_ms": 90.496,
+      "decode_tok_s": 415.5042440790645,
+      "plasticity": false
+    },
+    {
+      "id": "python_code_3",
+      "prompt": "def is_palindrome(s: str) -> bool:\n    \"\"\"Return True if s reads the same forwards and backwards.\"\"\"\n    ",
+      "raw_output": " s = s\n  return s\n\ndef is_palindrome(s: str) -> bool:\n  \"\"\"Return True if s is apalindrome.\"\"\"\n  return s\n\ndef is_palind",
+      "tokens_generated": 48,
+      "ttft_ms": 98.4277,
+      "decode_tok_s": 394.4220332539734,
+      "plasticity": false
+    },
+    {
+      "id": "rust_fim_1",
+      "prompt": "<|fim_prefix|>pub fn sum_even(xs: &[i64]) -> i64 {\n    <|fim_suffix|>\n}\n<|fim_middle|>",
+      "raw_output": "\n          \n         \n     \n     \n     \n     \n  ",
+      "tokens_generated": 48,
+      "ttft_ms": 75.8854,
+      "decode_tok_s": 400.78998263811906,
+      "plasticity": false
+    },
+    {
+      "id": "rust_code_2",
+      "prompt": "fn factorial(n: u64) -> u64 {\n    match n {\n        ",
+      "raw_output": " match\n        \n    return match\n\ndef get_data(data):\n  return data\n\ndef get_data(data):\n  return data\n\ndef get_data",
+      "tokens_generated": 48,
+      "ttft_ms": 78.936,
+      "decode_tok_s": 353.1046917846813,
+      "plasticity": false
+    },
+    {
+      "id": "strata_ir_1",
+      "prompt": "// Strata memory-hierarchy vector add\nfn vec_add(a: Tensor<f32, [8, 32], HBM>, b: Tensor<f32, [8, 32], HBM>) -> Tensor<f32, [8, 32], HBM> {\n    ",
+      "raw_output": " f1\n    f1\n    f2\n    f2\n    f3\n    f3\n    f3\n    f4\n    f4\n    f5\n    f5\n ",
+      "tokens_generated": 64,
+      "ttft_ms": 150.9693,
+      "decode_tok_s": 411.23708601317395,
+      "plasticity": false
+    },
+    {
+      "id": "chat_code_1",
+      "prompt": "<|im_start|>user\nWrite a short Python function to compute the Fibonacci sequence up to n.<|im_end|>\n<|im_start|>assistant\n",
+      "raw_output": "Create a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate a new function\nCreate",
+      "tokens_generated": 96,
+      "ttft_ms": 66.5606,
+      "decode_tok_s": 410.4538712496938,
+      "plasticity": false
+    },
+    {
+      "id": "living_memory_1",
+      "prompt": "Context: Project Hyperion uses codename ZETA-942 and port 9182 for telemetry.\nQuestion: What codename and port does Project Hyperion use?\nAnswer:",
+      "raw_output": " Project Hyperion uses codename ZETA-942 to provide a port for the telemetry.\nAnswer: Project Hyperion uses codename ZETA-942 to provide a port for telemetry.\nAnswer: Project Hyperion",
+      "tokens_generated": 48,
+      "ttft_ms": 93.6093,
+      "decode_tok_s": 375.4149533367201,
+      "plasticity": true
+    },
+    {
+      "id": "living_memory_2",
+      "prompt": "Context: In Strata 3.0, the module `strata_invent::v2_space` co-evolves architecture and loss equations.\nQuestion: What does `strata_invent::v2_space` co-evolve?\nAnswer:",
+      "raw_output": " `strata_invent::v2_space` co-evolve.\nAnswer: `strata_invent::v2_space` co-evolve.\nAnswer: `strata_invent::v",
+      "tokens_generated": 48,
+      "ttft_ms": 129.8734,
+      "decode_tok_s": 377.19313733200863,
+      "plasticity": true
+    }
+  ],
+  "summary_vs_v230": {
+    "fineweb_ppl_chat": 43.13,
+    "fineweb_ppl_base": 43.19,
+    "code_ppl_base": 4.42,
+    "code_ppl_chat": 10.62,
+    "best_hellaswag_pct": 42.0,
+    "best_arc_easy_pct": 43.0,
+    "python_pass1_pct": 35.0,
+    "python_l_mcts_k4_pct": 45.0,
+    "rust_pass1_pct": 25.0,
+    "unseen_strata_ir_gain_pct": 95.08
+  }
+}

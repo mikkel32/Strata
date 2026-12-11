@@ -186,12 +186,28 @@ def _build_local_sft_examples(tok: Genesis3Tokenizer) -> list[tuple[list[int], l
     return examples
 
 
-def _hf_doc_stream(dataset_name: str, subset: str | None, split: str, field: str, skip: int = 0) -> Iterator[str]:
-    """Fault-tolerant streaming text iterator over a HuggingFace dataset."""
+def _hf_doc_stream(
+    dataset_name: str,
+    subset: str | None,
+    split: str,
+    field: str,
+    skip: int = 0,
+    shard_index: int = 0,
+    num_shards: int = 1,
+) -> Iterator[str]:
+    """Fault-tolerant streaming text iterator over a HuggingFace dataset.
+
+    When `num_shards > 1` and the dataset exposes `n_shards >= num_shards`, selects a strictly disjoint
+    file subset at the shard level (instant `0.5s` seek, zero HTTP row-skipping!).
+    """
     from datasets import load_dataset
 
     kwargs: dict[str, Any] = {"split": split, "streaming": True}
     ds = load_dataset(dataset_name, subset, **kwargs) if subset else load_dataset(dataset_name, **kwargs)
+    if num_shards > 1:
+        n_avail = int(getattr(ds, "n_shards", 1) or 1)
+        if n_avail >= num_shards:
+            ds = ds.shard(num_shards=num_shards, index=shard_index % num_shards)
     if skip > 0:
         ds = ds.skip(skip)
     for row in ds:
@@ -308,6 +324,8 @@ def prepare_cloud_corpus_pack(
     val_tokens_each: int = 524_288,
     shard_tokens: int = SHARD_TOKENS_DEFAULT,
     max_prep_seconds: float = 0.0,
+    skip_train_docs: int = 0,
+    fw_mix_override: float = 0.0,
 ) -> dict[str, Any]:
     """Stream real HuggingFace FineWeb-Edu + CodeParrot + Cosmopedia into `uint16` shards + locked val pack.
 
@@ -371,11 +389,26 @@ def prepare_cloud_corpus_pack(
         np.asarray(code_val[:val_tokens_each], dtype=np.uint16).tofile(val_code_p)
         np.asarray(repo_val[:val_tokens_each], dtype=np.uint16).tofile(val_repo_p)
         print(f"[Data] Locked disjoint validation splits written ({val_tokens_each:,} tok each).", flush=True)
-    else:
+    elif skip_train_docs == 0:
         # Advance streams past validation budget deterministically if resuming shard build
         for _ in range(800):
             next(fw_iter, None)
             next(code_iter, None)
+
+    if skip_train_docs > 0:
+        # Instant file-level shard selection (`num_shards=3, index=2`: files 2, 5, 8, ... — 0.5s seek,
+        # mathematically 100% disjoint from file 0/1 where val_* and v2.3.0's 340M tokens came from!)
+        print(
+            "[Data] Selecting strictly disjoint HF train shards via file-level `.shard(num_shards=3, index=2)` "
+            "(instant seek, 0% overlap with val_* or v2.3.0 shards 0..1)...",
+            flush=True,
+        )
+        fw_iter = _hf_doc_stream(
+            "HuggingFaceFW/fineweb-edu", "sample-10BT", "train", "text", num_shards=3, shard_index=2
+        )
+        code_iter = _hf_doc_stream(
+            "codeparrot/codeparrot-clean", None, "train", "content", num_shards=3, shard_index=2
+        )
 
     # 2. Build Phase-1 (75%) and Phase-2 (20% long-doc / multi-file repo) binary shards
     p1_target = int(target_tokens * (1.0 - p2_fraction))
@@ -415,14 +448,16 @@ def prepare_cloud_corpus_pack(
                 w_sum = w_repo + w_fw + w_tb
                 p_fw, p_code = w_fw / w_sum, w_repo / w_sum
             else:
-                # Phase 1: exact 55% FineWeb-Edu, 38% Code/FIM, 7% Textbooks BY TOKEN COUNT!
-                # Compensate for ~4x longer code docs via proportional deficit control:
+                # Phase 1: exact TOKEN-WEIGHTED mix (default 55/38/7, or custom fw_mix_override e.g. 0.65/0.28/0.07)
+                t_fw = fw_mix_override if fw_mix_override > 0.0 else MIX_FINEWEB
+                t_tb = MIX_TEXTBOOK
+                t_cd = max(0.05, 1.0 - t_fw - t_tb)
                 fw_share = tok_counts["fw"] / tot_c
                 code_share = tok_counts["code"] / tot_c
                 tb_share = tok_counts["tb"] / tot_c
-                w_fw = max(0.05, (MIX_FINEWEB - fw_share) * 4.0 + 0.78)
-                w_code = max(0.02, (MIX_CODE - code_share) * 4.0 + 0.14)
-                w_tb = max(0.01, (MIX_TEXTBOOK - tb_share) * 4.0 + 0.08)
+                w_fw = max(0.05, (t_fw - fw_share) * 4.0 + 0.78)
+                w_code = max(0.02, (t_cd - code_share) * 4.0 + 0.14)
+                w_tb = max(0.01, (t_tb - tb_share) * 4.0 + 0.08)
                 w_sum = w_fw + w_code + w_tb
                 p_fw, p_code = w_fw / w_sum, w_code / w_sum
 

@@ -94,6 +94,7 @@ def main() -> None:
     ap.add_argument("--replay-bin", type=str, required=True)
     ap.add_argument("--out-dir", type=str, required=True)
     ap.add_argument("--cycles", type=int, default=3)
+    ap.add_argument("--skip-stpk-export", action="store_true")
     args = ap.parse_args()
 
     t0 = time.perf_counter()
@@ -218,12 +219,17 @@ def main() -> None:
     jepa_train_auroc = compute_auroc(labels, v_pred)
     print(f"[Cloud JEPA] Trajectories={len(labels)} ({sum(labels)} pass) | early-33% AUROC={jepa_train_auroc:.4f}", flush=True)
 
-    # Save final post-dream `strata3_chat.pt` + export final `.stpk`, `.engram`, and `_heads.pt`!
+    # Save final post-dream `strata3_chat.pt` (+ optional `.stpk`/`.engram`/`_heads.pt`)
     payload["model"] = model.state_dict()
     if model.engram is not None:
         payload["engram_host_table"] = model.engram.host_table.detach().cpu()
+    payload.pop("optimizer", None)
     torch.save(payload, out_dir / "strata3_chat.pt")
-    exp = model.export_to_stpk(out_dir / "strata3_chat.stpk", use_f16_weights=True)
+    exp = (
+        {"deferred_local_stpk": True}
+        if args.skip_stpk_export
+        else model.export_to_stpk(out_dir / "strata3_chat.stpk", use_f16_weights=True)
+    )
 
     report = {
         "wall_s": round(time.perf_counter() - t0, 2),

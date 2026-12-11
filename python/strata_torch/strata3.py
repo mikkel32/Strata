@@ -29,6 +29,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
 from .diffedit import diffedit_elbo_loss
 from .genesis3_350m import (
@@ -37,6 +38,7 @@ from .genesis3_350m import (
     Genesis3Config350M,
     Genesis3Model350M,
     Genesis3Tokenizer,
+    _SteSubstituteFn,
 )
 from .invent_v2 import (
     DISCOVERED_V1_DEFAULTS,
@@ -198,6 +200,10 @@ class Strata3Model(nn.Module):
             d_model=cfg.d_model,
             hidden_dim=cfg.jepa_hidden_dim,
         )
+        # Running detached EMA stats for M103 `invent_v2_loss_weight_ptx` (zero extra probe GEMM, zero per-chunk sync!)
+        self._ce_ema_anc: float = 4.5
+        self._ce_ema_sc: float = 0.75
+        self._pending_ce_stats: tuple[torch.Tensor, torch.Tensor] | None = None
 
     @property
     def engram(self) -> Any:
@@ -223,6 +229,9 @@ class Strata3Model(nn.Module):
 
     def set_grad_checkpointing(self, enabled: bool) -> None:
         self.spine.set_grad_checkpointing(enabled)
+
+    def prefetch_engram_cpu_(self, idx_cpu: Any) -> None:
+        self.spine.prefetch_engram_cpu_(idx_cpu)
 
     def step_host_engram_(self) -> None:
         self.spine.step_host_engram_()
@@ -290,57 +299,87 @@ class Strata3Model(nn.Module):
         use_discovered_loss: bool = True,
         include_z_loss: bool = True,
         chunk_tokens: int = 2048,
+        masked: bool = False,
     ) -> torch.Tensor:
-        """Memory-efficient chunked LM training loss with M103 PTX Surprise-Adaptive CE + Soft-ZLoss!
+        """Memory-efficient checkpointed chunked LM loss with M103 PTX Surprise-Adaptive CE + Soft-ZLoss.
 
-        Never materializes full `[B*T, 50304]` FP32 logits (runs cleanly on both 8 GB local RTX 2070 SUPER
-        and 40/80 GB cloud A100!). When `use_discovered_loss=False`, computes exact unweighted Standard CE
-        for apples-to-apples held-out validation PPL evaluation!
+        - Projects `h -> h_bot` and quantizes `tok_weight` ONCE per microbatch.
+        - Passes native BF16/FP16 logits directly to `F.cross_entropy` (PyTorch accumulates softmax in FP32
+          internally with ZERO extra `[chunk, 50304]` FP32 cast buffer!) and checkpoints each 2048-token chunk.
+        - Uses running detached EMA `(anc, sc)` updated from chunk 0 (ZERO extra probe GEMM, ZERO per-chunk sync!).
+        - When `use_discovered_loss=False`, computes exact unweighted Standard CE for held-out validation PPL!
         """
         if not use_discovered_loss:
             return self.spine.forward_loss(
-                input_ids, targets, include_z_loss=include_z_loss
+                input_ids, targets, include_z_loss=include_z_loss, masked=masked
             )
 
         h = self.spine.forward_hidden(input_ids)
-        h_flat = h.reshape(-1, self.d_model)
-        t_flat = targets.reshape(-1)
-        valid_mask = t_flat != -100
-        n_valid = int(valid_mask.sum().item())
-        if n_valid == 0:
-            return h_flat.sum() * 0.0
+        h_bot = F.linear(h, self.spine.emb.up_weight.t().to(h.dtype))
+        flat_h = h_bot.reshape(-1, self.spine.emb.d_emb)
+        flat_y = targets.reshape(-1)
+        n_tot = flat_h.shape[0]
+        if n_tot == 0:
+            return flat_h.sum() * 0.0
 
-        surp_w = self.cfg.surp_w
-        z_w = self.cfg.z_loss_weight if include_z_loss else 0.0
-        ls = self.cfg.label_smooth
+        wq = self.spine.emb._get_quantized_tok_weight(h_bot.dtype)
+        w_eff = (
+            _SteSubstituteFn.apply(self.spine.emb.tok_weight, wq)
+            if (self.training and self.spine.emb.tok_weight.requires_grad)
+            else wq
+        )
 
-        # Compute exact detached batch anchor & scale across valid tokens in a light pass (or per chunk)
-        total_loss = torch.zeros((), device=h.device, dtype=torch.float32)
-        n_tot = h_flat.shape[0]
+        surp_w = float(self.cfg.surp_w)
+        z_w = float(self.cfg.z_loss_weight) if (include_z_loss and self.training) else 0.0
+        ls = float(self.cfg.label_smooth)
+
+        # Pull previous step's detached EMA stats cleanly (1 lightweight read, zero extra GEMM!)
+        if self._pending_ce_stats is not None:
+            m_t, s_t = self._pending_ce_stats
+            self._pending_ce_stats = None
+            m_v = float(m_t.item())
+            s_v = float(s_t.item())
+            if math.isfinite(m_v) and math.isfinite(s_v):
+                self._ce_ema_anc = 0.85 * self._ce_ema_anc + 0.15 * m_v
+                self._ce_ema_sc = 0.85 * self._ce_ema_sc + 0.15 * (1.0 / (s_v + 0.25))
+        anc = self._ce_ema_anc
+        sc = self._ce_ema_sc
+
+        def _chunk_fn(hc: torch.Tensor, yc: torch.Tensor, we: torch.Tensor) -> torch.Tensor:
+            logits = F.linear(hc, we)
+            if masked:
+                ce_tok = F.cross_entropy(
+                    logits, yc, ignore_index=-100, reduction="none", label_smoothing=ls
+                ).float()
+                valid_f = (yc != -100).to(ce_tok.dtype)
+                if surp_w != 0.0 and ce_tok.is_cuda:
+                    return (invent_v2_loss_weight_ptx(ce_tok, surp_w, sc, anc) * valid_f).sum()
+                return (ce_tok * valid_f).sum()
+            ce_tok = F.cross_entropy(logits, yc, reduction="none", label_smoothing=ls).float()
+            if surp_w != 0.0 and ce_tok.is_cuda:
+                if self._pending_ce_stats is None and self.training:
+                    self._pending_ce_stats = (ce_tok.detach().mean(), ce_tok.detach().std())
+                return invent_v2_loss_weight_ptx(ce_tok, surp_w, sc, anc).sum()
+            return ce_tok.sum()
+
+        total_loss = flat_h.new_zeros((), dtype=torch.float32)
         for st in range(0, n_tot, chunk_tokens):
             ed = min(n_tot, st + chunk_tokens)
-            tc = t_flat[st:ed]
-            vm = tc != -100
-            cnt = int(vm.sum().item())
-            if cnt == 0:
-                continue
-            hc = h_flat[st:ed][vm]
-            t_valid = tc[vm]
-            logits = self.spine.emb.lm_logits(hc).float()
-            ce_tok = F.cross_entropy(logits, t_valid, reduction="none", label_smoothing=ls)
-            if surp_w != 0.0 and ce_tok.is_cuda:
-                with torch.no_grad():
-                    anc = float(ce_tok.mean().item())
-                    sc = float(1.0 / (ce_tok.std().item() + 0.25))
-                shaped = invent_v2_loss_weight_ptx(ce_tok, surp_w, sc, anc)
-                c_loss = shaped.sum()
+            hc = flat_h[st:ed]
+            yc = flat_y[st:ed]
+            if self.training and hc.requires_grad:
+                total_loss = total_loss + grad_checkpoint(_chunk_fn, hc, yc, w_eff, use_reentrant=False)
             else:
-                c_loss = ce_tok.sum()
-            if z_w > 0.0:
-                lse = torch.logsumexp(logits, dim=-1)
-                c_loss = c_loss + z_w * lse.pow(2).sum()
-            total_loss = total_loss + c_loss
-        return total_loss / float(n_valid)
+                total_loss = total_loss + _chunk_fn(hc, yc, w_eff)
+
+        if masked:
+            denom = (flat_y != -100).sum().clamp_min(1).float()
+            out_loss = total_loss / denom
+        else:
+            out_loss = total_loss / float(n_tot)
+        if z_w > 0.0:
+            out_loss = out_loss + z_w * flat_h.float().pow(2).mean()
+        return out_loss
 
     def forward_diffedit_loss(
         self,

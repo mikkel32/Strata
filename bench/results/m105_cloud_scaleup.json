@@ -1,0 +1,180 @@
+{
+  "milestone": "M105",
+  "cu_campaign_start": 313.04,
+  "cu_r2_start": 276.78,
+  "cu_floor": 158.0,
+  "linux_wheel": "dist/strata_torch-3.0.0-py3-none-manylinux_2_17_x86_64.whl",
+  "iso_wall_cloud_race": {
+    "dense": {
+      "params": 51061248,
+      "aliased_bytes": 0,
+      "wall_s": 180.01,
+      "steps": 6530,
+      "tokens_seen": 26746880,
+      "tok_s": 148587.2,
+      "fineweb_ppl": 387.648,
+      "code_ppl": 27.858,
+      "mix_geom_ppl": 103.92
+    },
+    "genesis3": {
+      "params": 51094080,
+      "aliased_bytes": 0,
+      "wall_s": 180.01,
+      "steps": 4267,
+      "tokens_seen": 17477632,
+      "tok_s": 97090.0,
+      "fineweb_ppl": 288.043,
+      "code_ppl": 22.005,
+      "mix_geom_ppl": 79.614
+    },
+    "strata3": {
+      "params": 51237440,
+      "aliased_bytes": 0,
+      "wall_s": 180.05,
+      "steps": 2996,
+      "tokens_seen": 12271616,
+      "tok_s": 68157.2,
+      "fineweb_ppl": 266.437,
+      "code_ppl": 21.636,
+      "mix_geom_ppl": 75.926
+    }
+  },
+  "gpu": "NVIDIA A100-SXM4-80GB, 81920 MiB, 8.0",
+  "cu_per_hour": 13.1,
+  "calibration": {
+    "cu_balance_start": 276.78,
+    "max_cu_cap": 118.78,
+    "min_cu_reserve": 158.0,
+    "allowed_total_cu": 118.78,
+    "allocated_train_cu": 100.96,
+    "cu_per_hour": 13.1,
+    "measured_tok_per_sec": 30811.7,
+    "max_wall_hours": 7.707,
+    "target_tokens": 854886757,
+    "projected_remaining_cu": 158.0,
+    "peak_vram_mib": 32172.8,
+    "gpu": "NVIDIA A100-SXM4-80GB"
+  },
+  "chosen_grad_ckpt_mode": "off",
+  "chosen_seq_len_p1": 2048,
+  "plan": {
+    "cal_tps": 30811.7,
+    "mode": "warm_start_v230_340M_plus_fresh",
+    "prior_v230_tokens": 340000000,
+    "fresh_target_tokens": 650000000,
+    "cumulative_target_tokens": 990000000,
+    "safe_hours": 7.66,
+    "batch_size": 8,
+    "grad_accum": 4,
+    "seq_len_p1": 2048,
+    "grad_ckpt_mode": "off",
+    "fw_mix": 0.65,
+    "skip_train_docs": 240000
+  },
+  "cu_end": 171.58,
+  "cu_total_m105_spent": 141.46,
+  "active_assignments_after": 0,
+  "r2_wall_s": 2754.83,
+  "train_summary": {
+    "gpu": "NVIDIA A100-SXM4-80GB",
+    "wall_s": 25117.63,
+    "tokens_seen": 604930048,
+    "steps": 8584,
+    "eval": {
+      "fineweb_ppl_off": 45.699,
+      "fineweb_ppl_on": 45.613,
+      "code_ppl_off": 9.204,
+      "code_ppl_on": 9.245,
+      "repo_long_ppl_off": 8.335,
+      "repo_long_ppl_on": 8.365
+    },
+    "export_chat": {
+      "deferred_local_stpk": true
+    }
+  },
+  "cloud_dream_jepa": {
+    "wall_s": 90.4,
+    "dream_cycles": [
+      {
+        "cycle": 1,
+        "cold_pass1_pct": 0.0,
+        "repair_pass_pct": 0.0,
+        "verified_pairs": 0,
+        "rlvr": {
+          "skipped": true
+        }
+      },
+      {
+        "cycle": 2,
+        "cold_pass1_pct": 14.29,
+        "repair_pass_pct": 28.57,
+        "verified_pairs": 2,
+        "rlvr": {
+          "steps": 16,
+          "wall_s": 13.46,
+          "contrastive_items": 1,
+          "positive_items": 2,
+          "final_rlvr_loss": 0.0454,
+          "final_kl_base": 0.0,
+          "mean_margin": 6.8779
+        }
+      },
+      {
+        "cycle": 3,
+        "cold_pass1_pct": 0.0,
+        "repair_pass_pct": 14.29,
+        "verified_pairs": 1,
+        "rlvr": {
+          "steps": 16,
+          "wall_s": 9.9,
+          "contrastive_items": 1,
+          "positive_items": 1,
+          "final_rlvr_loss": 0.088,
+          "final_kl_base": 0.0,
+          "mean_margin": 9.6214
+        }
+      }
+    ],
+    "jepa_trajectories": 108,
+    "jepa_positives": 18,
+    "jepa_early_auroc": 1.0,
+    "export": {
+      "deferred_local_stpk": true
+    }
+  },
+  "finish_wall_s": 311.42,
+  "local_stpk_export": {
+    "strata3_base": {
+      "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_base.stpk",
+      "stpk_bytes": 664488871,
+      "engram_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_base.engram",
+      "engram_bytes": 268435520,
+      "model_type": "genesis3",
+      "vocab_size": 50304,
+      "d_emb": 512,
+      "d_model": 1024,
+      "n_layers": 24,
+      "d_ffn": 2816,
+      "engram_rows": 2097152,
+      "engram_dim": 64,
+      "strata3_heads_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_base_heads.pt",
+      "strata3_heads_bytes": 67702826
+    },
+    "strata3_chat": {
+      "stpk_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_chat.stpk",
+      "stpk_bytes": 664488871,
+      "engram_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_chat.engram",
+      "engram_bytes": 268435520,
+      "model_type": "genesis3",
+      "vocab_size": 50304,
+      "d_emb": 512,
+      "d_model": 1024,
+      "n_layers": 24,
+      "d_ffn": 2816,
+      "engram_rows": 2097152,
+      "engram_dim": 64,
+      "strata3_heads_path": "C:\\Users\\mikke\\Desktop\\strata\\checkpoints\\strata3_chat_heads.pt",
+      "strata3_heads_bytes": 67702826
+    }
+  }
+}

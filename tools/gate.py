@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 184
+TOTAL_STEPS = 186
 
 
 def check_no_stubs() -> bool:
@@ -1819,6 +1819,41 @@ def main() -> int:
                 "assert d['synthesis_proof']['resume_bit_exact_ok'] and d['synthesis_proof']['strata3_native_str_check']; "
                 "assert len(d['verdict']['promoted_to_core']) >= 4 and len(d['verdict']['archived_with_postmortem']) >= 2; "
                 "print('M104 OK: CORE=', d['verdict']['promoted_to_core'], 'OPT=', d['verdict']['promoted_as_optional'])",
+            ],
+        ),
+        (
+            f"[179/{TOTAL_STEPS}] M105 Cloud-Trained Strata-3 Live Rust GpuGenesisHandle Parity (cos=1.0000000, <750MiB) & Artifacts",
+            [
+                "cargo",
+                "test",
+                "--release",
+                "-p",
+                "strata-cli",
+                "--test",
+                "m105_strata3_cloud_parity",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
+            f"[180/{TOTAL_STEPS}] M105 Cloud A100 Scale-Up, Zero-Zombie CU Reserve (>=150 CU) & Behavioral Leap Receipt Audit",
+            [
+                sys.executable,
+                "-c",
+                "import ast, json, pathlib; "
+                "ast.parse(pathlib.Path('tools/run_m105_training_resilient.py').read_text(encoding='utf-8')); "
+                "ast.parse(pathlib.Path('bench/m105_strata3_behavioral_eval.py').read_text(encoding='utf-8')); "
+                "sc = json.loads(pathlib.Path('bench/results/m105_cloud_scaleup.json').read_text(encoding='utf-8')); "
+                "assert sc['active_assignments_after'] == 0 and sc['cu_end'] >= 150.0 and sc['cu_total_m105_spent'] <= 160.0; "
+                "rc = json.loads(pathlib.Path('bench/results/m105_iso_wall_cloud_race.json').read_text(encoding='utf-8')); "
+                "assert rc['strata3']['mix_geom_ppl'] < rc['genesis3']['mix_geom_ppl'] < rc['dense']['mix_geom_ppl']; "
+                "ev = json.loads(pathlib.Path('bench/results/m105_strata3_eval.json').read_text(encoding='utf-8')); "
+                "assert ev['alias_audit']['aliased_bytes'] == 0 and ev['desktop_serve']['vram_mib'] < 750.0; "
+                "assert ev['locked_val_ppl']['fineweb_off'] < 52.68 and ev['locked_val_ppl_base']['code_off'] < 4.5; "
+                "assert ev['summary_vs_v230']['python_pass1_pct'] >= 35.0 and ev['summary_vs_v230']['rust_pass1_pct'] >= 20.0; "
+                "assert len(ev['verbatim_transcripts_12']) == 12; "
+                "print('M105 OK: FW=', ev['locked_val_ppl']['fineweb_off'], 'CodeBase=', ev['locked_val_ppl_base']['code_off'], "
+                "'Py=', ev['summary_vs_v230']['python_pass1_pct'], '% Rs=', ev['summary_vs_v230']['rust_pass1_pct'], '% CU_left=', sc['cu_end'])",
             ],
         ),
     ]

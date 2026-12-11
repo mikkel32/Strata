@@ -1,0 +1,35 @@
+{
+  "dense": {
+    "params": 51061248,
+    "aliased_bytes": 0,
+    "wall_s": 180.01,
+    "steps": 6530,
+    "tokens_seen": 26746880,
+    "tok_s": 148587.2,
+    "fineweb_ppl": 387.648,
+    "code_ppl": 27.858,
+    "mix_geom_ppl": 103.92
+  },
+  "genesis3": {
+    "params": 51094080,
+    "aliased_bytes": 0,
+    "wall_s": 180.01,
+    "steps": 4267,
+    "tokens_seen": 17477632,
+    "tok_s": 97090.0,
+    "fineweb_ppl": 288.043,
+    "code_ppl": 22.005,
+    "mix_geom_ppl": 79.614
+  },
+  "strata3": {
+    "params": 51237440,
+    "aliased_bytes": 0,
+    "wall_s": 180.05,
+    "steps": 2996,
+    "tokens_seen": 12271616,
+    "tok_s": 68157.2,
+    "fineweb_ppl": 266.437,
+    "code_ppl": 21.636,
+    "mix_geom_ppl": 75.926
+  }
+}

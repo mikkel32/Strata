@@ -31,16 +31,19 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SESSION = "strata3-m105"
 
 
-def run_local(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
+def run_local(cmd: list[str], check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=timeout)
     if check and proc.returncode != 0:
         raise RuntimeError(f"Command failed ({proc.returncode}): {' '.join(cmd)}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
     return proc
 
 
 def get_colab_usage() -> dict[str, Any]:
-    proc = run_local(["colab", "usage"], check=False)
-    out = proc.stdout + "\n" + proc.stderr
+    try:
+        proc = run_local(["colab", "usage"], check=False, timeout=45)
+        out = proc.stdout + "\n" + proc.stderr
+    except subprocess.TimeoutExpired:
+        out = ""
     bal_m = re.search(r"Current balance:\s*([0-9.]+)", out)
     rate_m = re.search(r"Usage rate:\s*([0-9.]+)/hr", out)
     act_m = re.search(r"Active assignments:\s*(\d+)", out)
@@ -69,12 +72,15 @@ def colab_exec_sh(bash_cmd: str, timeout: int = 0) -> str:
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as tf:
         tf.write(py_code)
         tmp_path = tf.name
+    # ALWAYS enforce a hard local wall timeout so a stale WebSocket can NEVER hang forever!
+    local_timeout = max(90, timeout + 60) if timeout > 0 else 2400
     try:
         proc = subprocess.run(
             ["colab", "exec", "-s", SESSION, "--timeout", str(timeout), "-f", tmp_path],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
+            timeout=local_timeout,
         )
     finally:
         Path(tmp_path).unlink(missing_ok=True)
@@ -86,9 +92,9 @@ def colab_exec_sh(bash_cmd: str, timeout: int = 0) -> str:
 
 def terminate_all_colab() -> dict[str, Any]:
     print("\n[M105 Cleanup] Stopping ALL Colab sessions cleanly...", flush=True)
-    subprocess.run(["colab", "stop", "--all"], cwd=REPO_ROOT, capture_output=True, text=True)
+    subprocess.run(["colab", "stop", "--all"], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
     time.sleep(3)
-    sess = subprocess.run(["colab", "sessions"], cwd=REPO_ROOT, capture_output=True, text=True)
+    sess = subprocess.run(["colab", "sessions"], cwd=REPO_ROOT, capture_output=True, text=True, timeout=45)
     usage = get_colab_usage()
     print(f"[M105 Cleanup] sessions: {(sess.stdout + sess.stderr).strip()}", flush=True)
     print(f"[M105 Cleanup] usage   : balance={usage['balance_cu']:.2f} CU | active={usage['active_assignments']}", flush=True)
