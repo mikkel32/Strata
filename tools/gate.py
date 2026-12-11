@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOTAL_STEPS = 188
+TOTAL_STEPS = 189
 
 
 def check_no_stubs() -> bool:
@@ -151,6 +151,7 @@ def check_python_baselines() -> bool:
         "python/strata_torch/profiler.py",
         "python/strata_torch/test_strata_torch.py",
         "tools/package_release.py",
+        "tools/audit_v3_redteam.py",
         "tools/headless_cloud.py",
         "tools/bench_qwen4_cloud.py",
         "tools/strata_cloud_arena.py",
@@ -201,7 +202,11 @@ def check_python_baselines() -> bool:
 def run_step(label: str, cmd: list[str]) -> bool:
     print(f"\n==> {label}", flush=True)
     print(f"    $ {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=ROOT)
+    try:
+        proc = subprocess.run(cmd, cwd=ROOT, timeout=900)
+    except subprocess.TimeoutExpired:
+        print(f"FAIL: {label} (TIMED OUT after 900s)", flush=True)
+        return False
     if proc.returncode != 0:
         print(f"FAIL: {label} (exit code {proc.returncode})", flush=True)
         return False
@@ -225,7 +230,10 @@ def main() -> int:
             f"[3/{TOTAL_STEPS}] Strict Clippy lint",
             ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
         ),
-        (f"[4/{TOTAL_STEPS}] Workspace tests", ["cargo", "test", "--workspace"]),
+        (
+            f"[4/{TOTAL_STEPS}] Workspace tests (release, --test-threads=1 for deterministic 8 GiB GPU execution)",
+            ["cargo", "test", "--workspace", "--release", "--", "--test-threads=1"],
+        ),
         (
             f"[5/{TOTAL_STEPS}] Build strata CLI, strata-lsp, strata-serve & strata-py cdylib (debug + release)",
             [
@@ -1884,6 +1892,10 @@ def main() -> int:
                 "--test-threads=1",
             ],
         ),
+        (
+            f"[183/{TOTAL_STEPS}] M107 Hostile Red-Team Audit (`tools/audit_v3_redteam.py` — 0 Aliasing, 0 Overlaps, Dual 3.0.0 Wheels, Live Doctor & 0 Cloud VMs)",
+            [sys.executable, "tools/audit_v3_redteam.py"],
+        ),
     ]
 
     for label, cmd in steps:
@@ -2013,7 +2025,7 @@ def check_v2_release_binaries() -> bool:
 
 def check_m26_release_package() -> bool:
     """Verify packaged Strata release artifacts in dist/ (binaries, PEP 427 wheel, OPC VSIX)."""
-    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26..M96 Strata v2.3.0 Project AWAKENING release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
+    label = f"[{TOTAL_STEPS - 1}/{TOTAL_STEPS}] M26..M107 Strata v3.0.0 release package audit (dist/ binaries, strata-serve, .whl SHA-256, .vsix & SHA256SUMS)"
     print(f"\n==> {label}", flush=True)
     dist_dir = ROOT / "dist"
     if not dist_dir.is_dir():

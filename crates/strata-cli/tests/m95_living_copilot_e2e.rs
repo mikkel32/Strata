@@ -717,9 +717,13 @@ fn m95_live_desktop_copilot_e2e_on_real_genesis3_350m() {
         .join("extension.js");
     let pkg_text = fs::read_to_string(&pkg_path).expect("read vscode package.json");
     let pkg_json = parse_json(&pkg_text).expect("parse vscode package.json");
-    assert_eq!(
-        pkg_json.get("version").and_then(JsonValue::as_str),
-        Some("2.3.0")
+    let pkg_version = pkg_json
+        .get("version")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
+    assert!(
+        matches!(pkg_version, "2.3.0" | "3.0.0"),
+        "unexpected VS Code extension version: {pkg_version}"
     );
     let props = pkg_json
         .get("contributes")
@@ -799,7 +803,7 @@ fn m95_live_desktop_copilot_e2e_on_real_genesis3_350m() {
     );
     rep.insert(
         "vscode_version".to_owned(),
-        JsonValue::Str("2.3.0".to_owned()),
+        JsonValue::Str(pkg_version.to_owned()),
     );
     let cubin_arr: Vec<JsonValue> = cubin_rows
         .into_iter()

@@ -30,7 +30,9 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--version" => {
-                println!("strata-serve 2.3.0 (Strata v2.3.0 — Project AWAKENING)");
+                println!(
+                    "strata-serve 3.0.0 (Strata v3.0.0 — Universal Inference & Living Brain Server)"
+                );
                 return ExitCode::SUCCESS;
             }
             "--model" => {
@@ -283,7 +285,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "\
-strata-serve 2.3.0 (Strata v2.3.0 — Project AWAKENING Universal Inference & Living Copilot Server)
+strata-serve 3.0.0 (Strata v3.0.0 — Universal Inference & Living Brain Server)
 
 USAGE:
     strata-serve --model <model.stpk> [--draft-model <draft.stpk>] [--host 127.0.0.1] [--port 8080]
@@ -292,12 +294,15 @@ USAGE:
                  [--decode-worker <host:port>]
 
 ENDPOINTS:
-    POST /v1/completions                 OpenAI Completions + native FIM (`prompt` + `suffix`, CUDA-Graphed M=1)
-    POST /v1/chat/completions            OpenAI Chat Completions (SSE streaming + reasoning_effort + tools)
+    POST /v1/completions                 OpenAI Completions + native FIM + Latent Thought K (`max_thought_ticks`)
+    POST /v1/diffedit                    Parallel Masked Block Diffusion multi-hole edit (`<|diff_mask|>`)
+    POST /v1/chat/completions            OpenAI Chat Completions (SSE + reasoning_effort + tools + `search_budget`)
     POST /v1/messages                    Anthropic Messages API (SSE streaming + thinking + tool_use)
-    GET  /v1/sessions/{{id}}/status        Live living-session VRAM, Engram, episodic & sleep telemetry
+    GET  /v1/sessions/{{id}}/status        Live living-session VRAM, Engram, episodic, dream & sleep telemetry
+    GET  /v1/sessions/{{id}}/neurogenesis  Elastic STENGM02 multi-bank Engram & bounded neurogenesis capsule telemetry
     POST /v1/sessions/{{id}}/step          Stream workspace tokens into STGP0002 Living Weights
     POST /v1/sessions/{{id}}/generate      Generate from living session (plasticity & mutate_session flags)
+    POST /v1/sessions/{{id}}/dream         Trigger non-blocking verifier-guided RLVR dream self-play cycle
     POST /v1/sessions/{{id}}/consolidate   Trigger non-blocking background zero-forgetting sleep
     POST /v1/sessions/{{id}}/toggle_plasticity  Toggle live session plasticity on/off
     POST /v1/sessions/{{id}}/save_plastic_state Persist 0.00e0 IEEE-754 .stgp snapshot + SHA-256

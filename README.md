@@ -1,8 +1,8 @@
 <div align="center">
 
-# Strata `v2.3.0` — Project AWAKENING
+# Strata `v3.0.0`
 
-**A standalone, pure-Rust, memory-hierarchy-aware, differentiable systems language, autonomous mathematical discovery engine (`strata invent`), 4-backend universal GPU/CPU super-compiler, zero-forgetting continual-learning `GENESIS-3` Living Brain, and sub-15 ms local Living Desktop Copilot.**
+**A standalone, pure-Rust, memory-hierarchy-aware, differentiable systems language, autonomous mathematical co-discovery compiler (`strata invent v2`), 4-backend universal GPU/CPU super-compiler, post-Transformer `Strata-3` Living Brain (Continuous Latent Thought, Parallel DiffEdit, Verifier-Guided Dream RLVR, JEPA `L-MCTS`, Elastic `STENGM02` Neurogenesis), and sub-15 ms local Living Desktop Copilot.**
 
 [![CI](https://github.com/mikkel32/Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/mikkel32/Strata/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/mikkel32/Strata?color=2ea44f)](https://github.com/mikkel32/Strata/releases/latest)
@@ -10,9 +10,27 @@
 [![Backends](https://img.shields.io/badge/Backends-PTX%20%7C%20Metal%204%20%7C%20SPIR--V%201.6%20%7C%20SIMD%20CPU-76B900)](crates/strata-codegen-ptx)
 [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
-*248k LOC Pure Rust &bull; 16 Crates (`14/16` `#![forbid(unsafe_code)]`) &bull; Zero C++/LLVM FFI &bull; Native `sm_75..sm_120a` Blackwell PTX 8.7 &bull; `GENESIS-3-350M` (`393.5 tok/s`, `10.5 ms` TTFT, `528.8 MiB` VRAM) &bull; 10-Domain `+0.72%` Zero-Forget Sleep &bull; Linux + Windows `2.3.0` Wheels (36 Modules) &bull; 168/168 Gate Green*
+*Pure Rust &bull; 16 Crates (`14/16` `#![forbid(unsafe_code)]`) &bull; Zero C++/LLVM FFI &bull; 64/64 Zero-Spill CUBINs (`sm_75..sm_120a`) &bull; `Strata-3` (#1 A100 Iso-Wall, `417.3 tok/s`, `663.8 MiB` VRAM, `20.3×` Unseen Codebase Plasticity) &bull; Linux + Windows `3.0.0` Wheels (46 Modules) &bull; 189/189 Gate + Red-Team Green*
 
 </div>
+
+---
+
+## Strata `v3.0.0` — Post-Transformer Paradigms & Autonomous Architecture Co-Discovery (Milestones 97–107)
+
+**Strata `v3.0.0`** falsifies six post-Transformer paradigms head-to-head on live silicon (`0 B` aliased, `0` train/eval SHA-256 overlap), promotes only empirical winners into **`Strata-3`** (`examples/strata3_native.str`, `std/invented/strata3_discovery_v1.str`, `python/strata_torch/strata3.py`), scales it on real `NVIDIA A100-SXM4-80GB` silicon, and exports cleanly across all 4 compiler backends (full monograph with all 12 unedited verbatim transcripts and honest limitations: [`bench/STRATA_3_REPORT.md`](bench/STRATA_3_REPORT.md); 10-point hostile audit trail: [`bench/STRATA_3_AUDIT_LOG.md`](bench/STRATA_3_AUDIT_LOG.md)):
+
+- **Continuous Latent Thought & Adaptive Recurrent Depth (M97, CORE):** 4 zero-spill 8-arch PTX kernels (`emit_latent_thought.rs`), **`2.82×`** unsupervised easy/hard compute separation, monotonic OOD depth scaling **`K=1: 12.15% -> K=8: 99.58%`** vs Flat `81.62%` (`-59.7%` fewer params).
+- **Dynamic Entropy Byte-Patching (M98, Optional Mode):** 6 zero-spill 8-arch PTX kernels (`emit_byte_patcher.rs`), **`7.41×`** byte compression, **`+32.33%`** abs Char/Hex/Base64/Typo win vs BPE (`67.33%` vs `35.00%`), `0.000e0` causal leak.
+- **Parallel Masked Block Diffusion `Strata-DiffEdit` (M99, Optional Head & `POST /v1/diffedit`):** 3 zero-spill 8-arch PTX kernels (`emit_diffedit.rs`), **`1,571–2,361 tok/s`** 128-tok parallel bursts (`4×–6×` AR), **`100%` AST valid / `65.8%` vs `21.1%` AR** multi-hole refactoring exec.
+- **`strata dream` Verifier-Guided Self-Play & Contrastive RLVR Sleep (M100, CORE):** Real `python`/`rustc`/`strata` sandboxed verifiers + zero-forgetting RLVR sleep: unseen 40-task `pass@1` **`12.5% -> 20.0%` (`+60%` rel)** with **`-1.45%` FineWeb drift** and `+2.0%` HellaSwag/ARC lift.
+- **Elastic `STENGM02` Multi-Bank Engram & Bounded Neurogenesis (M101, Optional Lifelong Mode):** 3 zero-spill 8-arch PTX kernels (`emit_neuro_capsule.rs`), **`+40.88 MiB <= 64 MiB`** capped VRAM forever via `40` SVD merges, **`131.75%` vs `21.71%` (`6.1×`)** C10 orthogonal `D1` retention & flat `+0.06%` C10->C50 FW compounding across 50 disjoint domains.
+- **JEPA `< 30 us` Outcome Value Head `V(h_t)`, `L-MCTS` & 4-Modality Living Spine (M102):** 8 zero-spill 8-arch PTX kernels (`emit_jepa_value.rs`, `emit_multimodal_patch.rs`), **`28.14 us`** PTX value head, **`0.8757`** early-33% AUROC, **`35.7%`** vs `21.4%` Greedy / `28.6%` BoN-8 (**`2.50×` `pass@1/sec`**); 4-modality living plasticity **`6.8% -> 99.4%` (`14.53×`)** in `130 MiB`.
+- **`strata invent v2` Joint Micro-Architecture + Loss Co-Discovery (M103, CORE):** Screened `105` canonicalized `(Block+Loss)` ASTs -> exported `std/invented/strata3_discovery_v1.str` beating `v2.3.0` by **`-17.45%` pure Standard CE PPL across `3/3` seeds** and **`-17.98%` at `12.0×` scale transfer**!
+- **Cloud `NVIDIA A100-SXM4-80GB` Scale-Up, 4-Backend Export & Desktop `v3.0.0` Suite (M104–M107):**
+  - **#1 Overall on A100 From-Scratch Iso-Wall Race:** Mix PPL **`75.93`** vs `GENESIS-3` `79.61` & Dense `103.92` (`FineWeb 266.44`, `-31.3%` vs Dense).
+  - **Live RTX 2070 SUPER Behavioral Evaluation (`checkpoints/strata3_chat.stpk`, `663.83 MiB` VRAM, `cos = 1.0000000` Rust parity, `417.3 tok/s`):** FineWeb **`43.13`** (`-18.1%` vs `v2.3.0`), base Code **`4.42`**, ARC-Easy **`43.0%`**, LAMBADA **`3×`** exact, Python **`35.0%` (`45.0%` w/ `L-MCTS`)**, Rust **`25.0%` (`5×`)**, unseen `strata-ir` Plasticity **`53.24 -> 2.62 PPL` (`20.33×` lower!)**.
+  - **4-Backend Universal Export & Desktop Suite:** **64/64 zero-spill ELF64 CUBINs** (`sm_75..sm_120a`), **9/9 Metal 4 MSL**, **4/4 Vulkan SPIR-V 1.6**, CPU↔CUDA parity **`1.19e-7`**, 50 live HTTP reqs (`0 B` VRAM leak, `/v1/diffedit`, `/dream`, `/neurogenesis`), VS Code **`3.0.0`**, and verified Windows + Linux **`3.0.0`** wheels (`tools/audit_v3_redteam.py` 0 defects).
 
 ---
 

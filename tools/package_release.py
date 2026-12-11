@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Milestone 26 / 31 / 36 / 44 / 54 / 66 / 76 / 88 / 96 — Strata v2.3.0 Project AWAKENING Release Packaging Tool (`tools/package_release.py`).
+"""Milestone 26..107 — Strata v3.0.0 Release Packaging Tool (`tools/package_release.py`).
 
 Stages release binaries (`strata`, `strata-lsp`, `strata-serve`, `strata_py.dll`/`.so`), builds an
-installable PEP 427 Python wheel (`dist/strata_torch-2.3.0-*.whl`) with verified SHA-256 `RECORD`
-digests and bundled native library (all 29 Python modules including `genesis3_350m.py`, `genesis3.py`,
-`sleep_consolidate_v3.py`, `stpk_export.py`, `genesis.py`, `living_weights.py`, `alchemy.py`,
-`invented_mixer.py`, `draft_fit.py`, `solo_zero.py`, `bittune.py`, `compiler_backend.py`,
-`diffusion.py`, `basis_moe.py`, `reversible.py`, `qwen4.py`, `serve.py`), packages the self-contained
-VS Code Living Copilot extension (`dist/strata-lang-2.3.0.vsix`), and writes `dist/SHA256SUMS.txt`.
+installable PEP 427 Python wheel (`dist/strata_torch-3.0.0-*.whl`) with verified SHA-256 `RECORD`
+digests and bundled native library (all 46 Python modules including `strata3.py`, `latent_thought.py`,
+`byte_latent.py`, `diffedit.py`, `dream.py`, `neurogenesis.py`, `jepa_world.py`, `multimodal_v3.py`,
+`invent_v2.py`, `genesis3_350m.py`, `sleep_consolidate_v3.py`, `stpk_export.py`, `living_weights.py`,
+`alchemy.py`, `solo_zero.py`, `bittune.py`, `compiler_backend.py`, `qwen4.py`, `serve.py`), packages
+the self-contained VS Code 3.0.0 Living Copilot extension (`dist/strata-lang-3.0.0.vsix`), preserves
+cross-platform 3.0.0 wheels (e.g. `manylinux_2_17_x86_64`), and writes `dist/SHA256SUMS.txt`.
 
 Usage:
   python tools/package_release.py           # Build release artifacts + package dist/
@@ -32,7 +33,7 @@ import os
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-VERSION = os.environ.get("STRATA_RELEASE_VERSION", "2.3.0")
+VERSION = os.environ.get("STRATA_RELEASE_VERSION", "3.0.0")
 
 
 def platform_tag() -> str:
@@ -78,14 +79,14 @@ def build_python_wheel(py_lib_src: pathlib.Path, py_lib_name: str) -> pathlib.Pa
         f"Metadata-Version: 2.1\n"
         f"Name: strata-torch\n"
         f"Version: {VERSION}\n"
-        f"Summary: Zero-copy PyTorch custom_op, GENESIS-3 Living Weights, Zero-Forgetting Sleep & 4-backend compiler bridge for Strata v{VERSION} Project AWAKENING\n"
+        f"Summary: Zero-copy PyTorch custom_op, Strata-3 Living Brain, Continuous Latent Thought, DiffEdit, Dream RLVR, JEPA L-MCTS & 4-backend compiler bridge for Strata v{VERSION}\n"
         f"License: MIT\n"
         f"Requires-Python: >=3.9\n"
         f"\n"
-        f"Drop-in zero-copy CUDA kernels & universal compiler bridge from Strata v{VERSION} Project AWAKENING\n"
-        f"(GENESIS-3-350M 3-memory-system Living Brain, 10-domain zero-forgetting sleep consolidation, CUDA-Graphed\n"
-        f"local Living Desktop Copilot, strata invent autonomous discovery, sub-1-bit LUT-VQ & Procedural Weights,\n"
-        f"SRAM Living Weights with exact bilevel meta-gradients, SoloZeRO, BitTune DoRA, Qwen4-35B-A3B, and DINOv3 SSL).\n"
+        f"Drop-in zero-copy CUDA kernels & universal 4-backend compiler bridge from Strata v{VERSION}\n"
+        f"(Strata-3 Living Brain, Continuous Latent Thought, Dynamic Byte-Patching, Parallel DiffEdit,\n"
+        f"verifier-guided Dream RLVR, Elastic STENGM02 Neurogenesis, JEPA L-MCTS, strata invent v2,\n"
+        f"Blackwell sm_120/sm_120a PTX 8.7, SoloZeRO, BitTune DoRA, Qwen4-35B-A3B, and DINOv3 SSL).\n"
     ).encode("utf-8")
 
     wheel_meta = (
@@ -241,20 +242,28 @@ def verify_dist() -> bool:
             "strata_torch/audit.py",
             "strata_torch/basis_moe.py",
             "strata_torch/bittune.py",
+            "strata_torch/byte_latent.py",
             "strata_torch/compiler_backend.py",
             "strata_torch/continual.py",
             "strata_torch/delta_bundle.py",
+            "strata_torch/diffedit.py",
             "strata_torch/diffusion.py",
             "strata_torch/draft_fit.py",
+            "strata_torch/dream.py",
             "strata_torch/export_coreml_living.py",
             "strata_torch/genesis.py",
             "strata_torch/genesis2.py",
             "strata_torch/genesis3.py",
             "strata_torch/genesis3_350m.py",
+            "strata_torch/invent_v2.py",
             "strata_torch/invented_mixer.py",
+            "strata_torch/jepa_world.py",
+            "strata_torch/latent_thought.py",
             "strata_torch/living_weights.py",
             "strata_torch/memory.py",
             "strata_torch/moe_nvfp4.py",
+            "strata_torch/multimodal_v3.py",
+            "strata_torch/neurogenesis.py",
             "strata_torch/nn.py",
             "strata_torch/ops.py",
             "strata_torch/ops_vision.py",
@@ -269,6 +278,7 @@ def verify_dist() -> bool:
             "strata_torch/solo_zero.py",
             "strata_torch/spec.py",
             "strata_torch/stpk_export.py",
+            "strata_torch/strata3.py",
             "strata_torch/vision.py",
             "strata_torch/wsp.py",
             f"strata_torch/{py_lib_name}",

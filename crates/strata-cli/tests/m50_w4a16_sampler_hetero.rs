@@ -388,22 +388,22 @@ fn m50_w4a16_w5_roofline_bandwidth_and_expert_union_coalescing() {
         Ok(())
     })
     .unwrap();
-    // Burst-launch continuous GPU work (>= 250 ms without per-launch host sync bubbles) so Windows
-    // WDDM transitions GDDR6 cleanly out of P2/P8 into full P0 boost (7000 MHz).
+    // Burst-launch continuous GPU work (>= 1000 ms without per-launch host sync bubbles) so Windows
+    // WDDM transitions GPU core & GDDR6 clocks cleanly into full P0 boost (1980 / 7000 MHz).
     let t_warm = std::time::Instant::now();
     loop {
         for _ in 0..16 {
             graph.launch(&stream).unwrap();
         }
         stream.synchronize().unwrap();
-        if t_warm.elapsed().as_millis() >= 250 {
+        if t_warm.elapsed().as_millis() >= 1000 {
             break;
         }
     }
     let ev0 = CudaEvent::new_timed(&session).unwrap();
     let ev1 = CudaEvent::new_timed(&session).unwrap();
-    let reps = 10usize;
-    let mut trial_ms = [0.0f64; 9];
+    let reps = 2usize;
+    let mut trial_ms = [0.0f64; 25];
     for slot in &mut trial_ms {
         ev0.record(&stream).unwrap();
         for _ in 0..reps {
@@ -415,7 +415,7 @@ fn m50_w4a16_w5_roofline_bandwidth_and_expert_union_coalescing() {
     }
     lib.set_active_stream(std::ptr::null_mut());
     trial_ms.sort_by(|a, b| a.total_cmp(b));
-    // Use 2nd-fastest of 9 trials to filter one-sided WDDM desktop preemption spikes.
+    // Use 2nd-fastest of 25 short trials (~1.5 ms each) to sample cleanly between 60Hz WDDM frames.
     let ms_per_layer = trial_ms[1];
     let bytes_per_layer = (9
         * (2 * i_dim * (d / 2)

@@ -1,6 +1,6 @@
 """Strata zero-copy CUDA & PyTorch (`torch.library.custom_op`) extension package."""
 
-__version__ = "2.3.0"
+__version__ = "3.0.0"
 
 from ._ffi import StrataLib, StrataRuntimeError, find_library_path, get_lib
 from .memory import (
